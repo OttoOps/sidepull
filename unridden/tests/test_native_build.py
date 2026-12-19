@@ -104,6 +104,7 @@ def test_a_metal_base_embeds_the_shaders_and_drops_openmp(
     manifest = _build_base(tmp_path / "base")
 
     options = fake.configured
+    assert not any("$ORIGIN" in option for option in options)
     for option in (
         "-DGGML_METAL=ON",
         "-DGGML_METAL_EMBED_LIBRARY=ON",
@@ -183,6 +184,8 @@ def test_a_linux_base_keeps_its_options_and_so_inventory(
 
     manifest = _build_base(tmp_path / "base", metal=False, host="linux-x64")
 
+    assert "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON" in fake.configured
+    assert "-DCMAKE_INSTALL_RPATH=$ORIGIN" in fake.configured
     assert not any("METAL" in option or "OSX" in option for option in fake.configured)
     assert not any("OPENMP" in option for option in fake.configured)
     assert manifest["platform"] == "linux-x64"
