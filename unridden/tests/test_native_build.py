@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -304,27 +306,45 @@ def test_a_base_from_before_macos_reads_as_linux(
     assert manifest["macos_deployment_target"] is None
 
 
-@pytest.mark.parametrize(
-    ("patches", "tag", "commit", "measured"),
-    [
-        ([], "b13102", "7ec7912a93d09252f9ff24029c2a17e41201384a", False),
-        (
-            [Path("gemma4-layer-range.patch")],
-            TESTED_LLAMA_TAG,
-            TESTED_LLAMA_REVISION,
-            True,
-        ),
-    ],
-)
-def test_base_default_pins_the_correct_tree(
-    patches: list[Path], tag: str, commit: str, measured: bool
+@pytest.mark.parametrize("patch", [[], ["--patch", "gemma4-layer-range.patch"]])
+@pytest.mark.parametrize("override", [[], ["--revision", "other-commit"]])
+def test_patches_do_not_select_an_older_runtime(
+    patch: list[str], override: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert base_module.default_revision(patches) == tag
-    assert base_module.check_tested_ref(tag, commit) is measured
-    assert base_module.check_tested_ref(commit, commit) is measured
-    for ref in (tag, commit):
+    build = Mock(return_value={})
+    monkeypatch.setattr(base_module, "build", build)
+    monkeypatch.setattr(sys, "argv", ["build", "--out", "base", *patch, *override])
+    base_module.main()
+    args = build.call_args.kwargs
+    expected = override[-1] if override else worker_module.UPSTREAM_LLAMA_REVISION
+    assert args["revision"] == expected != TESTED_LLAMA_REVISION
+    assert args["repository"] == base_module.UPSTREAM_REPOSITORY
+    assert args["patches"] == ([Path(patch[-1])] if patch else [])
+
+
+def test_historical_benchmark_identity_is_independent_of_runtime(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    current = worker_module.UPSTREAM_LLAMA_REVISION
+    assert not base_module.check_tested_ref(current, current)
+    assert base_module.check_tested_ref(TESTED_LLAMA_TAG, TESTED_LLAMA_REVISION)
+    assert not caplog.records
+    for ref in (current, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG, "a" * 40):
         with pytest.raises(ValueError, match="resolves to"):
             base_module.check_tested_ref(ref, "0" * 40)
+
+
+def test_export_uses_the_resolved_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeBase(monkeypatch, ".dylib")
+    export = Mock(wraps=fake.export)
+    monkeypatch.setattr(base_module, "export_headers", export)
+    manifest = _build_base(tmp_path / "base", revision="moving-branch")
+    assert manifest["llama_ref"] == "moving-branch"
+    assert (
+        export.call_args.args[1] == manifest["llama_revision"] == TESTED_LLAMA_REVISION
+    )
 
 
 def test_glimmer_vocab_gate_is_opt_in_for_custom_bases(

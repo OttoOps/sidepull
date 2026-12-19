@@ -26,9 +26,8 @@ python -m unridden.api.cli worker fetch --output build/api-worker
 The build is create-only and verifies the base runtime before compiling:
 
 ```bash
-# 1. Produce the llama.cpp base runtime (headers + shared libraries). The
-#    stock worker uses b13102. Patched builds keep v0.4.1. Override either
-#    with --revision. --cuda-architectures limits compilation to your GPU.
+# 1. Build the pinned llama.cpp headers and shared libraries for your GPU.
+#    Both workers accept --revision and --repository for custom builds.
 python scripts/unridden/build_base_runtime.py \
   --out build/llama-base --cuda --cuda-architectures 120
 
@@ -49,11 +48,11 @@ rechecked at startup. `python -m unridden.api.native.bundle pack|unpack`
 moves a bundle between machines
 ([ADR 0005](../../docs/adr/0005-relocatable-prebuilt-worker-bundles.md)).
 
-The llama.cpp revision is provenance, not a gate. Every hash above is enforced
-whatever the revision, and a revision other than the tested one only logs a
-warning that the published measurements were taken on the tested revision and
-may not reproduce. `GET /v1/models` reports it as `runtime.llama_revision` and
-`runtime.tested_revision`. The model is pinned separately by
+Every build enforces the same hash checks. `GET /v1/models` reports the actual
+commit in `runtime.llama_revision`. The `runtime.tested_revision` flag tracks
+the historical Gemma measurements and is false for current builds. See
+[ADR 0017](../../docs/adr/0017-current-llama-runtime.md) for the shared
+default and the snapshot build. The model is pinned separately by
 `ApiConfig.model_sha256` (CLI `--model-sha256`): set it to your GGUF's sha256
 and startup refuses any other file. Building and running the CPU helper test
 does not load the model or start GPU work.

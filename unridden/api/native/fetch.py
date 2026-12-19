@@ -464,9 +464,8 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         )
     else:
         print(
-            f"llama.cpp {result['llama_revision']} is NOT the tested revision "
-            f"{TESTED_LLAMA_REVISION} ({TESTED_LLAMA_TAG}); the published "
-            "measurements may not reproduce."
+            f"Installed llama.cpp {result['llama_revision']}. The published Gemma "
+            f"measurements used {TESTED_LLAMA_REVISION} ({TESTED_LLAMA_TAG})."
         )
     return 0
 

@@ -158,8 +158,8 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   needs CMake, a C++ toolchain
   and, for an NVIDIA GPU, the CUDA toolkit; on a Mac it builds with `--metal`
   instead of `--cuda` and needs no CUDA toolkit.
-  The build script fetches llama.cpp `b13102` for the stock worker and
-  `v0.4.1` for the patched snapshot worker.
+  Both workers build from the same [upstream llama.cpp revision](docs/adr/0017-current-llama-runtime.md).
+  The snapshot build also needs `patch`.
 - For the prebuilt `cuda13` bundle, an NVIDIA driver of 580.65 or newer; for
   `cuda12`, 525.60 or newer. The bundle carries its own `libcudart`,
   `libcublas` and `libcublasLt`, so no CUDA toolkit is needed to run it. The
@@ -332,17 +332,18 @@ uv run python -m unridden.api.native.build \
   --base build/llama-base --output build/api-worker
 ```
 
-`build_base_runtime.py` verifies the tag against its recorded commit and
-writes the revision and library hashes to `build.json`. Stock builds use
-`b13102` for the `inkling2` tokenizer in Muse Glimmer 1.5 GGUFs. The
-`v0.6.0` worker bundles lack this tokenizer. Rebuild both stages above for
-these files. Add `--check-glimmer` to the second command to exercise the
+`build_base_runtime.py` resolves the requested revision, exports that exact
+commit and records the library hashes in `build.json`. Both workers default
+to llama.cpp `a5377922fc65`. The `v0.6.0` release bundles predate the
+`inkling2` tokenizer in Muse Glimmer 1.5 GGUFs. Rebuild both stages above
+for these files. Add `--check-glimmer` to the second command to test the
 linked tokenizer without weights on a machine with the runtime dependencies.
 
-Patched builds keep `v0.4.1`. The published Gemma measurements are tied to
-that revision, so the stock worker reports `tested_revision: false` and
-warns that the numbers may differ ([ADR 0016](docs/adr/0016-glimmer-runtime.md)).
-`--revision <tag-or-sha>` overrides either default, `--llama-source <clone>`
+The `tested_revision` field identifies the historical Gemma benchmark
+revision. A current build reports `false`. Its actual revision is in
+`runtime.llama_revision`. See [ADR 0017](docs/adr/0017-current-llama-runtime.md)
+for snapshot and custom builds. `--revision <tag-or-sha>` overrides the
+default, `--repository <url>` selects a fork, `--llama-source <clone>`
 reuses a local clone, and `--jobs` caps the compile. Without `--cuda-architectures`
 llama.cpp builds every architecture it knows, which costs time and memory you
 do not need to spend. `--no-native` drops `-march=native`, which is what the
