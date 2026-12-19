@@ -329,10 +329,12 @@ def test_historical_benchmark_identity_is_independent_of_runtime(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     current = worker_module.UPSTREAM_LLAMA_REVISION
+    release = worker_module.UPSTREAM_LLAMA_TAG
     assert not base_module.check_tested_ref(current, current)
+    assert not base_module.check_tested_ref(release, current)
     assert base_module.check_tested_ref(TESTED_LLAMA_TAG, TESTED_LLAMA_REVISION)
     assert not caplog.records
-    for ref in (current, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG, "a" * 40):
+    for ref in (release, current, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG, "a" * 40):
         with pytest.raises(ValueError, match="resolves to"):
             base_module.check_tested_ref(ref, "0" * 40)
 

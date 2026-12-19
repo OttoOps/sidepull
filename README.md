@@ -334,14 +334,15 @@ uv run python -m unridden.api.native.build \
 
 `build_base_runtime.py` resolves the requested revision, exports that exact
 commit and records the library hashes in `build.json`. Both workers default
-to llama.cpp `1e74fb875eed`. The `v0.6.0` release bundles predate the
+to the official [llama.cpp v1.2.0 release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)
+at `7b923e60af99`. Unridden's `v0.6.0` release bundles predate the
 `inkling2` tokenizer in Muse Glimmer 1.5 GGUFs. Rebuild both stages above
 for these files. Add `--check-glimmer` to the second command to test the
 linked tokenizer without weights on a machine with the runtime dependencies.
 
 The `tested_revision` field identifies the historical Gemma benchmark
 revision. A current build reports `false`. Its actual revision is in
-`runtime.llama_revision`. See [ADR 0017](docs/adr/0017-current-llama-runtime.md)
+`runtime.llama_revision`. See [ADR 0018](docs/adr/0018-llama-release-pin.md)
 for snapshot and custom builds. `--revision <tag-or-sha>` overrides the
 default, `--repository <url>` selects a fork, `--llama-source <clone>`
 reuses a local clone, and `--jobs` caps the compile. Without `--cuda-architectures`
