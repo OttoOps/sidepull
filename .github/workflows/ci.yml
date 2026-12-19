@@ -91,6 +91,19 @@ jobs:
             --base build/llama-split --output build/snapshot
           uv run --no-sync python -m unridden.api.native.bundle verify \
             --directory build/snapshot
+      - name: Check library resolution outside the build tree
+        run: |
+          mv build/llama-split build/hidden-base
+          mv build/snapshot "$RUNNER_TEMP/snapshot"
+          unset LD_LIBRARY_PATH
+          cd "$RUNNER_TEMP/snapshot"
+          ldd build/unridden-snapshot-worker | tee dependencies.txt
+          if grep -q 'not found' dependencies.txt; then exit 1; fi
+          for lib in llama llama-common ggml ggml-base ggml-cpu; do
+            path=$(awk -v name="lib$lib.so." 'index($1, name) == 1 { print $3 }' dependencies.txt)
+            test -n "$path"
+            test "$(dirname "$(realpath -e "$path")")" = "$PWD/runtime"
+          done
 
   macos-metal:
     name: macos-arm64 metal bundle

@@ -26,7 +26,7 @@ from unridden.api.native.bundle import (
     digest,
 )
 
-UPSTREAM_LLAMA_REVISION = "a5377922fc65d365f423e58a6999dbbfddbda2bd"
+UPSTREAM_LLAMA_REVISION = "1e74fb875eed5e6f99507beaf1b2b3912c804268"
 
 # The published Gemma results and the wire's tested_revision flag refer to this
 # historical build, independently of the runtime selected for new builds.

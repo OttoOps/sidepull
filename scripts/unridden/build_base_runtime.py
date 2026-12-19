@@ -266,6 +266,11 @@ def configure(
                 "-DGGML_BLAS_VENDOR=Apple",
                 "-DCMAKE_OSX_ARCHITECTURES=arm64",
             ]
+    else:
+        options += [
+            "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+            "-DCMAKE_INSTALL_RPATH=$ORIGIN",
+        ]
     if not native:
         # -march=native bakes the build machine's CPU into the libraries, which
         # is right for a local build and wrong for anything published.
