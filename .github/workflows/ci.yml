@@ -75,6 +75,23 @@ jobs:
       - name: Run worker-utils test
         run: ./build/unridden-worker-utils-test
 
+  snapshot:
+    name: Linux snapshot bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.2.0
+      - run: uv sync --frozen --dev --python 3.12
+      - name: Apply the Gemma layer patch and link the worker
+        run: |
+          uv run --no-sync python scripts/unridden/build_base_runtime.py \
+            --out build/llama-split --no-native \
+            --patch unridden/api/native/patches/gemma4-layer-range.patch
+          uv run --no-sync python -m unridden.api.native.snapshots.build \
+            --base build/llama-split --output build/snapshot
+          uv run --no-sync python -m unridden.api.native.bundle verify \
+            --directory build/snapshot
+
   macos-metal:
     name: macos-arm64 metal bundle
     # The arm64 macOS runner is free on a public repository. It builds the

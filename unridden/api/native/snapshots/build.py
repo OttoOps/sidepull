@@ -10,7 +10,7 @@ checks apply, with `execution_mode` naming the default split profile and
 Example:
 
     python -m unridden.api.native.snapshots.build \\
-        --base build/llama-base-v0.4.1-split --output build/snapshot-worker
+        --base build/llama-base-split --output build/snapshot-worker
 """
 
 from __future__ import annotations

@@ -26,10 +26,10 @@ from unridden.api.native.bundle import (
     digest,
 )
 
-# The llama.cpp release this project is tested against. The tag is what a reader
-# fetches; the commit it resolved to is what makes a moved tag detectable. Other
-# revisions are allowed and only warned about: the build and the startup check
-# still verify every hash, so integrity never depends on which revision it is.
+UPSTREAM_LLAMA_REVISION = "a5377922fc65d365f423e58a6999dbbfddbda2bd"
+
+# The published Gemma results and the wire's tested_revision flag refer to this
+# historical build, independently of the runtime selected for new builds.
 TESTED_LLAMA_TAG = "v0.4.1"
 TESTED_LLAMA_REVISION = "b29c606e28a01b1bc8c1351026a0fa6e616bf6c4"
 
@@ -42,16 +42,18 @@ SHA256_HELPER_DIRECTORIES = (
 
 LOGGER = logging.getLogger("unridden.api.native.build")
 UNTESTED_REVISION_WARNING = (
-    "llama.cpp revision %s is not the tested revision %s (%s); the published "
-    "measurements were taken on the tested revision and may not reproduce"
+    "llama.cpp revision %s differs from the Gemma benchmark revision %s (%s). "
+    "Published measurements may differ."
 )
 Row = dict[str, Any]
 
 
 def is_tested_revision(revision: str) -> bool:
-    """True for the tested revision; otherwise warn and return False."""
+    """Report whether a build matches the historical Gemma measurements."""
     if revision == TESTED_LLAMA_REVISION:
         return True
+    if revision == UPSTREAM_LLAMA_REVISION:
+        return False
     LOGGER.warning(
         UNTESTED_REVISION_WARNING,
         revision,

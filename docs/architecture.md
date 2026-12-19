@@ -269,13 +269,13 @@ whatever the revision turns out to be, so a build from another llama.cpp is
 verified exactly as strictly as the tested one. What the revision buys is the
 ability to say which llama.cpp produced a published number.
 
-The stock worker uses llama.cpp `b13102` for Muse Glimmer support. Patched
-builds keep the snapshot base `v0.4.1`. Both tags must resolve to their
-recorded commits. `--revision` overrides either default. Only the historical
-measurement pin sets `runtime.tested_revision` on `GET /v1/models`. Other
-revisions log a warning that those measurements may differ. Check
-`runtime.llama_revision` for the actual build and
-[ADR 0016](adr/0016-glimmer-runtime.md) for the tokenizer check.
+Stock and patched workers share one upstream revision. A patch changes the
+exported sources and recorded library hashes without selecting an older
+base. `--revision` overrides the default. `GET /v1/models` reports the actual
+commit in `runtime.llama_revision`. Its `runtime.tested_revision` flag records
+a match with the historical Gemma benchmark revision. Current builds report
+false. See [ADR 0017](adr/0017-current-llama-runtime.md) for build and
+qualification details.
 
 Answers really can move between revisions, because upstream kernels change. See
 [results/llama-v0.4.1-revalidation.md](results/llama-v0.4.1-revalidation.md) for

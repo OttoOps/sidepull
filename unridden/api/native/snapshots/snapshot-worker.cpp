@@ -17,7 +17,7 @@
 // block.
 
 #include "chat.h"
-#include "llama.h"
+#include "llama-cpp.h"
 #include "llama-ext.h"
 #include "nlohmann/json.hpp"
 #include "worker-utils.h"
@@ -228,7 +228,7 @@ std::string render_prompt(
     inputs.enable_thinking = false;
     inputs.chat_template_kwargs["enable_thinking"] = "false";
     inputs.now = std::chrono::system_clock::time_point{};
-    return common_chat_templates_apply(templates, inputs).prompt + answer_prefix;
+    return common_chat_templates_apply(templates, inputs).prompt.str() + answer_prefix;
 }
 
 std::string sha256_hex(const unsigned char * data, size_t size) {
@@ -523,13 +523,29 @@ json snapshot_row(const snapshot & item) {
     };
 }
 
-struct batch_holder {
-    llama_batch batch;
-    batch_holder(int32_t capacity, int32_t embd) : batch(llama_batch_init(capacity, embd, 1)) {}
-    ~batch_holder() { llama_batch_free(batch); }
-    batch_holder(const batch_holder &) = delete;
-    batch_holder & operator=(const batch_holder &) = delete;
-};
+template <typename Add>
+void process_chunk(llama_context * context, llama_pos first, size_t count, bool output, Add add) {
+    llama_batch_ext_ptr batch(llama_batch_ext_init(context));
+    if (!batch) throw std::runtime_error("Cannot allocate prefill batch");
+    for (size_t i = 0; i < count; ++i) {
+        const int32_t idx = add(batch.get(), i);
+        const llama_pos pos = first + static_cast<llama_pos>(i);
+        if (idx < 0 || !llama_batch_ext_set_pos(batch.get(), idx, &pos) ||
+            !llama_batch_ext_set_output_logits(batch.get(), idx, output && i + 1 == count)) {
+            throw std::runtime_error("Invalid prefill batch entry");
+        }
+    }
+    if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+        throw std::runtime_error("Snapshot prefill failed");
+    }
+}
+
+void process_tokens(llama_context * context, const std::vector<llama_token> & tokens,
+                    size_t offset, size_t count) {
+    process_chunk(context, static_cast<llama_pos>(offset), count, true, [&](llama_batch_ext * batch, size_t i) {
+        return llama_batch_ext_add_token(batch, 0, tokens[offset + i]);
+    });
+}
 
 using context_ptr = std::unique_ptr<llama_context, decltype(&llama_free)>;
 
@@ -558,6 +574,7 @@ public:
             reference_ = make_context(0, -1);
             llama_set_embeddings_layer_inp(reference_.get(), SPLIT_BLOCK, true);
             llama_set_embeddings_layer_inp(reference_.get(), static_cast<uint32_t>(n_layer_), true);
+            llama_set_embeddings_nextn(reference_.get(), true, false);
         }
     }
 
@@ -579,9 +596,7 @@ public:
         rows.reserve((end - begin) * width);
         size_t offset = begin;
         for (const size_t count : unridden::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
-            auto batch = llama_batch_get_one(const_cast<llama_token *>(tokens.data()) + offset,
-                                             static_cast<int32_t>(count));
-            if (llama_decode(context, batch) != 0) throw std::runtime_error("Full-depth decode failed");
+            process_tokens(context, tokens, offset, count);
             llama_synchronize(context);
             append_layer_rows(context, static_cast<uint32_t>(n_layer_), count, rows);
             offset += count;
@@ -616,20 +631,13 @@ public:
         auto * context = upper_.get();
         matrix h30;
         h30.reserve(h18_rows.size());
-        batch_holder holder(config_.batch, n_embd_);
         size_t offset = 0;
         for (const size_t count : unridden::prefill_chunks(rows, static_cast<size_t>(config_.batch))) {
-            llama_batch & batch = holder.batch;
-            batch.n_tokens = static_cast<int32_t>(count);
-            std::memcpy(batch.embd, h18_rows.data() + offset * width, count * width * sizeof(float));
             const bool final_chunk = offset + count == rows;
-            for (size_t slot = 0; slot < count; ++slot) {
-                batch.pos[slot] = first_pos + static_cast<llama_pos>(offset + slot);
-                batch.n_seq_id[slot] = 1;
-                batch.seq_id[slot][0] = 0;
-                batch.logits[slot] = final_chunk && slot + 1 == count ? 1 : 0;
-            }
-            if (llama_decode(context, batch) != 0) throw std::runtime_error("Upper-range decode failed");
+            process_chunk(context, first_pos + static_cast<llama_pos>(offset), count, final_chunk,
+                          [&](llama_batch_ext * batch, size_t i) {
+                return llama_batch_ext_add_embd(batch, 0, {h18_rows.data() + (offset + i) * width, 1, width});
+            });
             llama_synchronize(context);
             append_layer_rows(context, static_cast<uint32_t>(n_layer_), count, h30);
             if (final_chunk) {
@@ -658,9 +666,7 @@ public:
         h30.clear();
         size_t offset = 0;
         for (const size_t count : unridden::prefill_chunks(tokens.size(), static_cast<size_t>(config_.batch))) {
-            auto batch = llama_batch_get_one(const_cast<llama_token *>(tokens.data()) + offset,
-                                             static_cast<int32_t>(count));
-            if (llama_decode(context, batch) != 0) throw std::runtime_error("Reference decode failed");
+            process_tokens(context, tokens, offset, count);
             llama_synchronize(context);
             append_layer_rows(context, SPLIT_BLOCK, count, h18);
             append_layer_rows(context, static_cast<uint32_t>(n_layer_), count, h30);
@@ -681,9 +687,7 @@ public:
         if (fresh) llama_memory_clear(llama_get_memory(context), true);
         size_t offset = begin;
         for (const size_t count : unridden::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
-            auto batch = llama_batch_get_one(const_cast<llama_token *>(tokens.data()) + offset,
-                                             static_cast<int32_t>(count));
-            if (llama_decode(context, batch) != 0) throw std::runtime_error("Reference decode failed");
+            process_tokens(context, tokens, offset, count);
             offset += count;
         }
         llama_synchronize(context);
@@ -824,9 +828,7 @@ private:
         rows.reserve((end - begin) * static_cast<size_t>(n_embd_));
         size_t offset = begin;
         for (const size_t count : unridden::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
-            auto batch = llama_batch_get_one(const_cast<llama_token *>(tokens.data()) + offset,
-                                             static_cast<int32_t>(count));
-            if (llama_decode(context, batch) != 0) throw std::runtime_error("Lower-range decode failed");
+            process_tokens(context, tokens, offset, count);
             llama_synchronize(context);
             append_layer_rows(context, capture, count, rows);
             offset += count;
