@@ -12,7 +12,7 @@
      };
 
      struct llama_model_tensor_override {
-@@ -946,6 +951,9 @@
+@@ -937,6 +942,9 @@
  // Getting the state for a seq_id with this flag invalidates all prior states gotten for that seq_id with this flag.
  #define LLAMA_STATE_SEQ_FLAGS_ON_DEVICE 2
 
@@ -24,7 +24,7 @@
      LLAMA_API size_t llama_state_seq_get_size_ext(
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -243,6 +243,21 @@
+@@ -239,6 +239,21 @@
      cparams.cb_eval_user_data = params.cb_eval_user_data;
 
      cparams.ctx_other = nullptr;
@@ -46,7 +46,7 @@
 
      // kept for every architecture, cparams.ctx_other only for the ones that read the parent's state
      ctx_parent = params.ctx_other;
-@@ -4885,6 +4900,8 @@
+@@ -4721,6 +4736,8 @@
          /*.sampler                     =*/ nullptr,
          /*.n_sampler                   =*/ 0,
          /*.ctx_other                   =*/ nullptr,
@@ -57,7 +57,7 @@
      return result;
 --- a/src/llama-cparams.h
 +++ b/src/llama-cparams.h
-@@ -75,6 +75,9 @@
+@@ -74,6 +74,9 @@
 
      llama_context * ctx_other;
 
@@ -69,7 +69,7 @@
  };
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -999,6 +999,9 @@
+@@ -998,6 +998,9 @@
          }
 
          return
@@ -81,7 +81,7 @@
              cparams.embeddings_nextn_masked == other.cparams.embeddings_nextn_masked &&
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -2422,7 +2422,7 @@
+@@ -2415,7 +2415,7 @@
              add_cell = add_cell && (seq_id == -1 || cells.seq_has(i, seq_id));
 
              // check the cell is not SWA-masked
@@ -90,25 +90,25 @@
                  const bool is_masked = llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(i), cells.seq_pos_max(seq_id));
 
                  add_cell = !is_masked;
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3586,6 +3586,13 @@
+                         };
+                     }
+
++                    if (arch == LLM_ARCH_GEMMA4 &&
++                            (cparams.layer_begin != 0 || cparams.layer_end != (int32_t) hparams.n_layer())) {
++                        filter = [begin = cparams.layer_begin, end = cparams.layer_end](int32_t il) {
++                            return il >= begin && il < end;
++                        };
++                    }
++
+                     if (mtp_on_hybrid_qwen || mtp_on_hybrid_nemotron) {
+                         filter = [&](uint32_t il) { return il >= hparams.n_layer(); };
+                     }
 --- a/src/models/gemma4.cpp
 +++ b/src/models/gemma4.cpp
-@@ -148,8 +148,14 @@
-     }
- }
-
--llama_model::memory_layers llama_model_gemma4::get_memory_layers(const llama_memory_params &, const llama_cparams &) const {
-+llama_model::memory_layers llama_model_gemma4::get_memory_layers(const llama_memory_params &, const llama_cparams & cparams) const {
-     memory_layers res;
-+
-+    if (cparams.layer_begin != 0 || cparams.layer_end != (int32_t) hparams.n_layer()) {
-+        res.attn = [begin = cparams.layer_begin, end = cparams.layer_end](int32_t il) {
-+            return il >= begin && il < end;
-+        };
-+    }
-
-     res.reuse = [this](int32_t il) -> int32_t {
-         return hparams.has_kv(il) ? -1 : (int32_t) hparams.kv_source(il);
-@@ -243,9 +249,10 @@
+@@ -233,9 +233,10 @@
 
      ggml_tensor * inp_prune_ids = nullptr;
      ggml_tensor * inp_prune_keep = nullptr;
@@ -122,7 +122,7 @@
          if (prune_shared && il == (int) hparams.n_layer_kv_from_start) {
              ggml_tensor * full     = inp_attn->self_attn_mask.raw;
              ggml_tensor * full_swa = inp_attn->self_attn_mask_swa.raw;
-@@ -484,6 +491,13 @@
+@@ -474,6 +475,13 @@
          // input for next layer
          inpL = cur;
      }

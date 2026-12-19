@@ -62,6 +62,7 @@ from unridden.api.native.build import (
     TESTED_LLAMA_REVISION,
     TESTED_LLAMA_TAG,
     UPSTREAM_LLAMA_REVISION,
+    UPSTREAM_LLAMA_TAG,
     is_tested_revision,
     sha256_helper,
 )
@@ -149,10 +150,11 @@ def resolve_commit(source: Path, name: str) -> str:
 
 
 def check_tested_ref(revision: str, commit: str) -> bool:
-    """Verify full commit IDs and the historical tag before exporting."""
-    expected = (
-        TESTED_LLAMA_REVISION if revision == TESTED_LLAMA_TAG else revision.lower()
-    )
+    """Verify full commit IDs and pinned releases before exporting."""
+    expected = {
+        UPSTREAM_LLAMA_TAG: UPSTREAM_LLAMA_REVISION,
+        TESTED_LLAMA_TAG: TESTED_LLAMA_REVISION,
+    }.get(revision, revision.lower())
     if re.fullmatch("[0-9a-f]{40}", expected) and commit != expected:
         raise ValueError(f"{revision} resolves to {commit}, expected {expected}")
     return is_tested_revision(commit)
