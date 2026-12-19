@@ -51,8 +51,9 @@ moves a bundle between machines
 Every build enforces the same hash checks. `GET /v1/models` reports the actual
 commit in `runtime.llama_revision`. The `runtime.tested_revision` flag tracks
 the historical Gemma measurements and is false for current builds. See
-[ADR 0017](../../docs/adr/0017-current-llama-runtime.md) for the shared
-default and the snapshot build. The model is pinned separately by
+[ADR 0018](../../docs/adr/0018-llama-release-pin.md) for the shared
+release pin and [ADR 0017](../../docs/adr/0017-current-llama-runtime.md)
+for the snapshot build. The model is pinned separately by
 `ApiConfig.model_sha256` (CLI `--model-sha256`): set it to your GGUF's sha256
 and startup refuses any other file. Building and running the CPU helper test
 does not load the model or start GPU work.

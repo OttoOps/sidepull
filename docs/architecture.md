@@ -269,13 +269,14 @@ whatever the revision turns out to be, so a build from another llama.cpp is
 verified exactly as strictly as the tested one. What the revision buys is the
 ability to say which llama.cpp produced a published number.
 
-Stock and patched workers share one upstream revision. A patch changes the
+Stock and patched workers share one upstream release. A patch changes the
 exported sources and recorded library hashes without selecting an older
 base. `--revision` overrides the default. `GET /v1/models` reports the actual
 commit in `runtime.llama_revision`. Its `runtime.tested_revision` flag records
 a match with the historical Gemma benchmark revision. Current builds report
-false. See [ADR 0017](adr/0017-current-llama-runtime.md) for build and
-qualification details.
+false. See [ADR 0018](adr/0018-llama-release-pin.md) for the current
+release pin and [ADR 0017](adr/0017-current-llama-runtime.md) for the
+snapshot build and qualification procedure.
 
 Answers really can move between revisions, because upstream kernels change. See
 [results/llama-v0.4.1-revalidation.md](results/llama-v0.4.1-revalidation.md) for
