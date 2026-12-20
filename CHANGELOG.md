@@ -11,6 +11,21 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.6.1](https://github.com/OttoOps/unridden/compare/v0.6.0...v0.6.1) - 2026-12-20
+
+### Fixed
+
+- load Glimmer on stock workers (ADR 0016)
+
+### Other
+
+- link the stable worker pin (ADR 0018)
+- pin llama.cpp v1.2.0 (ADR 0018)
+- resolve llama libraries inside each bundle
+- update both llama.cpp workers (ADR 0017)
+- reuse verified Glimmer label token IDs
+- verify the renamed v1 fixture before GPU use
+
 ## [0.6.0](https://github.com/OttoOps/unridden/compare/v0.5.0...v0.6.0) - 2026-12-19
 
 The model-backed measurements this release adds under `docs/results` are
