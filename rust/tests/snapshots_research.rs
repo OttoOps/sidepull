@@ -1064,6 +1064,11 @@ fn sanitize_deliberation_note_and_config_validation() {
         "No additional intermediate notes."
     );
     assert_eq!(sanitize_deliberation_note("a\r\nb\rc"), "a\nb\nc");
+    assert_eq!(sanitize_deliberation_note("A\u{2028}B\u{2029}C"), "A\nB\nC");
+    assert_eq!(
+        sanitize_deliberation_note("A\r\n\r\n\u{001F}  \u{2028}B\u{001F}C\r\n"),
+        "A\nB C"
+    );
 
     // DeliberationConfig validation
     let valid = DeliberationConfig::new("snap_abc", 30);
@@ -1180,6 +1185,87 @@ fn plan_two_stage_questions_and_prompts_match_python_oracle() {
     assert_eq!(general_plan.family, DeliberationFamily::General);
     assert!(general_plan.auxiliary_questions.is_empty());
     assert!(build_micro_rider_prompt(&general_qs).contains("one short line"));
+}
+
+#[test]
+fn deliberation_python_splitlines_and_whitespace_parity_across_all_15_separators() {
+    let separators: [(&str, bool); 15] = [
+        ("\n", true),
+        ("\r", true),
+        ("\r\n", true),
+        ("\u{000B}", true),
+        ("\u{000C}", true),
+        ("\u{001C}", true),
+        ("\u{001D}", true),
+        ("\u{001E}", true),
+        ("\u{001F}", false),
+        ("\u{0085}", true),
+        ("\u{2028}", true),
+        ("\u{2029}", true),
+        ("\t", false),
+        ("\u{00A0}", false),
+        ("\u{3000}", false),
+    ];
+
+    for (sep, is_line_break) in separators {
+        let note_input = format!("A{sep}B");
+        let expected_note = if is_line_break { "A\nB" } else { "A B" };
+        assert_eq!(
+            sanitize_deliberation_note(&note_input),
+            expected_note,
+            "sanitize_deliberation_note mismatch for separator {sep:?}"
+        );
+
+        let mut qs = date_questions();
+        let target_instr = format!("Header{sep}Target");
+        if let Some(GateQuestion::Choice(mut mode_q)) = qs.get("mode").cloned() {
+            mode_q.instructions = Some(json!(target_instr));
+            qs.insert("mode".to_owned(), GateQuestion::Choice(mode_q));
+        }
+
+        let expected_target = if is_line_break {
+            "Target".to_owned()
+        } else {
+            format!("Header{sep}Target")
+        };
+
+        let rider_prompt = build_micro_rider_prompt(&qs);
+        assert_eq!(
+            rider_prompt,
+            format!(
+                "{expected_target} Quote the exact date phrase from the state and write its \
+mode, month, day number, and year in one short line."
+            ),
+            "micro-rider prompt mismatch for separator {sep:?}"
+        );
+
+        let plan = plan_two_stage_questions(&qs);
+        for aux_id in [AUX_DAY_LOW_ID, AUX_DAY_HIGH_ID] {
+            let aux_json = serde_json::to_value(&plan.auxiliary_questions[aux_id]).unwrap();
+            assert_eq!(
+                aux_json["instructions"][1],
+                json!(expected_target),
+                "auxiliary prompt {aux_id} mismatch for separator {sep:?}"
+            );
+        }
+    }
+
+    // Blank lines and U+001F whitespace trimming/collapsing without splitting lines
+    let mut trimmed_qs = date_questions();
+    if let Some(GateQuestion::Choice(mut mode_q)) = trimmed_qs.get("mode").cloned() {
+        mode_q.instructions = Some(json!(
+            "Header\u{2028}\u{001F}Target\u{001F}\r\n\u{001F} \t\r\n"
+        ));
+        trimmed_qs.insert("mode".to_owned(), GateQuestion::Choice(mode_q));
+    }
+    let expected_rider = "Target Quote the exact date phrase from the state and write its \
+mode, month, day number, and year in one short line.";
+    assert_eq!(build_micro_rider_prompt(&trimmed_qs), expected_rider);
+    let trimmed_plan = plan_two_stage_questions(&trimmed_qs);
+    for aux_id in [AUX_DAY_LOW_ID, AUX_DAY_HIGH_ID] {
+        let aux_json = serde_json::to_value(&trimmed_plan.auxiliary_questions[aux_id]).unwrap();
+        assert_eq!(aux_json["instructions"][1], json!("Target"));
+    }
 }
 
 #[test]
