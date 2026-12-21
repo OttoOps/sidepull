@@ -116,6 +116,55 @@ class GateTest(unittest.TestCase):
         self.reviews.append(review(COPILOT, "DISMISSED"))
         self.assertEqual(self.result()[0], "pending")
 
+    def test_copilot_review_can_discuss_service_limits(self) -> None:
+        for body in (
+            "This PR improves handling of HTTP 429 Too Many Requests",
+            "## Pull request overview\n\nUsage limits are now configurable.",
+            "Rate limit exceeded errors now trigger retries.",
+        ):
+            with self.subTest(body=body):
+                self.reviews = [dict(review(COPILOT, "COMMENTED"), body=body)]
+                self.assertEqual(self.result()[0], "success")
+
+    def test_copilot_service_notice_is_not_a_review(self) -> None:
+        prefix = "Copilot was unable to review this pull request"
+        for body in (
+            "Usage limit reached",
+            "Rate limit exceeded.",
+            "429 Too Many Requests",
+            f"{prefix} because the requester has insufficient remaining quota."
+            "\n\nSee billing help.",
+            "Copilot couldn't review this pull request due to insufficient quota.",
+        ):
+            with self.subTest(body=body):
+                self.reviews = [dict(review(COPILOT, "COMMENTED"), body=body)]
+                self.assertEqual(self.result("copilot")[0], "pending")
+                self.pr["body"] = LINE
+                self.assertEqual(self.result("copilot")[0], "success")
+                self.pr["body"] = ""
+        self.reviews = [
+            dict(
+                review(COPILOT, "COMMENTED"), body=f"{prefix} due to a temporary error."
+            )
+        ]
+        self.pr["body"] = LINE
+        self.assertEqual(self.result("copilot")[0], "pending")
+
+    def test_copilot_retry_preserves_active_verdict_until_dismissal(self) -> None:
+        notice = dict(review(COPILOT, "COMMENTED"), body="Usage limit reached")
+        for state, expected in (
+            ("APPROVED", "success"),
+            ("CHANGES_REQUESTED", "failure"),
+            ("COMMENTED", "success"),
+        ):
+            with self.subTest(state=state):
+                self.reviews = [review(COPILOT, state), notice]
+                self.assertEqual(self.result()[0], expected)
+                self.reviews.extend([review(COPILOT, "DISMISSED"), notice])
+                self.assertEqual(self.result()[0], "pending")
+                self.reviews.append(review(COPILOT, "COMMENTED"))
+                self.assertEqual(self.result()[0], "success")
+
     def test_push_invalidates_every_old_signal(self) -> None:
         self.reviews = [review(head=OLD), review(COPILOT, "CHANGES_REQUESTED", OLD)]
         self.runs = [dict(check("success"), head_sha=OLD)]

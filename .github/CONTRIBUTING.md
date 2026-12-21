@@ -192,7 +192,12 @@ reviews of earlier commits don't count.
 | CodeRabbit | Approval. A green check alone is insufficient. | `@coderabbitai review` |
 | HeyDeer | Approval or a successful `HeyDeer Review` check | `@heydeer review` |
 | Codex | Approval or a completed Codex review marker for this commit | `@codex review` |
-| Copilot | Approval or a submitted comment review without a limit notice | Request Copilot as a reviewer |
+| Copilot | Approval or a completed comment review | Request Copilot as a reviewer |
+
+A Copilot review can discuss rate limits or HTTP 429 errors and still pass.
+A notice that Copilot could not review the PR supplies no verdict. A retry
+that hits a quota or service error leaves an earlier pass or rejection on
+the same head in place. Dismissing the review clears that verdict.
 
 One pass suffices when there is no rejection. The repository variable
 `AI_REVIEWER` only sets the order of suggestions while waiting and which
