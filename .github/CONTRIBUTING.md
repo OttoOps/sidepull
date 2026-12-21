@@ -55,10 +55,26 @@ their signoffs; never sign for someone else. Published `main` history is not
 rewritten.
 
 The DCO check must pass alongside CI before merge. Web commits require signoff
-through GitHub's editor. When squashing a PR, preserve the authors' signoffs
-in the final commit message. Automated bot and merge commits are exempt from
+through GitHub's editor. Automated bot and merge commits are exempt from
 the app's metadata check; human-authored material still needs a human
 certification.
+
+## How changes land
+
+Pull requests merge with **Rebase and merge**: your commits are replayed onto
+`main` one by one, with no merge commit, and history stays linear. So each
+commit in your branch should stand on its own:
+
+- a Conventional Commit subject (50-char limit, imperative mood),
+- a signoff (`-s`),
+- a passing build and test suite.
+
+Squash fixup commits yourself before review ends, and preserve every author's
+signoff when you do.
+
+Changes to the CodeRabbit configuration, `.inspan.json`, `AGENTS.md`, and
+`.github/`, which holds the CI workflows and `CODEOWNERS`, also need approval
+from a code owner listed in [`.github/CODEOWNERS`](CODEOWNERS).
 
 ## What this project will and will not take
 
@@ -172,9 +188,9 @@ tests were needed.
    `main` branch. Draft PRs are useful for work that needs early feedback.
 3. Explain the change, link the issue, and list the checks you ran. Use
    `Closes #123` only when the PR fully addresses that issue.
-4. Keep your branch current with `main` and respond to review comments. The
-   DCO check and all CI checks must pass, and review conversations must be
-   resolved before merge.
+4. Respond to review comments, and rebase on `main` to resolve conflicts
+   instead of merging it into your branch. The DCO check and all CI checks
+   must pass, and review conversations must be resolved before merge.
 
 Discuss the code and its behavior respectfully. Be specific when reporting a
 problem or suggesting a change, and allow time for maintainer review.
