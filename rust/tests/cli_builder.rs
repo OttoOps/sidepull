@@ -2188,6 +2188,20 @@ fn sidepull_cli_help_smoke_all_subcommands() {
         &["serve", "--help"],
         #[cfg(feature = "server")]
         &["gateway", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "api-v1", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "api-v2", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "api-failures", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "harness", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "harness-automatic", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "parity", "--help"],
     ];
 
     for &args in subcommands {

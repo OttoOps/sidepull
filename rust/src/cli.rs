@@ -43,6 +43,12 @@ enum Command {
     /// Serve the standalone HTTP/UDS context gateway without loading a model.
     #[cfg(feature = "server")]
     Gateway(Box<sidepull::harness::GatewayArgs>),
+    /// Run API, gateway, failure-path, and parity validation suites.
+    #[cfg(feature = "server")]
+    Validate {
+        #[command(subcommand)]
+        command: sidepull::validate::ValidateCommand,
+    },
     /// Convert JSONL between SemIf rows and Sidepull DecisionRequest rows.
     Semif(SemifArgs),
     /// Fetch or build the native worker and its llama.cpp base runtime.
@@ -511,6 +517,17 @@ fn run_gateway(args: sidepull::harness::GatewayArgs) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+#[cfg(feature = "server")]
+fn run_validate(
+    command: sidepull::validate::ValidateCommand,
+) -> Result<(), sidepull::validate::ValidateError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| sidepull::validate::ValidateError::config(err.to_string()))?;
+    runtime.block_on(sidepull::validate::run_validate_command(command))
+}
+
 fn run_semif(args: SemifArgs) -> Result<(), String> {
     semif::convert_jsonl(args.direction.into(), &args.input, &args.output)
         .map(|_| ())
@@ -720,12 +737,26 @@ fn run_evaluate_gate(args: EvaluateGateArgs) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    #[cfg(feature = "server")]
+    if let Command::Validate { command } = cli.command {
+        return match run_validate(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                if !err.message().is_empty() {
+                    eprintln!("error: {err}");
+                }
+                ExitCode::from(err.exit_code())
+            }
+        };
+    }
     let outcome = match cli.command {
         Command::Run(args) => run_decisions(args),
         #[cfg(feature = "server")]
         Command::Serve(args) => run_serve(*args),
         #[cfg(feature = "server")]
         Command::Gateway(args) => run_gateway(*args),
+        #[cfg(feature = "server")]
+        Command::Validate { .. } => unreachable!(),
         Command::Semif(args) => run_semif(args),
         Command::Worker { command } => match command {
             WorkerCommand::Fetch(args) => run_worker_fetch(args),
