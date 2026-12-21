@@ -638,18 +638,21 @@ fn ensure_safe_ancestors(root: &Path, rel_path: &Path, raw_path: &Path) -> Resul
     Ok(())
 }
 
-fn unpack_into(archive: &Path, directory: &Path) -> Result<()> {
+pub(crate) fn extract_tar<R: io::Read>(
+    tar_archive: &mut Archive<R>,
+    directory: &Path,
+) -> Result<()> {
     let root = resolve_path(directory)?;
-    let file = File::open(archive)?;
-    let decoder = GzDecoder::new(file);
-    let mut tar_archive = Archive::new(decoder);
     let mut symlinks = Vec::new();
 
     for entry_result in tar_archive.entries()? {
         let mut entry = entry_result?;
+        let entry_type = entry.header().entry_type();
+        if matches!(entry_type, EntryType::XGlobalHeader | EntryType::XHeader) {
+            continue;
+        }
         let raw_path = entry.path()?.into_owned();
         let rel_path = sanitize_archive_path(&raw_path)?;
-        let entry_type = entry.header().entry_type();
 
         if rel_path.as_os_str().is_empty() {
             if entry_type == EntryType::Directory {
@@ -791,10 +794,6 @@ fn unpack_into(archive: &Path, directory: &Path) -> Result<()> {
         }
     }
 
-    // Drain remaining compressed bytes so gzip verifies the CRC32 trailer.
-    let mut decoder = tar_archive.into_inner();
-    io::copy(&mut decoder, &mut io::sink())?;
-
     for link in symlinks {
         if !resolve_path(&link)?.starts_with(&root) {
             return Err(BundleError::invalid(format!(
@@ -803,6 +802,19 @@ fn unpack_into(archive: &Path, directory: &Path) -> Result<()> {
             )));
         }
     }
+    Ok(())
+}
+
+fn unpack_into(archive: &Path, directory: &Path) -> Result<()> {
+    let root = resolve_path(directory)?;
+    let file = File::open(archive)?;
+    let decoder = GzDecoder::new(file);
+    let mut tar_archive = Archive::new(decoder);
+    extract_tar(&mut tar_archive, directory)?;
+
+    // Drain remaining compressed bytes so gzip verifies the CRC32 trailer.
+    let mut decoder = tar_archive.into_inner();
+    io::copy(&mut decoder, &mut io::sink())?;
 
     let manifest_path = directory.join(MANIFEST_NAME);
     if !manifest_path.is_file() {

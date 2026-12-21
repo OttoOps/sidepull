@@ -1,7 +1,13 @@
 #![forbid(unsafe_code)]
 #![recursion_limit = "256"]
 #[cfg(feature = "fetch")]
+pub mod build_base;
+#[cfg(feature = "fetch")]
+pub mod build_worker;
+#[cfg(feature = "fetch")]
 pub mod bundle;
+#[cfg(feature = "fetch")]
+pub mod cache;
 mod calibration;
 mod compiler;
 mod error;
@@ -13,6 +19,9 @@ mod gateway;
 mod http;
 mod mapping;
 mod native;
+pub mod semif;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod snapshots;
 
 pub use compiler::{PREPARED_VERSION, PROMPT_VERSION};
