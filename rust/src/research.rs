@@ -1505,7 +1505,8 @@ pub fn evaluate_restore_identity_gate(
     Ok((passed, delta, exact))
 }
 
-/// Pure Gate 3b evaluator (disk restore across fresh process): checks max delta <= tolerance.
+/// Pure Gate 3b evaluator (disk restore across fresh process): checks identical argmax
+/// per question and max probability delta <= tolerance.
 pub fn evaluate_disk_restore_gate(
     expected_logits: &[Vec<f64>],
     reloaded_logits: &[Vec<f64>],
@@ -1518,6 +1519,7 @@ pub fn evaluate_disk_restore_gate(
     }
     let mut max_delta = 0.0_f64;
     let mut all_exact = true;
+    let mut same_argmax = true;
     for (exp, rel) in expected_logits.iter().zip(reloaded_logits.iter()) {
         let delta = prob_delta(exp, rel)?;
         if delta > max_delta {
@@ -1526,8 +1528,11 @@ pub fn evaluate_disk_restore_gate(
         if delta != 0.0 {
             all_exact = false;
         }
+        if argmax_index(exp)? != argmax_index(rel)? {
+            same_argmax = false;
+        }
     }
-    Ok((max_delta <= tolerance, max_delta, all_exact))
+    Ok((max_delta <= tolerance && same_argmax, max_delta, all_exact))
 }
 
 /// Pure Gate 4 evaluator (promotion identity): S18 promoted == paired S30 within tolerance.
@@ -1686,15 +1691,174 @@ impl fmt::Display for SnapshotWorkerError {
     }
 }
 
+const SNAPSHOT_HELLO_KEYS: &str = "type protocol profile model_id model_name model_sha256 runtime_sha256 labels label_token_ids context_size batch_size ubatch_size threads n_layer n_embd split_block reference_context context_prompt_version generated_tokens rider_mode early_head steering_mode callbacks_enabled";
+
+struct SnapshotHandshake {
+    labels: Vec<Value>,
+    final_block: u64,
+    split_block: Option<u64>,
+    n_embd: u64,
+    model_sha256: String,
+    runtime_sha256: String,
+}
+
+fn validate_snapshot_handshake(
+    hello: &Value,
+    profile: &str,
+    reference: bool,
+) -> Result<SnapshotHandshake> {
+    native::strict(hello, SNAPSHOT_HELLO_KEYS)
+        .map_err(|_| ResearchError::config(format!("unexpected keys in handshake {hello}")))?;
+    let labels = alphabet(hello)?.to_vec();
+    if hello.get("type").and_then(Value::as_str) != Some("hello") {
+        return Err(ResearchError::config(format!(
+            "bad handshake type {:?}",
+            hello.get("type")
+        )));
+    }
+    if hello.get("protocol").and_then(Value::as_str) != Some("unridden-snapshot-v1") {
+        return Err(ResearchError::config(format!("bad handshake {hello}")));
+    }
+    if hello.get("profile").and_then(Value::as_str) != Some(profile) {
+        return Err(ResearchError::config(format!(
+            "worker serves {:?}",
+            hello.get("profile")
+        )));
+    }
+    if hello.get("model_id").and_then(Value::as_str) != Some(crate::GEMMA) {
+        return Err(ResearchError::config(format!(
+            "handshake model_id mismatch: {:?}",
+            hello.get("model_id")
+        )));
+    }
+    if hello
+        .get("model_name")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(ResearchError::config("handshake missing valid model_name"));
+    }
+    if hello.get("reference_context").and_then(Value::as_bool) != Some(reference) {
+        return Err(ResearchError::config(format!(
+            "handshake reference_context mismatch: expected {reference}, got {:?}",
+            hello.get("reference_context")
+        )));
+    }
+    if hello.get("context_prompt_version").and_then(Value::as_str) != Some(QUALIFY_PROMPT_VERSION) {
+        return Err(ResearchError::config(format!(
+            "handshake context_prompt_version mismatch: {:?}",
+            hello.get("context_prompt_version")
+        )));
+    }
+    if hello.get("generated_tokens").and_then(Value::as_u64) != Some(0) {
+        return Err(ResearchError::config(format!(
+            "handshake reported nonzero or missing generated_tokens: {:?}",
+            hello.get("generated_tokens")
+        )));
+    }
+    if hello.get("callbacks_enabled").and_then(Value::as_bool) != Some(false) {
+        return Err(ResearchError::config(format!(
+            "handshake reported callbacks_enabled != false: {:?}",
+            hello.get("callbacks_enabled")
+        )));
+    }
+    let n_embd = hello
+        .get("n_embd")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+        .ok_or_else(|| ResearchError::config("handshake missing valid n_embd"))?;
+    let final_block = hello
+        .get("n_layer")
+        .and_then(Value::as_u64)
+        .filter(|&n| (1..=256).contains(&n))
+        .ok_or_else(|| ResearchError::config("handshake missing valid n_layer"))?;
+    let split_block = if profile == SPLIT_PROFILE {
+        if final_block != 30 {
+            return Err(ResearchError::config(format!(
+                "split profile handshake requires n_layer == 30, got {final_block}"
+            )));
+        }
+        if hello.get("split_block").and_then(Value::as_u64) != Some(18) {
+            return Err(ResearchError::config(format!(
+                "split profile handshake requires split_block == 18, got {:?}",
+                hello.get("split_block")
+            )));
+        }
+        Some(18)
+    } else {
+        if hello.get("split_block") != Some(&Value::Null) {
+            return Err(ResearchError::config(format!(
+                "full profile handshake requires split_block == null, got {:?}",
+                hello.get("split_block")
+            )));
+        }
+        if reference {
+            return Err(ResearchError::config(
+                "reference context is not allowed on full-v1 profile",
+            ));
+        }
+        if hello.get("steering_mode") == Some(&Value::Bool(true)) {
+            return Err(ResearchError::config(
+                "full profile handshake must not enable steering_mode",
+            ));
+        }
+        None
+    };
+    if !["rider_mode", "steering_mode"]
+        .iter()
+        .all(|k| hello.get(*k).is_none_or(Value::is_boolean))
+    {
+        return Err(ResearchError::config(
+            "handshake rider_mode and steering_mode must be booleans when present",
+        ));
+    }
+    if !hello.get("early_head").is_none_or(|v| v == "none") {
+        return Err(ResearchError::config(format!(
+            "handshake refuses active early_head: {:?}",
+            hello.get("early_head")
+        )));
+    }
+    let model_sha256 = hello
+        .get("model_sha256")
+        .and_then(Value::as_str)
+        .filter(|s| is_sha256_hex(s))
+        .ok_or_else(|| ResearchError::config("handshake missing valid model_sha256"))?
+        .to_owned();
+    let runtime_sha256 = hello
+        .get("runtime_sha256")
+        .and_then(Value::as_str)
+        .filter(|s| is_sha256_hex(s))
+        .ok_or_else(|| ResearchError::config("handshake missing valid runtime_sha256"))?
+        .to_owned();
+    Ok(SnapshotHandshake {
+        labels,
+        final_block,
+        split_block,
+        n_embd,
+        model_sha256,
+        runtime_sha256,
+    })
+}
+
 struct SnapshotWorkerClient {
     worker: Worker,
     labels: Vec<Value>,
     final_block: u64,
     split_block: Option<u64>,
     n_embd: u64,
+    model_sha256: String,
+    runtime_sha256: String,
 }
 
 impl SnapshotWorkerClient {
+    fn execution_mode(&self) -> &'static str {
+        if self.split_block.is_some() {
+            "split18-30"
+        } else {
+            "full"
+        }
+    }
+
     async fn start(
         bundle: &Path,
         model: &Path,
@@ -1703,6 +1867,16 @@ impl SnapshotWorkerClient {
         reference: bool,
         log_path: PathBuf,
     ) -> Result<Self> {
+        if profile != SPLIT_PROFILE && profile != FULL_PROFILE {
+            return Err(ResearchError::config(format!(
+                "unsupported snapshot profile {profile:?}; expected {SPLIT_PROFILE:?} or {FULL_PROFILE:?}"
+            )));
+        }
+        if reference && profile != SPLIT_PROFILE {
+            return Err(ResearchError::config(format!(
+                "reference context is only supported on {SPLIT_PROFILE:?}, not {profile:?}"
+            )));
+        }
         let cfg = NativeConfig {
             manifest: bundle.join("build.json"),
             model: model.to_path_buf(),
@@ -1714,52 +1888,32 @@ impl SnapshotWorkerClient {
             log: log_path,
             ..NativeConfig::default()
         };
-        let extra: Vec<String> = if reference && profile == SPLIT_PROFILE {
+        let extra: Vec<String> = if reference {
             vec!["--reference".to_owned()]
         } else {
             Vec::new()
         };
-        let (worker, hello) = Worker::start(&cfg, Some(profile), &extra).await?;
-        if hello.get("protocol").and_then(Value::as_str) != Some("unridden-snapshot-v1") {
-            worker.stop().await;
-            return Err(ResearchError::config(format!("bad handshake {hello}")));
-        }
-        if hello.get("profile").and_then(Value::as_str) != Some(profile) {
-            worker.stop().await;
-            return Err(ResearchError::config(format!(
-                "worker serves {:?}",
-                hello.get("profile")
-            )));
-        }
-        let labels = alphabet(&hello)?.to_vec();
-        let final_block = hello
-            .get("n_layer")
-            .and_then(Value::as_u64)
-            .filter(|&n| n >= 2)
-            .ok_or_else(|| ResearchError::config("handshake missing valid n_layer"))?;
-        let n_embd = hello
-            .get("n_embd")
-            .and_then(Value::as_u64)
-            .filter(|&n| n >= 1)
-            .ok_or_else(|| ResearchError::config("handshake missing valid n_embd"))?;
-        let split_block = if profile == SPLIT_PROFILE {
-            let sb = hello
-                .get("split_block")
-                .and_then(Value::as_u64)
-                .filter(|&b| b >= 1 && b < final_block)
-                .ok_or_else(|| {
-                    ResearchError::config("split profile handshake missing valid split_block")
-                })?;
-            Some(sb)
-        } else {
-            None
+        let (worker, hello) = tokio::time::timeout(
+            cfg.startup_timeout,
+            Worker::start(&cfg, Some(profile), &extra),
+        )
+        .await
+        .map_err(|_| ResearchError::config("snapshot worker startup timed out"))??;
+        let handshake = match validate_snapshot_handshake(&hello, profile, reference) {
+            Ok(h) => h,
+            Err(err) => {
+                worker.stop().await;
+                return Err(err);
+            }
         };
         Ok(Self {
             worker,
-            labels,
-            final_block,
-            split_block,
-            n_embd,
+            labels: handshake.labels,
+            final_block: handshake.final_block,
+            split_block: handshake.split_block,
+            n_embd: handshake.n_embd,
+            model_sha256: handshake.model_sha256,
+            runtime_sha256: handshake.runtime_sha256,
         })
     }
 
@@ -1806,9 +1960,52 @@ impl SnapshotWorkerClient {
     }
 
     async fn call(&mut self, request: Value) -> Result<Value> {
-        self.call_raw(request)
+        let req_type = request
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let reply = self
+            .call_raw(request)
             .await
-            .map_err(|err| ResearchError::config(err.to_string()))
+            .map_err(|err| ResearchError::config(err.to_string()))?;
+        if let Some(op) = req_type.as_deref() {
+            let reply_type = reply.get("type").and_then(Value::as_str);
+            let type_ok = match op {
+                "create" => reply_type == Some("created"),
+                "promote" => reply_type == Some("promoted"),
+                "evaluate" => reply_type == Some("result"),
+                "inspect" => matches!(reply_type, Some("snapshot" | "inspected")),
+                "vectors" => reply_type == Some("vectors"),
+                "reference" => reply_type == Some("reference"),
+                "save" => reply_type == Some("saved"),
+                "load" => reply_type == Some("loaded"),
+                "drop" => reply_type == Some("dropped"),
+                _ => true,
+            };
+            if !type_ok {
+                return Err(ResearchError::config(format!(
+                    "snapshot worker {op} reply has unexpected type {reply_type:?}"
+                )));
+            }
+            if matches!(op, "create" | "promote" | "evaluate")
+                && reply.get("generated_tokens").and_then(Value::as_u64) != Some(0)
+            {
+                return Err(ResearchError::config(format!(
+                    "snapshot worker {op} reply reported nonzero or missing generated_tokens: {:?}",
+                    reply.get("generated_tokens")
+                )));
+            }
+        }
+        Ok(reply)
+    }
+
+    async fn promote(&mut self, snapshot: &str, new_id: &str) -> Result<Value> {
+        self.call(json!({
+            "type": "promote",
+            "snapshot_id": snapshot,
+            "new_id": new_id,
+        }))
+        .await
     }
 
     async fn evaluate(
@@ -1837,15 +2034,86 @@ impl SnapshotWorkerClient {
                 "questions": payload,
             }))
             .await?;
-        if response.get("generated_tokens").and_then(Value::as_u64) != Some(0) {
+        if response
+            .get("callbacks_enabled")
+            .is_some_and(|v| v != &Value::Bool(false))
+        {
             return Err(ResearchError::config(
-                "snapshot worker reported nonzero generated_tokens",
+                "evaluate response reported callbacks_enabled != false",
+            ));
+        }
+        if response
+            .get("execution_mode")
+            .is_some_and(|v| v.as_str() != Some(self.execution_mode()))
+        {
+            return Err(ResearchError::config(format!(
+                "evaluate response execution_mode {:?} does not match {:?}",
+                response.get("execution_mode"),
+                self.execution_mode()
+            )));
+        }
+        if response
+            .get("model_sha256")
+            .is_some_and(|v| v.as_str() != Some(self.model_sha256.as_str()))
+        {
+            return Err(ResearchError::config(
+                "evaluate response model_sha256 mismatch",
+            ));
+        }
+        if response
+            .get("runtime_sha256")
+            .is_some_and(|v| v.as_str() != Some(self.runtime_sha256.as_str()))
+        {
+            return Err(ResearchError::config(
+                "evaluate response runtime_sha256 mismatch",
             ));
         }
         let rows = response
             .get("questions")
             .and_then(Value::as_array)
             .ok_or_else(|| ResearchError::config("evaluate response missing questions array"))?;
+        if rows.len() != questions.len() {
+            return Err(ResearchError::config(format!(
+                "evaluate response returned {} questions, expected {}",
+                rows.len(),
+                questions.len()
+            )));
+        }
+        for (idx, (expected, row)) in questions.iter().zip(rows.iter()).enumerate() {
+            let obj = row.as_object().ok_or_else(|| {
+                ResearchError::config(format!(
+                    "evaluate response questions[{idx}] must be a JSON object"
+                ))
+            })?;
+            let got_id = obj.get("id").and_then(Value::as_str).ok_or_else(|| {
+                ResearchError::config(format!(
+                    "evaluate response questions[{idx}] missing string id"
+                ))
+            })?;
+            if got_id != expected.id {
+                return Err(ResearchError::config(format!(
+                    "evaluate response questions[{idx}] id {got_id:?} does not match requested {:?}",
+                    expected.id
+                )));
+            }
+            let logits = extract_label_logits(row, &format!("evaluate.questions[{idx}]"))?;
+            if logits.len() != expected.labels.len() {
+                return Err(ResearchError::config(format!(
+                    "evaluate response questions[{idx}] ({:?}) returned {} label_logits, expected {}",
+                    expected.id,
+                    logits.len(),
+                    expected.labels.len()
+                )));
+            }
+            if logits.len() > self.labels.len() {
+                return Err(ResearchError::config(format!(
+                    "evaluate response questions[{idx}] ({:?}) logits width {} exceeds alphabet size {}",
+                    expected.id,
+                    logits.len(),
+                    self.labels.len()
+                )));
+            }
+        }
         Ok(rows.clone())
     }
 
@@ -1938,13 +2206,7 @@ async fn run_promotion_and_stock_gates(
     );
 
     let prom_id = format!("c{index}_prom");
-    let promoted = client
-        .call(json!({
-            "type": "promote",
-            "snapshot_id": only_split,
-            "new_id": prom_id,
-        }))
-        .await?;
+    let promoted = client.promote(&only_split, &prom_id).await?;
     gates.check(
         "execution_audit",
         &format!("{name}/promote"),
@@ -2018,7 +2280,23 @@ async fn run_promotion_and_stock_gates(
             .and_then(Value::as_u64)
             .ok_or_else(|| ResearchError::config("stock reference missing tokens"))?;
         let stock_logits = extract_label_logits(&stock, "stock")?;
+        if stock_logits.len() != item.labels.len() {
+            return Err(ResearchError::config(format!(
+                "stock reference for {:?} returned {} label_logits, expected {}",
+                item.id,
+                stock_logits.len(),
+                item.labels.len()
+            )));
+        }
         let split_logits = extract_label_logits(&split["readout"], "split.readout")?;
+        if split_logits.len() != item.labels.len() {
+            return Err(ResearchError::config(format!(
+                "split readout for {:?} returned {} label_logits, expected {}",
+                item.id,
+                split_logits.len(),
+                item.labels.len()
+            )));
+        }
         let vec_split_h18 = decode_vector_tensor(&split_h18["tensor"])?;
         let vec_stock_h18 = decode_vector_tensor(&stock["vectors"]["h18_last"])?;
         let vec_split_h30 = decode_vector_tensor(&split_h30["tensor"])?;
@@ -2089,6 +2367,14 @@ async fn run_branch_vs_fresh_info(
             }))
             .await?;
         let fresh_logits = extract_label_logits(&fresh["readout"], "fresh.readout")?;
+        if fresh_logits.len() != item.labels.len() {
+            return Err(ResearchError::config(format!(
+                "fresh readout for {:?} returned {} label_logits, expected {}",
+                item.id,
+                fresh_logits.len(),
+                item.labels.len()
+            )));
+        }
         let branch_logits = extract_label_logits(branch, "branch")?;
         let delta = prob_delta(&fresh_logits, &branch_logits)?;
         let passed = delta <= STOCK_PROB_TOLERANCE
@@ -2369,14 +2655,17 @@ pub async fn run_qualify_snapshots_inner(
                     let audit = &first["snapshot"];
                     let qid = first.get("id").and_then(Value::as_str).unwrap_or("?");
                     let suffix_toks = audit["suffix_tokens"].as_u64();
-                    let expected_u = if full { Some(0) } else { suffix_toks };
+                    let audit_ok = suffix_toks.is_some_and(|st| {
+                        audit["block_tokens"]["lower"].as_u64() == Some(st)
+                            && first["processed_tokens"].as_u64() == Some(st)
+                            && audit["block_tokens"]["upper"].as_u64()
+                                == Some(if full { 0 } else { st })
+                            && first["reused_tokens"].as_u64() == Some(n)
+                    });
                     gates.check(
                         "execution_audit",
                         &format!("{name}/{qid}"),
-                        audit["block_tokens"]["lower"].as_u64() == suffix_toks
-                            && suffix_toks == first["processed_tokens"].as_u64()
-                            && audit["block_tokens"]["upper"].as_u64() == expected_u
-                            && first["reused_tokens"].as_u64() == Some(n),
+                        audit_ok,
                         json!({"snapshot": audit}),
                     );
                     let first_logits = extract_label_logits(first, "resident")?;

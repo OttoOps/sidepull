@@ -1664,6 +1664,35 @@ fn qualify_snapshots_pure_gates_tolerances_and_prompts() {
             .unwrap();
     assert!(!disk_fail);
 
+    // Near-tie argmax flip within probability tolerance (1e-5) must still fail Gate 3b
+    let (disk_flip_ok, disk_flip_delta, disk_flip_exact) = evaluate_disk_restore_gate(
+        &[vec![0.0, 0.0]],
+        &[vec![0.0, 1e-6]],
+        RESTORE_PROB_TOLERANCE,
+    )
+    .unwrap();
+    assert!(!disk_flip_ok);
+    assert!(!disk_flip_exact);
+    assert!(disk_flip_delta > 0.0 && disk_flip_delta <= RESTORE_PROB_TOLERANCE);
+
+    // Multi-question disk restore fails if any single question flips argmax
+    let (disk_multi_flip, _, _) = evaluate_disk_restore_gate(
+        &[vec![2.0, 0.0], vec![0.0, 0.0]],
+        &[vec![2.0, 0.0], vec![0.0, 1e-6]],
+        RESTORE_PROB_TOLERANCE,
+    )
+    .unwrap();
+    assert!(!disk_multi_flip);
+
+    // Sub-tolerance drift that preserves argmax still passes
+    let (disk_tiny_ok, disk_tiny_delta, disk_tiny_exact) = evaluate_disk_restore_gate(
+        &[vec![2.0, 0.0]],
+        &[vec![2.0 + 1e-6, 0.0]],
+        RESTORE_PROB_TOLERANCE,
+    )
+    .unwrap();
+    assert!(disk_tiny_ok && !disk_tiny_exact && disk_tiny_delta <= RESTORE_PROB_TOLERANCE);
+
     // Gate 4: promotion identity (1e-5)
     let (prom_ok, _) =
         evaluate_promotion_identity_gate(&[1.0, 0.0], &[1.0 + 1e-6, 0.0], RESTORE_PROB_TOLERANCE)
@@ -2105,6 +2134,555 @@ for line in sys.stdin:
                 > 0
         );
         assert!(report["summary"]["rejections"]["passed"].as_u64().unwrap() > 0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn qualify_snapshots_hardened_handshake_evaluate_promote_and_disk_restore() {
+    use sidepull::research::{FULL_PROFILE, SPLIT_PROFILE, run_qualify_snapshots_inner};
+    use std::os::unix::fs::PermissionsExt;
+
+    let fault_worker_script = r#"#!/usr/bin/env python3
+import base64, hashlib, json, struct, sys
+from pathlib import Path
+
+def arg(name, default=None):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+def f32_b64(vals):
+    return base64.b64encode(struct.pack(f"<{len(vals)}f", *vals)).decode()
+
+def sha_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+cfg = json.loads(Path(arg("--model")).read_text())
+fault = cfg["fault"]
+trace_path = cfg.get("trace")
+has_ref = "--reference" in sys.argv
+if trace_path:
+    with open(trace_path, "a", encoding="utf-8") as fh:
+        fh.write(("ref\n" if has_ref else "noref\n"))
+
+profile = arg("--profile", "split18-30-v1")
+full = profile == "full-v1"
+final_block = int(cfg.get("n_layer", 42 if full else 30))
+split_block = None if full else 18
+if fault == "split-block-17":
+    split_block = 17
+elif fault == "full-nonzero-split":
+    split_block = 18
+
+n_embd = 4
+labels = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+label_ids = list(range(10, 36))
+
+def emit(obj):
+    print(json.dumps(obj), flush=True)
+
+hello = {
+    "type": "hello",
+    "protocol": "unridden-snapshot-v1",
+    "profile": profile,
+    "model_id": "local-gemma-unridden-v1",
+    "model_name": "mock-snapshot",
+    "model_sha256": arg("--model-sha256"),
+    "runtime_sha256": arg("--runtime-sha256"),
+    "labels": labels,
+    "label_token_ids": label_ids,
+    "context_size": int(arg("--context")),
+    "batch_size": int(arg("--batch")),
+    "ubatch_size": int(arg("--ubatch")),
+    "threads": int(arg("--threads")),
+    "n_layer": final_block,
+    "n_embd": n_embd,
+    "split_block": split_block,
+    "reference_context": has_ref,
+    "context_prompt_version": "unridden-gemma-context-v1",
+    "generated_tokens": 0,
+    "rider_mode": False,
+    "early_head": "none",
+    "steering_mode": not full,
+    "callbacks_enabled": False,
+}
+
+if fault == "callbacks":
+    hello["callbacks_enabled"] = True
+elif fault == "hello-generated-1":
+    hello["generated_tokens"] = 1
+elif fault == "early-head":
+    hello["early_head"] = "tuned-lens-v1"
+elif fault == "wrong-ref":
+    hello["reference_context"] = not hello["reference_context"]
+elif fault == "wrong-ref-pass2" and not has_ref:
+    hello["reference_context"] = True
+elif fault == "full-steering-true":
+    hello["steering_mode"] = True
+elif fault == "wrong-model-id":
+    hello["model_id"] = "other-model-v1"
+elif fault == "extra-hello-key":
+    hello["unexpected_field"] = 1
+
+emit(hello)
+
+snaps = {}
+resident = None
+
+def logits_for(text, count):
+    if fault == "disk-near-tie":
+        return [0.0] * count
+    digest = sha_bytes(text.encode())
+    return [float(int(digest[i], 16) % 5) * 0.5 for i in range(count)]
+
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req["type"]
+    cid = req["id"]
+    if op == "create":
+        content = req["messages"][0]["content"]
+        tokens = max(2, len(content.split()))
+        if tokens > int(arg("--context")):
+            emit({"type": "error", "id": cid, "code": "invalid_request", "reason": "budget", "message": "too long"})
+            continue
+        cps = req["checkpoints"]
+        rows = []
+        parent_split = cps.get(str(split_block)) if not full else None
+        for b_str, sid in sorted(cps.items(), key=lambda kv: int(kv[0])):
+            b = int(b_str)
+            is_final = b == final_block
+            res_bytes = tokens * n_embd * 4
+            binfo = {
+                "lower_kv": 128,
+                "h18": 0 if (full or is_final) else res_bytes,
+                "upper_kv": 0 if (full or not is_final) else 128,
+                "h30": res_bytes if is_final else 0,
+            }
+            snaps[sid] = {
+                "id": sid,
+                "blocks": b,
+                "tokens": tokens,
+                "content": content,
+                "parent": parent_split if (is_final and not full and parent_split) else None,
+            }
+            resident = sid
+            rows.append({
+                "snapshot_id": sid,
+                "completed_blocks": b,
+                "tokens": tokens,
+                "parent": snaps[sid]["parent"],
+                "prompt_sha256": sha_bytes(content.encode()),
+                "bytes": binfo,
+            })
+        has_upper = (not full) and any(int(k) == final_block for k in cps)
+        resp = {
+            "type": "created",
+            "id": cid,
+            "tokens": tokens,
+            "prompt_sha256": sha_bytes(content.encode()),
+            "snapshots": rows,
+            "block_tokens": {"lower": tokens, "upper": tokens if has_upper else 0},
+            "generated_tokens": 0,
+        }
+        if req.get("labels"):
+            resp["readout"] = {"label_logits": logits_for(content, len(req["labels"]))}
+        emit(resp)
+    elif op == "inspect":
+        s = snaps[req["snapshot_id"]]
+        emit({"type": "inspected", "id": cid, "token_ids": list(range(s["tokens"]))})
+    elif op == "vectors":
+        s = snaps[req["snapshot_id"]]
+        n_rows = req["row_end"] - req["row_begin"]
+        rep = "raw_residual_after_final_block" if (full and req["which"] == "h30") else (
+            "raw_residual_after_block_18" if req["which"] == "h18" else "raw_residual_after_block_30"
+        )
+        vec = [1.0, 2.0, 3.0, 4.0] * n_rows
+        emit({
+            "type": "vectors",
+            "id": cid,
+            "tensor": {
+                "dtype": "f32",
+                "byte_order": "little",
+                "shape": [n_rows, n_embd] if n_rows > 1 else [n_embd],
+                "representation": rep,
+                "base64": f32_b64(vec),
+            },
+        })
+    elif op == "promote":
+        src = snaps[req["snapshot_id"]]
+        nid = req["new_id"]
+        snaps[nid] = {**src, "id": nid, "blocks": final_block, "parent": src["id"]}
+        resident = nid
+        resp = {
+            "type": "promoted",
+            "id": cid,
+            "block_tokens": {"lower": 0, "upper": src["tokens"]},
+            "generated_tokens": 0,
+        }
+        if fault == "promote-generated-1":
+            resp["generated_tokens"] = 1
+        elif fault == "promote-generated-missing":
+            del resp["generated_tokens"]
+        elif fault == "promote-generated-nonint":
+            resp["generated_tokens"] = "0"
+        emit(resp)
+    elif op == "reference":
+        content = req["messages"][0]["content"]
+        tokens = max(2, len(content.split()))
+        vec = f32_b64([1.0, 2.0, 3.0, 4.0])
+        emit({
+            "type": "reference",
+            "id": cid,
+            "tokens": tokens,
+            "label_logits": logits_for(content, len(req["labels"])),
+            "vectors": {
+                "h18_last": {"dtype": "f32", "byte_order": "little", "shape": [n_embd], "base64": vec},
+                "h30_last": {"dtype": "f32", "byte_order": "little", "shape": [n_embd], "base64": vec},
+            },
+        })
+    elif op == "evaluate":
+        sid = req["snapshot_id"]
+        s = snaps[sid]
+        if req["readout_blocks"] != final_block:
+            emit({"type": "error", "id": cid, "code": "capability_unavailable", "reason": None, "message": "early readout refused"})
+            continue
+        bad = False
+        q_rows = []
+        restore = "resident" if resident == sid else "host"
+        for q in req["questions"]:
+            q_content = q["messages"][0]["content"]
+            if not q_content.startswith(s["content"]):
+                emit({"type": "error", "id": cid, "code": "snapshot_prefix_mismatch", "reason": None, "message": "prefix mismatch"})
+                bad = True
+                break
+            suffix = max(1, len(q_content.split()) - s["tokens"])
+            logits = logits_for(q_content, len(q["labels"]))
+            if fault == "disk-near-tie" and sid.startswith("disk_"):
+                logits[1] = 1e-6
+            elif fault == "wrong-logits-short":
+                logits = logits[:-1]
+            elif fault == "wrong-logits-long":
+                logits = logits + [0.1]
+            q_rows.append({
+                "id": "unrelated" if fault == "wrong-id" else q["id"],
+                "label_logits": logits,
+                "processed_tokens": suffix,
+                "reused_tokens": s["tokens"],
+                "snapshot": {
+                    "parent": sid,
+                    "suffix_tokens": suffix,
+                    "block_tokens": {"lower": suffix, "upper": 0 if full else suffix},
+                    "restore": restore,
+                    "restored_bytes": 0 if restore == "resident" else 64,
+                },
+            })
+        if not bad:
+            if fault == "drop-row":
+                q_rows = q_rows[:-1]
+            elif fault == "drop-single-row" and len(q_rows) == 1:
+                q_rows = []
+            elif fault == "extra-row":
+                q_rows = q_rows + [q_rows[0]]
+            elif fault == "swap-ids" and len(q_rows) >= 2:
+                q_rows = list(reversed(q_rows))
+            resident = sid
+            resp = {"type": "result", "id": cid, "generated_tokens": 0, "questions": q_rows}
+            if fault == "eval-wrong-mode":
+                resp["execution_mode"] = "full" if not full else "split18-30"
+            elif fault == "eval-callbacks-true":
+                resp["callbacks_enabled"] = True
+            emit(resp)
+    elif op == "save":
+        sid = req["snapshot_id"]
+        d = Path(req["directory"])
+        payload = json.dumps(snaps[sid], sort_keys=True).encode()
+        h30_path = d / "h30.f32"
+        h30_path.write_bytes(payload)
+        emit({"type": "saved", "id": cid, "files": {"h30.f32": {"sha256": sha_bytes(payload)}}})
+    elif op == "load":
+        d = Path(req["directory"])
+        h30_path = d / "h30.f32"
+        raw = h30_path.read_bytes()
+        if sha_bytes(raw) != req["files"]["h30.f32"]:
+            emit({"type": "error", "id": cid, "code": "integrity_error", "reason": None, "message": "tampered"})
+            continue
+        snaps[req["snapshot_id"]] = json.loads(raw.decode())
+        resident = None
+        emit({"type": "loaded", "id": cid})
+    elif op == "drop":
+        snaps.pop(req["snapshot_id"], None)
+        if resident == req["snapshot_id"]:
+            resident = None
+        emit({"type": "dropped", "id": cid})
+"#;
+
+    let dir = tempdir().unwrap();
+    let bundle = dir.path().join("bundle");
+    fs::create_dir(&bundle).unwrap();
+    let exec = bundle.join("mock-fault-worker");
+    fs::write(&exec, fault_worker_script).unwrap();
+    fs::set_permissions(&exec, fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = bundle.join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    fs::write(runtime.join("lib"), b"mock").unwrap();
+    let inventory = json!({"lib": sha256_hex(b"mock")});
+    fs::write(
+        bundle.join("build.json"),
+        json!({
+            "schema_version": 2,
+            "executable": "mock-fault-worker",
+            "executable_sha256": sha256_hex(fault_worker_script.as_bytes()),
+            "runtime_dir": "runtime",
+            "runtime_sha256": inventory,
+            "runtime_bundle_sha256": sha256_hex(inventory.to_string()),
+            "protocol": "unridden-snapshot-v1",
+            "profiles": {
+                "split18-30-v1": "split18-30",
+                "full-v1": "full",
+            },
+            "generated_tokens": 0,
+            "callbacks_enabled": false,
+            "llama_revision": "fixture",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let run_case = |tag: &str, profile: &str, cfg: Value| {
+        let model = dir.path().join(format!("{tag}.json"));
+        fs::write(&model, cfg.to_string()).unwrap();
+        let opts = QualifySnapshotsOptions {
+            bundle: bundle.clone(),
+            model,
+            cases: repo_root().join("unridden/examples/api-v1-cases.json"),
+            gpu: false,
+            allow_gpu: true,
+            profile: profile.to_owned(),
+            limit: 1,
+            out: dir.path().join(format!("out-{tag}")),
+        };
+        let log = dir.path().join(format!("{tag}.log"));
+        async move { run_qualify_snapshots_inner(&opts, false, log).await }
+    };
+
+    // 1. Valid profiles: split18-30-v1 (reference=true ONLY on pass 1), full-v1 (n_layer=42 & 27)
+    for (tag, profile, n_layer, expected_trace) in [
+        ("ok-split", SPLIT_PROFILE, 30, vec!["ref", "noref"]),
+        ("ok-full-42", FULL_PROFILE, 42, vec!["noref", "noref"]),
+        ("ok-full-27", FULL_PROFILE, 27, vec!["noref", "noref"]),
+    ] {
+        let trace = dir.path().join(format!("{tag}.trace"));
+        let report = run_case(
+            tag,
+            profile,
+            json!({"fault": "normal", "n_layer": n_layer, "trace": trace.display().to_string()}),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{tag} unexpectedly failed: {e}"));
+        assert_eq!(
+            report["passed"], true,
+            "{tag} failed gates: {}",
+            report["summary"]
+        );
+        let seen: Vec<String> = fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(seen, expected_trace, "{tag} reference-flag trace mismatch");
+    }
+
+    // 2. Handshake, evaluate, and promotion faults must cleanly error (exit_code == 2, no panic)
+    let error_cases: &[(&str, &str, Value)] = &[
+        // SnapshotWorkerClient::start handshake rejections
+        (
+            "split-callbacks",
+            SPLIT_PROFILE,
+            json!({"fault": "callbacks"}),
+        ),
+        (
+            "full-callbacks",
+            FULL_PROFILE,
+            json!({"fault": "callbacks"}),
+        ),
+        (
+            "split-hello-gen",
+            SPLIT_PROFILE,
+            json!({"fault": "hello-generated-1"}),
+        ),
+        (
+            "full-hello-gen",
+            FULL_PROFILE,
+            json!({"fault": "hello-generated-1"}),
+        ),
+        (
+            "split-early-head",
+            SPLIT_PROFILE,
+            json!({"fault": "early-head"}),
+        ),
+        (
+            "full-early-head",
+            FULL_PROFILE,
+            json!({"fault": "early-head"}),
+        ),
+        (
+            "split-wrong-ref",
+            SPLIT_PROFILE,
+            json!({"fault": "wrong-ref"}),
+        ),
+        (
+            "split-wrong-ref-pass2",
+            SPLIT_PROFILE,
+            json!({"fault": "wrong-ref-pass2"}),
+        ),
+        (
+            "full-wrong-ref",
+            FULL_PROFILE,
+            json!({"fault": "wrong-ref"}),
+        ),
+        (
+            "split-block-17",
+            SPLIT_PROFILE,
+            json!({"fault": "split-block-17"}),
+        ),
+        (
+            "split-nlayer-31",
+            SPLIT_PROFILE,
+            json!({"fault": "normal", "n_layer": 31}),
+        ),
+        (
+            "full-nonzero-split",
+            FULL_PROFILE,
+            json!({"fault": "full-nonzero-split"}),
+        ),
+        (
+            "full-steering-true",
+            FULL_PROFILE,
+            json!({"fault": "full-steering-true"}),
+        ),
+        (
+            "split-wrong-model-id",
+            SPLIT_PROFILE,
+            json!({"fault": "wrong-model-id"}),
+        ),
+        (
+            "split-extra-hello-key",
+            SPLIT_PROFILE,
+            json!({"fault": "extra-hello-key"}),
+        ),
+        // SnapshotWorkerClient::evaluate rejections (no panic!)
+        (
+            "split-drop-row",
+            SPLIT_PROFILE,
+            json!({"fault": "drop-row"}),
+        ),
+        ("full-drop-row", FULL_PROFILE, json!({"fault": "drop-row"})),
+        (
+            "split-drop-single",
+            SPLIT_PROFILE,
+            json!({"fault": "drop-single-row"}),
+        ),
+        (
+            "full-drop-single",
+            FULL_PROFILE,
+            json!({"fault": "drop-single-row"}),
+        ),
+        (
+            "split-extra-row",
+            SPLIT_PROFILE,
+            json!({"fault": "extra-row"}),
+        ),
+        (
+            "full-extra-row",
+            FULL_PROFILE,
+            json!({"fault": "extra-row"}),
+        ),
+        (
+            "split-wrong-id",
+            SPLIT_PROFILE,
+            json!({"fault": "wrong-id"}),
+        ),
+        ("full-wrong-id", FULL_PROFILE, json!({"fault": "wrong-id"})),
+        (
+            "split-swap-ids",
+            SPLIT_PROFILE,
+            json!({"fault": "swap-ids"}),
+        ),
+        (
+            "split-logits-short",
+            SPLIT_PROFILE,
+            json!({"fault": "wrong-logits-short"}),
+        ),
+        (
+            "full-logits-short",
+            FULL_PROFILE,
+            json!({"fault": "wrong-logits-short"}),
+        ),
+        (
+            "split-logits-long",
+            SPLIT_PROFILE,
+            json!({"fault": "wrong-logits-long"}),
+        ),
+        (
+            "split-eval-wrong-mode",
+            SPLIT_PROFILE,
+            json!({"fault": "eval-wrong-mode"}),
+        ),
+        (
+            "split-eval-callbacks",
+            SPLIT_PROFILE,
+            json!({"fault": "eval-callbacks-true"}),
+        ),
+        // Promotion generated_tokens rejections
+        (
+            "promote-gen-1",
+            SPLIT_PROFILE,
+            json!({"fault": "promote-generated-1"}),
+        ),
+        (
+            "promote-gen-missing",
+            SPLIT_PROFILE,
+            json!({"fault": "promote-generated-missing"}),
+        ),
+        (
+            "promote-gen-nonint",
+            SPLIT_PROFILE,
+            json!({"fault": "promote-generated-nonint"}),
+        ),
+    ];
+
+    for (tag, profile, cfg) in error_cases {
+        let err = run_case(tag, profile, cfg.clone())
+            .await
+            .expect_err(&format!("{tag} ({profile}) should have been rejected"));
+        assert_eq!(
+            err.exit_code(),
+            2,
+            "{tag} ({profile}) unexpected exit code: {err}"
+        );
+    }
+
+    // 3. End-to-end disk-restore near-tie argmax flip fails Gate 3b on both profiles
+    for (tag, profile) in [
+        ("split-disk-near-tie", SPLIT_PROFILE),
+        ("full-disk-near-tie", FULL_PROFILE),
+    ] {
+        let report = run_case(tag, profile, json!({"fault": "disk-near-tie"}))
+            .await
+            .unwrap_or_else(|e| {
+                panic!("{tag} should return failed gate report, not config err: {e}")
+            });
+        assert_eq!(
+            report["passed"], false,
+            "{tag} must fail qualification on disk near-tie argmax flip"
+        );
+        assert!(
+            report["summary"]["restore_identity"]["failed"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "{tag} restore_identity should record failure: {}",
+            report["summary"]
+        );
     }
 }
 
