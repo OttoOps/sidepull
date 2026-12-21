@@ -525,6 +525,10 @@ impl TrainTunedLensParams {
 }
 
 /// Fit and evaluate a `TunedLensArtifact` from parsed train and val samples.
+///
+/// When GGUF head weights are not supplied, both `output_norm` and `unembed`
+/// recovery use only `train_samples` so held-out `val_samples` never leak into
+/// fitted parameters.
 pub fn train_and_evaluate_from_samples(
     train_samples: &[HiddenStateSample],
     val_samples: &[HiddenStateSample],
@@ -537,18 +541,20 @@ pub fn train_and_evaluate_from_samples(
     }
     let train_h18: Vec<Vector> = train_samples.iter().map(|s| s.h18.clone()).collect();
     let train_h30: Vec<Vector> = train_samples.iter().map(|s| s.h30.clone()).collect();
+    let train_logits: Vec<Vector> = train_samples
+        .iter()
+        .map(|s| s.label_logits.clone())
+        .collect();
     let val_h18: Vec<Vector> = val_samples.iter().map(|s| s.h18.clone()).collect();
     let val_h30: Vec<Vector> = val_samples.iter().map(|s| s.h30.clone()).collect();
     let val_logits: Vec<Vector> = val_samples.iter().map(|s| s.label_logits.clone()).collect();
 
-    let all_samples: Vec<&HiddenStateSample> =
-        train_samples.iter().chain(val_samples.iter()).collect();
     let norm_rows: Option<Vec<Vector>> = if params.output_norm_weight.is_none() {
-        let mut rows = Vec::with_capacity(all_samples.len());
-        for sample in &all_samples {
+        let mut rows = Vec::with_capacity(train_samples.len());
+        for sample in train_samples {
             let Some(ref normed) = sample.last_normalized else {
                 return Err(ResearchError::config(
-                    "last_normalized is required when output_norm_weight is not provided",
+                    "last_normalized is required on train samples when output_norm_weight is not provided",
                 ));
             };
             rows.push(normed.clone());
@@ -558,8 +564,6 @@ pub fn train_and_evaluate_from_samples(
         None
     };
 
-    let all_h30: Vec<Vector> = all_samples.iter().map(|s| s.h30.clone()).collect();
-    let all_logits: Vec<Vector> = all_samples.iter().map(|s| s.label_logits.clone()).collect();
     let option_subsets: Option<Vec<Vec<usize>>> =
         if val_samples.iter().all(|s| s.option_indices.is_some()) {
             Some(
@@ -577,8 +581,8 @@ pub fn train_and_evaluate_from_samples(
     cfg.output_norm_weight = params.output_norm_weight.as_deref();
     cfg.h30_normalized = norm_rows.as_deref();
     cfg.unembed_weight = params.unembed_weight.as_deref();
-    cfg.all_h30_for_head = Some(&all_h30);
-    cfg.all_target_logits_for_head = Some(&all_logits);
+    cfg.all_h30_for_head = Some(&train_h30);
+    cfg.all_target_logits_for_head = Some(&train_logits);
     cfg.ridge_alpha = params.ridge_alpha;
     cfg.rms_norm_eps = params.rms_norm_eps;
     cfg.final_logit_softcapping = params.final_logit_softcapping;

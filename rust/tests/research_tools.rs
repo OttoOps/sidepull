@@ -18,13 +18,14 @@ use sidepull::{
     research::{
         Gold, QualificationGates, QualifySnapshotsOptions, RESTORE_PROB_TOLERANCE,
         STOCK_L2_TOLERANCE, STOCK_PROB_TOLERANCE, SuiteCase, SuiteRanking, SuiteTarget,
-        TrainTunedLensOptions, UseCaseSuitesOptions, build_suite_summary, decode_vector_tensor,
-        evaluate_branch_isolation_aba, evaluate_disk_restore_gate,
+        TrainTunedLensOptions, TrainTunedLensParams, UseCaseSuitesOptions, build_suite_summary,
+        decode_vector_tensor, evaluate_branch_isolation_aba, evaluate_disk_restore_gate,
         evaluate_promotion_identity_gate, evaluate_restore_identity_gate,
         evaluate_stock_vs_split_gate, load_hidden_state_samples, load_suites, long_swa_case,
         metric_block, parse_label_token_ids, prob_delta, qualify_context_messages,
         qualify_question_block, relative_l2, run_qualify_snapshots, run_train_tuned_lens,
         run_usecase_suites, run_usecase_suites_with_config, score_answer, score_ranking,
+        train_and_evaluate_from_samples,
     },
     snapshots::{
         lens::{TunedLensArtifact, apply_softcap, dot},
@@ -788,6 +789,93 @@ fn train_tuned_lens_end_to_end_with_synthetic_gguf_and_summary() {
         parse_label_token_ids("10, 11, 12").unwrap(),
         vec![10, 11, 12]
     );
+}
+
+#[test]
+fn train_tuned_lens_is_invariant_to_validation_label_and_norm_perturbations() {
+    let dir = tempdir().unwrap();
+    let model_sha = "a".repeat(64);
+    let token_ids = vec![11, 12];
+    let rms_inv = 1.0 / (1.0_f64 / 8.0 + 1e-6).sqrt();
+
+    let build_rows = |flip_val: bool, perturb_val_norm: bool| -> Vec<String> {
+        (0..8)
+            .map(|i| {
+                let h: Vec<f64> = (0..8).map(|j| f64::from(i == j)).collect();
+                let swap = flip_val && i >= 4;
+                let y = if ((i % 2) == 1) ^ swap {
+                    vec![-5.0, 5.0]
+                } else {
+                    vec![5.0, -5.0]
+                };
+                let norm_scale = if perturb_val_norm && i >= 4 { 3.5 } else { 1.0 };
+                let normed: Vec<f64> = h.iter().map(|&x| x * rms_inv * norm_scale).collect();
+                json!({
+                    "h18": h,
+                    "h30": h,
+                    "last_normalized": normed,
+                    "label_logits": y,
+                    "split": if i < 4 { "train" } else { "val" },
+                })
+                .to_string()
+            })
+            .collect()
+    };
+
+    let regular_path = dir.path().join("regular.jsonl");
+    let flipped_path = dir.path().join("flipped.jsonl");
+    fs::write(&regular_path, build_rows(false, false).join("\n") + "\n").unwrap();
+    fs::write(&flipped_path, build_rows(true, true).join("\n") + "\n").unwrap();
+
+    let regular_out = dir.path().join("regular.json");
+    let flipped_out = dir.path().join("flipped.json");
+
+    let regular = run_train_tuned_lens(&TrainTunedLensOptions::new(
+        regular_path.clone(),
+        model_sha.clone(),
+        token_ids.clone(),
+        regular_out,
+    ))
+    .unwrap();
+    let flipped = run_train_tuned_lens(&TrainTunedLensOptions::new(
+        flipped_path,
+        model_sha.clone(),
+        token_ids.clone(),
+        flipped_out,
+    ))
+    .unwrap();
+
+    // All four fitted tensors remain byte-identical when only validation rows are perturbed
+    assert_eq!(regular.w, flipped.w);
+    assert_eq!(regular.b, flipped.b);
+    assert_eq!(regular.output_norm, flipped.output_norm);
+    assert_eq!(regular.unembed, flipped.unembed);
+
+    // Both fits fail release gates honestly rather than passing 100% via leakage
+    for art in [&regular, &flipped] {
+        assert!(!art.release_gates.passed);
+        assert_eq!(art.release_gates.eval_samples, 4);
+        approx(art.release_gates.top1_agreement, 0.5, 1e-12);
+        approx(art.release_gates.gated_coverage, 0.0, 1e-12);
+        approx(art.release_gates.mean_kl_divergence, 0.692_647_803_0, 1e-6);
+    }
+
+    // Missing `last_normalized` on val samples is fine; missing on train samples is rejected
+    let (mut train_samples, mut val_samples) =
+        load_hidden_state_samples(&regular_path, 0.25).unwrap();
+    for sample in &mut val_samples {
+        sample.last_normalized = None;
+    }
+    let params = TrainTunedLensParams::new(model_sha, token_ids);
+    let no_val_norm =
+        train_and_evaluate_from_samples(&train_samples, &val_samples, &params).unwrap();
+    assert_eq!(no_val_norm.w, regular.w);
+    assert_eq!(no_val_norm.b, regular.b);
+    assert_eq!(no_val_norm.output_norm, regular.output_norm);
+    assert_eq!(no_val_norm.unembed, regular.unembed);
+
+    train_samples[0].last_normalized = None;
+    assert!(train_and_evaluate_from_samples(&train_samples, &val_samples, &params).is_err());
 }
 
 // ---------------------------------------------------------------------------

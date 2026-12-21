@@ -367,13 +367,14 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     let data = analytic_lens_dataset(32, 8, 4);
 
     // Exact Python oracle outputs captured from `unridden.api.snapshots.lens`
-    let norm_rec = recover_output_norm_weight(&data.h30, &data.h30_norm, 1e-6).unwrap();
+    // using strictly training-split rows (`..24`) for head recovery.
+    let norm_rec = recover_output_norm_weight(&data.h30[..24], &data.h30_norm[..24], 1e-6).unwrap();
     for (&got, &exp) in norm_rec[..4].iter().zip(
         [
-            0.8500000000000001,
-            0.9100000000000001,
-            0.9699999999999999,
-            1.03,
+            0.849_999_999_999_999_9,
+            0.910_000_000_000_000_4,
+            0.969_999_999_999_999_9,
+            1.029_999_999_999_999_8,
         ]
         .iter(),
     ) {
@@ -404,14 +405,21 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
         approx(got, exp, 1e-12);
     }
 
-    let unembed_fit =
-        fit_unembed_rows(&data.h30, &norm_rec, &data.logits, 1e-6, 30.0, 1e-4).unwrap();
+    let unembed_fit = fit_unembed_rows(
+        &data.h30[..24],
+        &norm_rec,
+        &data.logits[..24],
+        1e-6,
+        30.0,
+        1e-4,
+    )
+    .unwrap();
     for (&got, &exp) in unembed_fit[0][..4].iter().zip(
         [
-            -1.2951141299199649,
-            1.06647602369599,
-            1.7811870642707612,
-            0.3713811925242414,
+            -1.262_446_906_407_507_5,
+            1.042_818_841_324_355_5,
+            1.795_513_133_629_771,
+            0.380_468_617_374_692_3,
         ]
         .iter(),
     ) {
@@ -419,9 +427,9 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     }
 
     let mut cfg = FitTunedLensConfig::new("a".repeat(64), vec![11, 12, 13, 14]);
-    cfg.h30_normalized = Some(&data.h30_norm);
-    cfg.all_h30_for_head = Some(&data.h30);
-    cfg.all_target_logits_for_head = Some(&data.logits);
+    cfg.h30_normalized = Some(&data.h30_norm[..24]);
+    cfg.all_h30_for_head = Some(&data.h30[..24]);
+    cfg.all_target_logits_for_head = Some(&data.logits[..24]);
     cfg.ridge_alpha = 0.5;
     cfg.gate = TunedLensGateConfig::new(0.5, 0.1).unwrap();
     cfg.thresholds = LensQualityThresholds {
@@ -448,13 +456,13 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
         "Vy8IvWZZurtFZCc9mO9HvdNbxjwYXYc8t1o9vaq5OD0="
     );
 
-    // Release gates match Python oracle
+    // Release gates match Python train-only oracle
     assert!(artifact.release_gates.passed);
     assert_eq!(artifact.release_gates.eval_samples, 8);
     approx(artifact.release_gates.top1_agreement, 1.0, 1e-12);
     approx(
         artifact.release_gates.mean_kl_divergence,
-        4.139_977_585_946_302e-6,
+        4.209_571_434_474_517e-6,
         1e-11,
     );
     approx(
@@ -465,14 +473,14 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     approx(artifact.release_gates.gated_coverage, 0.875, 1e-12);
     approx(artifact.release_gates.gated_top1_agreement, 1.0, 1e-12);
 
-    // Forward logits and gate evaluation match Python oracle
+    // Forward logits and gate evaluation match Python train-only oracle
     let pred0 = artifact.predict_label_logits(&data.h18[24], None).unwrap();
     for (&got, &exp) in pred0.iter().zip(
         [
-            4.380_016_893_543_69,
-            -8.680_391_671_549_744,
-            5.787_776_377_204_810_5,
-            2.193_310_423_072_166_5,
+            4.380_024_590_379_276,
+            -8.680_422_942_691_163,
+            5.787_806_836_066_220_5,
+            2.193_308_098_188_845_5,
         ]
         .iter(),
     ) {
@@ -480,9 +488,9 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     }
     let gate0 = artifact.evaluate_gate(&pred0).unwrap();
     assert!(gate0.passed);
-    approx(gate0.logit_margin, 1.407_759_483_661_120_5, 1e-11);
-    approx(gate0.entropy_concentration, 0.575_033_067_127_986, 1e-11);
-    approx(gate0.top_probability, 0.786_060_458_837_107_2, 1e-11);
+    approx(gate0.logit_margin, 1.407_782_245_686_944_7, 1e-11);
+    approx(gate0.entropy_concentration, 0.575_038_070_846_354_3, 1e-11);
+    approx(gate0.top_probability, 0.786_064_456_834_687_8, 1e-11);
 
     // Save / load / SHA-256 verification / JSON key order parity
     let dir = tempdir().unwrap();
@@ -659,6 +667,147 @@ fn artifact_schema_validation_rejects_extra_fields_nonfinite_shapes_and_unreleas
         passed: true,
     };
     assert!(bad_gates.validate().is_err());
+}
+
+#[test]
+fn fit_tuned_lens_prevents_validation_leakage_and_rejects_missing_or_pooled_training_arrays() {
+    // 8 orthogonal basis states: 0..4 train, 4..8 val.
+    // Reversing only validation logits must leave all four fitted tensors byte-identical
+    // and fail held-out release gates honestly instead of passing via leakage.
+    let states: Matrix = (0..8)
+        .map(|i| (0..8).map(|j| f64::from(i == j)).collect())
+        .collect();
+    let rms_inv = 1.0 / (1.0_f64 / 8.0 + 1e-6).sqrt();
+    let normed: Matrix = states
+        .iter()
+        .map(|row| row.iter().map(|&v| v * rms_inv).collect())
+        .collect();
+    let logits_regular: Matrix = (0..8)
+        .map(|i| {
+            if i % 2 == 0 {
+                vec![5.0, -5.0]
+            } else {
+                vec![-5.0, 5.0]
+            }
+        })
+        .collect();
+    let mut logits_flipped = logits_regular.clone();
+    for row in &mut logits_flipped[4..] {
+        row.reverse();
+    }
+
+    let (train, val) = states.split_at(4);
+    let mut cfg_regular = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_regular.h30_normalized = Some(&normed[..4]);
+    cfg_regular.all_h30_for_head = Some(train);
+    cfg_regular.all_target_logits_for_head = Some(&logits_regular[..4]);
+
+    let regular =
+        fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_regular).unwrap();
+
+    let mut cfg_flipped = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_flipped.h30_normalized = Some(&normed[..4]);
+    cfg_flipped.all_h30_for_head = Some(train);
+    cfg_flipped.all_target_logits_for_head = Some(&logits_flipped[..4]);
+
+    let flipped =
+        fit_tuned_lens(train, train, val, val, &logits_flipped[4..], &cfg_flipped).unwrap();
+
+    assert_eq!(regular.w, flipped.w);
+    assert_eq!(regular.b, flipped.b);
+    assert_eq!(regular.output_norm, flipped.output_norm);
+    assert_eq!(regular.unembed, flipped.unembed);
+
+    for art in [&regular, &flipped] {
+        assert!(!art.release_gates.passed);
+        approx(art.release_gates.top1_agreement, 0.5, 1e-12);
+        approx(art.release_gates.gated_coverage, 0.0, 1e-12);
+        approx(art.release_gates.mean_kl_divergence, 0.692_647_803_0, 1e-6);
+    }
+
+    // Omitting `all_h30_for_head` while supplying training-only logits uses `train_h30` cleanly
+    let mut cfg_default_h30 = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_default_h30.h30_normalized = Some(&normed[..4]);
+    cfg_default_h30.all_target_logits_for_head = Some(&logits_regular[..4]);
+    let via_default_h30 = fit_tuned_lens(
+        train,
+        train,
+        val,
+        val,
+        &logits_regular[4..],
+        &cfg_default_h30,
+    )
+    .unwrap();
+    assert_eq!(via_default_h30.w, regular.w);
+    assert_eq!(via_default_h30.b, regular.b);
+    assert_eq!(via_default_h30.output_norm, regular.output_norm);
+    assert_eq!(via_default_h30.unembed, regular.unembed);
+
+    // Reject implicit fallback when training target logits are omitted (must never read val logits)
+    let mut cfg_implicit = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    let fixed_norm = vec![1.0; 8];
+    cfg_implicit.output_norm_weight = Some(&fixed_norm);
+    assert!(fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_implicit).is_err());
+
+    // Reject missing h30_normalized when output_norm_weight is omitted
+    let mut cfg_no_norm = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_no_norm.all_h30_for_head = Some(train);
+    cfg_no_norm.all_target_logits_for_head = Some(&logits_regular[..4]);
+    assert!(fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_no_norm).is_err());
+
+    // Reject pooled train+val arrays for all_h30_for_head, all_target_logits_for_head, or h30_normalized
+    let mut cfg_pooled = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_pooled.output_norm_weight = Some(&fixed_norm);
+    cfg_pooled.all_h30_for_head = Some(&states);
+    cfg_pooled.all_target_logits_for_head = Some(&logits_regular);
+    assert!(fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_pooled).is_err());
+
+    let mut cfg_pooled_logits = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_pooled_logits.output_norm_weight = Some(&fixed_norm);
+    cfg_pooled_logits.all_target_logits_for_head = Some(&logits_regular);
+    assert!(
+        fit_tuned_lens(
+            train,
+            train,
+            val,
+            val,
+            &logits_regular[4..],
+            &cfg_pooled_logits
+        )
+        .is_err()
+    );
+
+    let mut cfg_pooled_norm = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_pooled_norm.h30_normalized = Some(&normed);
+    cfg_pooled_norm.all_target_logits_for_head = Some(&logits_regular[..4]);
+    assert!(
+        fit_tuned_lens(
+            train,
+            train,
+            val,
+            val,
+            &logits_regular[4..],
+            &cfg_pooled_norm
+        )
+        .is_err()
+    );
+
+    // Reject validation rows disguised as head training H30 even when lengths match
+    let mut cfg_val_as_head = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_val_as_head.output_norm_weight = Some(&fixed_norm);
+    cfg_val_as_head.all_h30_for_head = Some(val);
+    cfg_val_as_head.all_target_logits_for_head = Some(&logits_regular[4..]);
+    assert!(
+        fit_tuned_lens(
+            train,
+            train,
+            val,
+            val,
+            &logits_regular[4..],
+            &cfg_val_as_head
+        )
+        .is_err()
+    );
 }
 
 #[test]

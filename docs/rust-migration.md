@@ -380,6 +380,17 @@ sidepull compare competitor-outcomes \
   and lean `--features cli`; HTTP-backed `steer-guardrail` gated behind
   `#[cfg(feature = "server")]` so `--features cli` remains free of `axum`/`hyper`):
 
+  - **Intentional departure from Python `scripts/unridden/train_tuned_lens.py:116`**:
+    the legacy Python trainer pooled `train_samples + val_samples` when recovering
+    learned `output_norm` and `unembed` weights without a GGUF, and Python
+    `fit_tuned_lens` implicitly fell back to `val_h30` / `val_target_logits` when
+    training head arrays were omitted. Rust `sidepull::snapshots::lens::fit_tuned_lens`
+    and `sidepull::research::train_and_evaluate_from_samples` intentionally forbid
+    both paths: learned head recovery uses `train_samples` exclusively, rejects
+    missing or pooled train+val head arrays, and leaves validation splits strictly
+    held out (while preserving the explicit GGUF head-weight extraction path
+    unchanged).
+
 ```sh
 # Offline Tuned Lens fitting and release-gate evaluation (lean --features cli)
 sidepull research train-tuned-lens \
