@@ -78,10 +78,18 @@ fn python_bin() -> PathBuf {
     }
 }
 
-/// Write a minimal valid GGUF v3 file with `output_norm.weight` (F32) and `output.weight` (F32).
-fn write_synthetic_gguf_f32(path: &Path, output_norm: &[f32], output_rows: &[Vec<f32>]) {
-    let n_embd = output_norm.len();
-    let vocab_size = output_rows.len();
+/// Write a minimal valid GGUF v3 file with two tensors (`output_norm.weight` and an unembed tensor).
+#[allow(clippy::too_many_arguments)]
+fn write_synthetic_gguf_raw(
+    path: &Path,
+    n_embd: usize,
+    norm_type: u32,
+    norm_bytes: &[u8],
+    unembed_name: &str,
+    unembed_type: u32,
+    vocab_size: usize,
+    unembed_bytes: &[u8],
+) {
     let mut header = Vec::new();
     // Magic "GGUF", version 3, n_tensors = 2, n_kv = 0
     header.extend_from_slice(b"GGUF");
@@ -94,22 +102,21 @@ fn write_synthetic_gguf_f32(path: &Path, output_norm: &[f32], output_rows: &[Vec
         buf.extend_from_slice(s.as_bytes());
     };
 
-    // Tensor 0: output_norm.weight, dims=[n_embd], type=F32(0), offset=0
+    // Tensor 0: output_norm.weight, dims=[n_embd], offset=0
     write_str(&mut header, "output_norm.weight");
     header.extend_from_slice(&1u32.to_le_bytes());
     header.extend_from_slice(&(n_embd as u64).to_le_bytes());
-    header.extend_from_slice(&0u32.to_le_bytes());
+    header.extend_from_slice(&norm_type.to_le_bytes());
     header.extend_from_slice(&0u64.to_le_bytes());
 
-    let norm_bytes = (n_embd * 4) as u64;
-    let output_offset = norm_bytes.div_ceil(32) * 32;
+    let output_offset = (norm_bytes.len() as u64).div_ceil(32) * 32;
 
-    // Tensor 1: output.weight, dims=[n_embd, vocab_size], type=F32(0), offset=output_offset
-    write_str(&mut header, "output.weight");
+    // Tensor 1: unembed_name, dims=[n_embd, vocab_size], offset=output_offset
+    write_str(&mut header, unembed_name);
     header.extend_from_slice(&2u32.to_le_bytes());
     header.extend_from_slice(&(n_embd as u64).to_le_bytes());
     header.extend_from_slice(&(vocab_size as u64).to_le_bytes());
-    header.extend_from_slice(&0u32.to_le_bytes());
+    header.extend_from_slice(&unembed_type.to_le_bytes());
     header.extend_from_slice(&output_offset.to_le_bytes());
 
     // Align to 32 bytes
@@ -117,19 +124,259 @@ fn write_synthetic_gguf_f32(path: &Path, output_norm: &[f32], output_rows: &[Vec
     header.resize(aligned_start, 0u8);
 
     // Tensor 0 data
-    for &v in output_norm {
-        header.extend_from_slice(&v.to_le_bytes());
-    }
+    header.extend_from_slice(norm_bytes);
     header.resize(aligned_start + output_offset as usize, 0u8);
 
     // Tensor 1 data
+    header.extend_from_slice(unembed_bytes);
+    fs::write(path, header).unwrap();
+}
+
+/// Write a minimal valid GGUF v3 file with `output_norm.weight` (F32) and `output.weight` (F32).
+fn write_synthetic_gguf_f32(path: &Path, output_norm: &[f32], output_rows: &[Vec<f32>]) {
+    let n_embd = output_norm.len();
+    let mut norm_bytes = Vec::with_capacity(n_embd * 4);
+    for &v in output_norm {
+        norm_bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut unembed_bytes = Vec::with_capacity(output_rows.len() * n_embd * 4);
     for row in output_rows {
         assert_eq!(row.len(), n_embd);
         for &v in row {
-            header.extend_from_slice(&v.to_le_bytes());
+            unembed_bytes.extend_from_slice(&v.to_le_bytes());
         }
     }
-    fs::write(path, header).unwrap();
+    write_synthetic_gguf_raw(
+        path,
+        n_embd,
+        0,
+        &norm_bytes,
+        "output.weight",
+        0,
+        output_rows.len(),
+        &unembed_bytes,
+    );
+}
+
+/// Write a minimal valid GGUF v3 file with `output_norm.weight` (F16) and `output.weight` (F16).
+fn write_synthetic_gguf_f16(path: &Path, output_norm_bits: &[u16], output_rows_bits: &[Vec<u16>]) {
+    let n_embd = output_norm_bits.len();
+    let mut norm_bytes = Vec::with_capacity(n_embd * 2);
+    for &bits in output_norm_bits {
+        norm_bytes.extend_from_slice(&bits.to_le_bytes());
+    }
+    let mut unembed_bytes = Vec::with_capacity(output_rows_bits.len() * n_embd * 2);
+    for row in output_rows_bits {
+        assert_eq!(row.len(), n_embd);
+        for &bits in row {
+            unembed_bytes.extend_from_slice(&bits.to_le_bytes());
+        }
+    }
+    write_synthetic_gguf_raw(
+        path,
+        n_embd,
+        1,
+        &norm_bytes,
+        "output.weight",
+        1,
+        output_rows_bits.len(),
+        &unembed_bytes,
+    );
+}
+
+/// Write a minimal valid GGUF v3 file with `output_norm.weight` (F32) and `token_embd.weight` (Q8_0).
+fn write_synthetic_gguf_q8_0(path: &Path, output_norm: &[f32], q8_rows: &[(u16, [i8; 32])]) {
+    assert_eq!(output_norm.len(), 32);
+    let mut norm_bytes = Vec::with_capacity(32 * 4);
+    for &v in output_norm {
+        norm_bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut unembed_bytes = Vec::with_capacity(q8_rows.len() * 34);
+    for (scale_bits, quants) in q8_rows {
+        unembed_bytes.extend_from_slice(&scale_bits.to_le_bytes());
+        for &q in quants {
+            unembed_bytes.push(q as u8);
+        }
+    }
+    write_synthetic_gguf_raw(
+        path,
+        32,
+        0,
+        &norm_bytes,
+        "token_embd.weight",
+        8,
+        q8_rows.len(),
+        &unembed_bytes,
+    );
+}
+
+struct SyntheticGgufCase {
+    label: &'static str,
+    gguf_path: PathBuf,
+    samples_path: PathBuf,
+    model_sha: String,
+    token_ids: Vec<u32>,
+    true_norm: Vec<f64>,
+    true_unembed: Vec<Vec<f64>>,
+}
+
+/// Build synthetic F32, F16, and Q8_0 GGUF head files paired with matching JSONL samples.
+fn build_synthetic_gguf_head_cases(root: &Path) -> Vec<SyntheticGgufCase> {
+    let n_embd = 32usize;
+    let vocab_size = 6usize;
+    let token_ids = vec![4u32, 1, 5];
+
+    let write_samples = |path: &Path, true_norm: &[f64], true_unembed: &[Vec<f64>]| {
+        let true_w: Vec<Vec<f64>> = (0..n_embd)
+            .map(|r| {
+                (0..n_embd)
+                    .map(|c| {
+                        let diag = if r == c { 1.0 } else { 0.0 };
+                        diag + 0.02 * ((r + 1) as f64 * 1.7 + (c + 1) as f64 * 0.9).sin()
+                    })
+                    .collect()
+            })
+            .collect();
+        let true_b: Vec<f64> = (0..n_embd).map(|r| 0.02 * (r as f64 + 1.0).cos()).collect();
+        let mut lines = Vec::with_capacity(48);
+        for i in 0..48usize {
+            let h18: Vec<f64> = (0..n_embd)
+                .map(|j| {
+                    ((i + 1) as f64 * 0.67 + (j + 1) as f64 * 1.13).sin()
+                        + 0.4 * ((i + 1) as f64 * 1.37 - (j + 1) as f64 * 0.59).cos()
+                })
+                .collect();
+            let h30: Vec<f64> = (0..n_embd)
+                .map(|r| dot(&true_w[r], &h18).unwrap() + true_b[r])
+                .collect();
+            let mean_sq = h30.iter().map(|x| x * x).sum::<f64>() / (n_embd as f64);
+            let rms = (mean_sq + 1e-6).sqrt();
+            let normed: Vec<f64> = (0..n_embd).map(|j| (h30[j] / rms) * true_norm[j]).collect();
+            let raw_logits: Vec<f64> = true_unembed
+                .iter()
+                .map(|row| dot(row, &normed).unwrap())
+                .collect();
+            let logits = apply_softcap(&raw_logits, 30.0).unwrap();
+            let split = if i < 36 { "train" } else { "val" };
+            lines.push(
+                json!({
+                    "h18": h18,
+                    "h30": h30,
+                    "label_logits": logits,
+                    "split": split,
+                })
+                .to_string(),
+            );
+        }
+        fs::write(path, lines.join("\n") + "\n").unwrap();
+    };
+
+    // 1. F32 head
+    let f32_norm_vals: Vec<f32> = (0..n_embd).map(|j| 0.9_f32 + 0.02 * j as f32).collect();
+    let f32_true_norm: Vec<f64> = f32_norm_vals.iter().map(|&v| f64::from(v)).collect();
+    let mut f32_vocab = vec![vec![0.0_f32; n_embd]; vocab_size];
+    let mut f32_true_unembed = Vec::new();
+    for (k, &tok) in token_ids.iter().enumerate() {
+        let row: Vec<f32> = (0..n_embd)
+            .map(|j| (1.8 * ((k + 1) as f64 * 3.1 + (j + 1) as f64 * 0.7).sin()) as f32)
+            .collect();
+        f32_true_unembed.push(row.iter().map(|&v| f64::from(v)).collect());
+        f32_vocab[tok as usize] = row;
+    }
+    let f32_gguf = root.join("head-f32.gguf");
+    write_synthetic_gguf_f32(&f32_gguf, &f32_norm_vals, &f32_vocab);
+    let f32_samples = root.join("samples-f32.jsonl");
+    write_samples(&f32_samples, &f32_true_norm, &f32_true_unembed);
+
+    // 2. F16 head (exact dyadic IEEE-754 binary16 values)
+    let f16_norm_palette: [(u16, f64); 4] =
+        [(0x3c00, 1.0), (0x3a00, 0.75), (0x3d00, 1.25), (0x3e00, 1.5)];
+    let f16_row_palette: [(u16, f64); 8] = [
+        (0x3c00, 1.0),
+        (0xbc00, -1.0),
+        (0x3e00, 1.5),
+        (0xbe00, -1.5),
+        (0x3800, 0.5),
+        (0xb800, -0.5),
+        (0x4000, 2.0),
+        (0xc000, -2.0),
+    ];
+    let f16_norm_bits: Vec<u16> = (0..n_embd)
+        .map(|j| f16_norm_palette[j % f16_norm_palette.len()].0)
+        .collect();
+    let f16_true_norm: Vec<f64> = (0..n_embd)
+        .map(|j| f16_norm_palette[j % f16_norm_palette.len()].1)
+        .collect();
+    let mut f16_vocab = vec![vec![0x0000u16; n_embd]; vocab_size];
+    let mut f16_true_unembed = Vec::new();
+    for (k, &tok) in token_ids.iter().enumerate() {
+        let mut bits_row = Vec::with_capacity(n_embd);
+        let mut val_row = Vec::with_capacity(n_embd);
+        for j in 0..n_embd {
+            let (bits, val) = f16_row_palette[(k * 3 + j) % f16_row_palette.len()];
+            bits_row.push(bits);
+            val_row.push(val);
+        }
+        f16_vocab[tok as usize] = bits_row;
+        f16_true_unembed.push(val_row);
+    }
+    let f16_gguf = root.join("head-f16.gguf");
+    write_synthetic_gguf_f16(&f16_gguf, &f16_norm_bits, &f16_vocab);
+    let f16_samples = root.join("samples-f16.jsonl");
+    write_samples(&f16_samples, &f16_true_norm, &f16_true_unembed);
+
+    // 3. Q8_0 head (F32 output_norm + Q8_0 token_embd.weight)
+    let q8_norm_vals: Vec<f32> = (0..n_embd).map(|j| 1.0_f32 + 0.015 * j as f32).collect();
+    let q8_true_norm: Vec<f64> = q8_norm_vals.iter().map(|&v| f64::from(v)).collect();
+    let mut q8_vocab: Vec<(u16, [i8; 32])> = vec![(0x3c00, [0i8; 32]); vocab_size];
+    let mut q8_true_unembed = Vec::new();
+    let q8_scales: [(u16, f64); 3] = [(0x3400, 0.25), (0x3000, 0.125), (0x3400, 0.25)];
+    for (k, &tok) in token_ids.iter().enumerate() {
+        let (scale_bits, scale_val) = q8_scales[k];
+        let mut quants = [0i8; 32];
+        let mut decoded = Vec::with_capacity(n_embd);
+        for (j, slot) in quants.iter_mut().enumerate() {
+            let raw = (((k as i32 + 1) * 5 + (j as i32) * 3) % 15) - 7;
+            *slot = raw as i8;
+            decoded.push(scale_val * f64::from(*slot));
+        }
+        q8_vocab[tok as usize] = (scale_bits, quants);
+        q8_true_unembed.push(decoded);
+    }
+    let q8_gguf = root.join("head-q8_0.gguf");
+    write_synthetic_gguf_q8_0(&q8_gguf, &q8_norm_vals, &q8_vocab);
+    let q8_samples = root.join("samples-q8_0.jsonl");
+    write_samples(&q8_samples, &q8_true_norm, &q8_true_unembed);
+
+    vec![
+        SyntheticGgufCase {
+            label: "F32",
+            model_sha: sha256_hex(fs::read(&f32_gguf).unwrap()),
+            gguf_path: f32_gguf,
+            samples_path: f32_samples,
+            token_ids: token_ids.clone(),
+            true_norm: f32_true_norm,
+            true_unembed: f32_true_unembed,
+        },
+        SyntheticGgufCase {
+            label: "F16",
+            model_sha: sha256_hex(fs::read(&f16_gguf).unwrap()),
+            gguf_path: f16_gguf,
+            samples_path: f16_samples,
+            token_ids: token_ids.clone(),
+            true_norm: f16_true_norm,
+            true_unembed: f16_true_unembed,
+        },
+        SyntheticGgufCase {
+            label: "Q8_0",
+            model_sha: sha256_hex(fs::read(&q8_gguf).unwrap()),
+            gguf_path: q8_gguf,
+            samples_path: q8_samples,
+            token_ids,
+            true_norm: q8_true_norm,
+            true_unembed: q8_true_unembed,
+        },
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -876,6 +1123,172 @@ fn train_tuned_lens_is_invariant_to_validation_label_and_norm_perturbations() {
 
     train_samples[0].last_normalized = None;
     assert!(train_and_evaluate_from_samples(&train_samples, &val_samples, &params).is_err());
+}
+
+#[test]
+fn train_tuned_lens_verifies_gguf_model_sha256_and_supports_f32_f16_q8_0() {
+    let dir = tempdir().unwrap();
+    let cases = build_synthetic_gguf_head_cases(dir.path());
+
+    // 1. Matching --model-sha256 succeeds for F32, F16, and Q8_0 GGUF head files
+    for case in &cases {
+        let out_dir = dir.path().join(format!("ok-{}", case.label));
+        let artifact_path = out_dir.join("lens.json");
+        let summary_path = out_dir.join("summary.json");
+        let mut opts = TrainTunedLensOptions::new(
+            case.samples_path.clone(),
+            case.model_sha.clone(),
+            case.token_ids.clone(),
+            artifact_path.clone(),
+        );
+        opts.model = Some(case.gguf_path.clone());
+        opts.summary_output = Some(summary_path.clone());
+        opts.ridge_alpha = 0.05;
+        opts.min_logit_margin = 0.1;
+        opts.min_entropy_concentration = 0.05;
+
+        let artifact = run_train_tuned_lens(&opts).unwrap();
+        assert_eq!(
+            artifact.model_sha256, case.model_sha,
+            "{}: model_sha256 mismatch",
+            case.label
+        );
+        assert_eq!(artifact.n_embd, 32, "{}: unexpected n_embd", case.label);
+        assert_eq!(artifact.label_token_ids, case.token_ids);
+        assert!(
+            artifact.release_gates.passed,
+            "{}: release gates failed: {:?}",
+            case.label, artifact.release_gates
+        );
+        assert!(artifact.release_gates.top1_agreement >= 0.95);
+        assert!(artifact.release_gates.mean_kl_divergence < 0.05);
+
+        let decoded_norm = artifact.output_norm.to_floats().unwrap();
+        for (&got, &exp) in decoded_norm.iter().zip(case.true_norm.iter()) {
+            approx(got, exp, 1e-5);
+        }
+        let decoded_unembed = artifact.unembed.to_matrix().unwrap();
+        for (got_row, exp_row) in decoded_unembed.iter().zip(case.true_unembed.iter()) {
+            for (&got, &exp) in got_row.iter().zip(exp_row.iter()) {
+                approx(got, exp, 1e-5);
+            }
+        }
+
+        let reloaded = TunedLensArtifact::load(&artifact_path).unwrap();
+        assert_eq!(reloaded, artifact);
+        let summary: Value =
+            serde_json::from_str(&fs::read_to_string(&summary_path).unwrap()).unwrap();
+        assert_eq!(summary["model_sha256"], case.model_sha);
+        assert_eq!(summary["release_gates"]["passed"], true);
+    }
+
+    // 2. Mismatched, uppercase, and malformed --model-sha256 fail cleanly with no files written
+    let f32_case = &cases[0];
+    let wrong_sha = if f32_case.model_sha == "b".repeat(64) {
+        "c".repeat(64)
+    } else {
+        "b".repeat(64)
+    };
+    let upper_sha = f32_case.model_sha.to_ascii_uppercase();
+
+    for (tag, bad_sha, expected_substr) in [
+        ("mismatch", wrong_sha.as_str(), "SHA-256 mismatch"),
+        (
+            "uppercase",
+            upper_sha.as_str(),
+            "64-character lowercase hex",
+        ),
+        ("malformed", "deadbeef", "64-character lowercase hex"),
+    ] {
+        let out_dir = dir.path().join(format!("fail-{tag}"));
+        let artifact_path = out_dir.join("lens.json");
+        let summary_path = out_dir.join("summary.json");
+        let mut opts = TrainTunedLensOptions::new(
+            f32_case.samples_path.clone(),
+            bad_sha,
+            f32_case.token_ids.clone(),
+            artifact_path.clone(),
+        );
+        opts.model = Some(f32_case.gguf_path.clone());
+        opts.summary_output = Some(summary_path.clone());
+
+        let err = run_train_tuned_lens(&opts).unwrap_err();
+        assert_eq!(err.exit_code(), 2, "{tag}: expected exit code 2");
+        assert!(
+            err.to_string().contains(expected_substr),
+            "{tag}: expected {expected_substr:?} in {:?}",
+            err.to_string()
+        );
+        assert!(!artifact_path.exists(), "{tag}: output must not be created");
+        assert!(
+            !summary_path.exists(),
+            "{tag}: summary_output must not be created"
+        );
+        assert!(
+            !out_dir.exists(),
+            "{tag}: output dir should not be touched on digest error"
+        );
+    }
+
+    // 3. Digest check runs BEFORE GGUF parsing (corrupt non-GGUF with wrong digest fails on SHA-256)
+    let corrupt_model = dir.path().join("not-a-gguf.bin");
+    fs::write(&corrupt_model, b"NOT-A-GGUF-HEADER").unwrap();
+    let corrupt_out = dir.path().join("corrupt-out/lens.json");
+    let corrupt_summary = dir.path().join("corrupt-out/summary.json");
+    let mut corrupt_opts = TrainTunedLensOptions::new(
+        f32_case.samples_path.clone(),
+        "0".repeat(64),
+        f32_case.token_ids.clone(),
+        corrupt_out.clone(),
+    );
+    corrupt_opts.model = Some(corrupt_model);
+    corrupt_opts.summary_output = Some(corrupt_summary.clone());
+    let corrupt_err = run_train_tuned_lens(&corrupt_opts).unwrap_err();
+    assert_eq!(corrupt_err.exit_code(), 2);
+    assert!(corrupt_err.to_string().contains("SHA-256 mismatch"));
+    assert!(!corrupt_out.exists());
+    assert!(!corrupt_summary.exists());
+
+    // 4. Write failure on summary_output leaves neither output nor partial temp files behind
+    let atomic_dir = dir.path().join("atomic-check");
+    fs::create_dir(&atomic_dir).unwrap();
+    let summary_is_dir = atomic_dir.join("existing-dir");
+    fs::create_dir(&summary_is_dir).unwrap();
+    let atomic_out = atomic_dir.join("lens.json");
+    let mut dir_summary_opts = TrainTunedLensOptions::new(
+        f32_case.samples_path.clone(),
+        f32_case.model_sha.clone(),
+        f32_case.token_ids.clone(),
+        atomic_out.clone(),
+    );
+    dir_summary_opts.model = Some(f32_case.gguf_path.clone());
+    dir_summary_opts.summary_output = Some(summary_is_dir);
+    let dir_err = run_train_tuned_lens(&dir_summary_opts).unwrap_err();
+    assert_eq!(dir_err.exit_code(), 2);
+    assert!(!atomic_out.exists());
+    let leftover: Vec<_> = fs::read_dir(&atomic_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(leftover.len(), 1); // only `existing-dir`
+
+    // Identical output and summary_output (including via `./` alias) rejected without writing either
+    let same_dir = dir.path().join("same-path");
+    fs::create_dir(&same_dir).unwrap();
+    let out_plain = same_dir.join("lens.json");
+    let out_alias = same_dir.join(".").join("lens.json");
+    let mut same_opts = TrainTunedLensOptions::new(
+        f32_case.samples_path.clone(),
+        f32_case.model_sha.clone(),
+        f32_case.token_ids.clone(),
+        out_plain.clone(),
+    );
+    same_opts.model = Some(f32_case.gguf_path.clone());
+    same_opts.summary_output = Some(out_alias);
+    let same_err = run_train_tuned_lens(&same_opts).unwrap_err();
+    assert_eq!(same_err.exit_code(), 2);
+    assert!(!out_plain.exists());
+    assert!(fs::read_dir(&same_dir).unwrap().next().is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -2392,5 +2805,119 @@ mod cli_smoke_tests {
         );
         assert!(lens_out.is_file());
         assert!(lens_summary.is_file());
+    }
+
+    #[test]
+    fn cli_train_tuned_lens_verifies_gguf_model_sha256_and_supports_f32_f16_q8_0() {
+        let dir = tempdir().unwrap();
+        let cases = build_synthetic_gguf_head_cases(dir.path());
+
+        // Matching --model-sha256 succeeds via CLI for F32, F16, and Q8_0 GGUF head files
+        for case in &cases {
+            let out_dir = dir.path().join(format!("cli-ok-{}", case.label));
+            let lens_out = out_dir.join("lens.json");
+            let lens_summary = out_dir.join("summary.json");
+            let token_csv = case
+                .token_ids
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+
+            let res = Command::new(sidepull_bin())
+                .args(["research", "train-tuned-lens", "--samples"])
+                .arg(&case.samples_path)
+                .arg("--model")
+                .arg(&case.gguf_path)
+                .args(["--model-sha256", &case.model_sha])
+                .args(["--label-token-ids", &token_csv])
+                .args([
+                    "--ridge-alpha",
+                    "0.05",
+                    "--min-logit-margin",
+                    "0.1",
+                    "--min-entropy-concentration",
+                    "0.05",
+                ])
+                .arg("--output")
+                .arg(&lens_out)
+                .arg("--summary-output")
+                .arg(&lens_summary)
+                .output()
+                .unwrap();
+            assert!(
+                res.status.success(),
+                "{} CLI failed (rc={:?}): {}",
+                case.label,
+                res.status.code(),
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(lens_out.is_file());
+            assert!(lens_summary.is_file());
+            let artifact = TunedLensArtifact::load(&lens_out).unwrap();
+            assert_eq!(artifact.model_sha256, case.model_sha);
+            assert!(artifact.release_gates.passed);
+            let summary: Value =
+                serde_json::from_str(&fs::read_to_string(&lens_summary).unwrap()).unwrap();
+            assert_eq!(summary["model_sha256"], case.model_sha);
+        }
+
+        // Mismatched and uppercase --model-sha256 fail with exit code 2 and write neither output
+        let f32_case = &cases[0];
+        let token_csv = f32_case
+            .token_ids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let wrong_sha = if f32_case.model_sha == "b".repeat(64) {
+            "c".repeat(64)
+        } else {
+            "b".repeat(64)
+        };
+        let upper_sha = f32_case.model_sha.to_ascii_uppercase();
+
+        for (tag, bad_sha, expected_substr) in [
+            ("mismatch", wrong_sha.as_str(), "SHA-256 mismatch"),
+            (
+                "uppercase",
+                upper_sha.as_str(),
+                "64-character lowercase hex",
+            ),
+        ] {
+            let out_dir = dir.path().join(format!("cli-fail-{tag}"));
+            let lens_out = out_dir.join("lens.json");
+            let lens_summary = out_dir.join("summary.json");
+            let res = Command::new(sidepull_bin())
+                .args(["research", "train-tuned-lens", "--samples"])
+                .arg(&f32_case.samples_path)
+                .arg("--model")
+                .arg(&f32_case.gguf_path)
+                .args(["--model-sha256", bad_sha])
+                .args(["--label-token-ids", &token_csv])
+                .arg("--output")
+                .arg(&lens_out)
+                .arg("--summary-output")
+                .arg(&lens_summary)
+                .output()
+                .unwrap();
+            assert_eq!(
+                res.status.code(),
+                Some(2),
+                "{tag}: expected exit code 2, stderr={}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&res.stderr).contains(expected_substr),
+                "{tag}: stderr did not contain {expected_substr:?}: {}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(!lens_out.exists(), "{tag}: --output must not exist");
+            assert!(
+                !lens_summary.exists(),
+                "{tag}: --summary-output must not exist"
+            );
+            assert!(!out_dir.exists(), "{tag}: output dir must not be created");
+        }
     }
 }

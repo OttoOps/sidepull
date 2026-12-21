@@ -16,7 +16,8 @@ use crate::{
     compiler::{ANSWER, Question, render},
     gate::{
         GateError, OrderedMap, area_under_risk_coverage, brier_toplabel, entropy_concentration,
-        expected_calibration_error, normalized_entropy, probability_margin, stable_softmax,
+        expected_calibration_error, is_sha256_hex, normalized_entropy, probability_margin,
+        stable_softmax,
     },
     mapping::{alphabet, best, neumaier_sum},
     native::{self, Worker},
@@ -166,17 +167,94 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+fn validate_output_path(path: &Path, label: &str) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(ResearchError::config(format!(
+            "{label} path must not be empty"
+        )));
+    }
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .last()
+        .copied()
+        .is_some_and(|b| std::path::is_separator(b as char))
+    {
+        return Err(ResearchError::config(format!(
+            "{label} path {} must be a file path, not a directory",
+            path.display()
+        )));
+    }
+    if fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        return Err(ResearchError::config(format!(
+            "{label} path {} is a directory",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn canonical_parent_and_name(path: &Path) -> Option<(PathBuf, std::ffi::OsString)> {
+    let name = path.file_name()?.to_os_string();
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    Some((parent.canonicalize().ok()?, name))
+}
+
+struct StagedFile {
+    tmp_path: PathBuf,
+    target_path: PathBuf,
+    committed: bool,
+}
+
+impl StagedFile {
+    fn create(target: &Path, label: &str, bytes: &[u8]) -> Result<Self> {
+        validate_output_path(target, label)?;
+        let parent = match target.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                fs::create_dir_all(parent)?;
+                parent
+            }
+            _ => Path::new("."),
+        };
+        let tmp_path = parent.join(format!(".sidepull-{}.tmp", Uuid::new_v4().simple()));
+        let staged = Self {
+            tmp_path,
+            target_path: target.to_path_buf(),
+            committed: false,
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged.tmp_path)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        Ok(staged)
+    }
+
+    fn commit(mut self) -> Result<()> {
+        fs::rename(&self.tmp_path, &self.target_path)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.tmp_path);
+        }
+    }
+}
+
 /// Write a pretty-printed JSON file with a trailing newline, creating parent directories.
 pub fn write_json_pretty(path: &Path, value: &Value) -> Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
     let rendered = serde_json::to_string_pretty(value)
         .map_err(|err| ResearchError::config(format!("JSON serialization error: {err}")))?;
-    fs::write(path, format!("{rendered}\n"))?;
-    Ok(())
+    let bytes = format!("{rendered}\n");
+    StagedFile::create(path, "output", bytes.as_bytes())?.commit()
 }
 
 fn unix_now() -> f64 {
@@ -664,19 +742,22 @@ impl TrainTunedLensOptions {
     }
 }
 
-/// Load samples, optionally extract GGUF head weights, fit, save artifact, and write optional summary.
+/// Load samples, optionally verify and extract GGUF head weights, fit, save artifact, and write optional summary.
 pub fn run_train_tuned_lens(options: &TrainTunedLensOptions) -> Result<TunedLensArtifact> {
-    let (train_samples, val_samples) =
-        load_hidden_state_samples(&options.samples, options.val_fraction)?;
-    let (output_norm_w, unembed_w) = match &options.model {
-        Some(model_path) => {
-            let n_embd = train_samples[0].h18.len();
-            let (norm, unembed) =
-                extract_gguf_head_weights(model_path, &options.label_token_ids, n_embd)?;
-            (Some(norm), Some(unembed))
+    if !is_sha256_hex(&options.model_sha256) {
+        return Err(ResearchError::config(
+            "model_sha256 must be a 64-character lowercase hex digest",
+        ));
+    }
+    validate_output_path(&options.output, "output")?;
+    if let Some(summary_path) = &options.summary_output {
+        validate_output_path(summary_path, "summary_output")?;
+        if summary_path == &options.output {
+            return Err(ResearchError::config(
+                "output and summary_output must be distinct paths",
+            ));
         }
-        None => (None, None),
-    };
+    }
     let gate_config =
         TunedLensGateConfig::new(options.min_logit_margin, options.min_entropy_concentration)?;
     let thresholds = LensQualityThresholds {
@@ -686,6 +767,26 @@ pub fn run_train_tuned_lens(options: &TrainTunedLensOptions) -> Result<TunedLens
         min_gated_coverage: options.min_gated_coverage,
     };
     thresholds.validate()?;
+
+    let (train_samples, val_samples) =
+        load_hidden_state_samples(&options.samples, options.val_fraction)?;
+    let (output_norm_w, unembed_w) = match &options.model {
+        Some(model_path) => {
+            let actual_sha256 = sha256_file(model_path)?;
+            if actual_sha256 != options.model_sha256 {
+                return Err(ResearchError::config(format!(
+                    "model SHA-256 mismatch for {}: expected {}, got {actual_sha256}",
+                    model_path.display(),
+                    options.model_sha256
+                )));
+            }
+            let n_embd = train_samples[0].h18.len();
+            let (norm, unembed) =
+                extract_gguf_head_weights(model_path, &options.label_token_ids, n_embd)?;
+            (Some(norm), Some(unembed))
+        }
+        None => (None, None),
+    };
 
     let params = TrainTunedLensParams {
         model_sha256: options.model_sha256.clone(),
@@ -700,10 +801,42 @@ pub fn run_train_tuned_lens(options: &TrainTunedLensOptions) -> Result<TunedLens
     };
 
     let artifact = train_and_evaluate_from_samples(&train_samples, &val_samples, &params)?;
-    artifact.save(&options.output)?;
-    if let Some(summary_path) = &options.summary_output {
-        let summary = train_tuned_lens_summary(&artifact);
-        write_json_pretty(summary_path, &summary)?;
+    let artifact_json = artifact.to_json_pretty()?;
+    let summary_json = match &options.summary_output {
+        Some(_) => {
+            let summary = train_tuned_lens_summary(&artifact);
+            let rendered = serde_json::to_string_pretty(&summary)
+                .map_err(|err| ResearchError::config(format!("JSON serialization error: {err}")))?;
+            Some(format!("{rendered}\n"))
+        }
+        None => None,
+    };
+
+    let output_existed = fs::symlink_metadata(&options.output).is_ok();
+    let staged_output = StagedFile::create(&options.output, "output", artifact_json.as_bytes())?;
+    let staged_summary = match (&options.summary_output, &summary_json) {
+        (Some(summary_path), Some(json)) => {
+            let staged = StagedFile::create(summary_path, "summary_output", json.as_bytes())?;
+            if canonical_parent_and_name(&options.output)
+                .zip(canonical_parent_and_name(summary_path))
+                .is_some_and(|(a, b)| a == b)
+            {
+                return Err(ResearchError::config(
+                    "output and summary_output must be distinct paths",
+                ));
+            }
+            Some(staged)
+        }
+        _ => None,
+    };
+    staged_output.commit()?;
+    if let Some(summary) = staged_summary
+        && let Err(err) = summary.commit()
+    {
+        if !output_existed {
+            let _ = fs::remove_file(&options.output);
+        }
+        return Err(err);
     }
     Ok(artifact)
 }
