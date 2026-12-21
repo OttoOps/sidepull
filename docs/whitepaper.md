@@ -3,7 +3,7 @@
 A zero-generated-token decision API built on Gemma 4 26B-A4B and llama.cpp,
 what it is for, and how it measures against the same model used generatively.
 
-Paul Otto, 21 September 2026. Repo: github.com/potto007/unridden
+Paul Otto, 21 September 2026. Repo: github.com/OttoOps/unridden
 (Apache-2.0).
 
 ## Abstract
@@ -319,7 +319,7 @@ does not compare answers across requests.
 
 ## Status
 
-The public repository is at github.com/potto007/unridden under Apache-2.0,
+The public repository is at github.com/OttoOps/unridden under Apache-2.0,
 with the package, the native worker, the validation harness, the seven suites,
 the CLI, the results documents, and community files mirrored from
 TrustedCourier (DCO sign-off, code of conduct, security policy, CI on Python
@@ -347,7 +347,7 @@ highest-volume tasks.
 | API validation | gpu-validation-v6 and v8 (134 requests, 36/36 smoke, 72 isolation comparisons at 0.0); failure-paths-v2; negative-control-run-v1 |
 | Suites | usecase-suites-v1 (first frozen run), v2 (revised), v4 (prefix reuse), v5 controls, v9 (batched); v0.4.1 revalidation in the public repo |
 | Generative | llama-bench, three repetitions per point, run for this paper |
-| Decisions | docs/decisions 0001 (full-depth readout), 0002 (prefix reuse), 0003 (tested llama.cpp default), 0004 (batched mode) |
+| Decisions | docs/adr 0001 (full-depth readout), 0002 (prefix reuse), 0003 (tested llama.cpp default), 0004 (batched mode) |
 
 All numbers are taken from the recorded evidence files named above; nothing
 was re-derived from memory.

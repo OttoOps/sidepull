@@ -14,9 +14,10 @@ Either download a published bundle or compile one. They produce the same
 directory and are verified identically at startup.
 
 ```bash
-# Picks cuda13, cuda12 or cpu from the NVIDIA driver and says which, checks the
-# download against the release SHA256SUMS and (with gh installed) GitHub's
-# build provenance, then unpacks into a directory that must not already exist.
+# Picks metal on an Apple Silicon Mac, and cuda13, cuda12 or cpu from the
+# NVIDIA driver on Linux, and says which. Checks the download against the
+# release SHA256SUMS and (with gh installed) GitHub's build provenance, then
+# unpacks into a directory that must not already exist.
 python -m unridden.api.cli worker fetch --output build/api-worker
 ```
 
@@ -25,9 +26,8 @@ python -m unridden.api.cli worker fetch --output build/api-worker
 The build is create-only and verifies the base runtime before compiling:
 
 ```bash
-# 1. Produce the llama.cpp base runtime (headers + shared libraries). The
-#    default revision is the tested release v0.4.1; --revision takes any other
-#    tag or commit. --cuda-architectures keeps a CUDA build to your own GPU.
+# 1. Build the pinned llama.cpp headers and shared libraries for your GPU.
+#    Both workers accept --revision and --repository for custom builds.
 python scripts/unridden/build_base_runtime.py \
   --out build/llama-base --cuda --cuda-architectures 120
 
@@ -46,13 +46,14 @@ to the manifest. Startup enforces the executable, runtime files, and runtime
 bundle hashes; the source and helper hashes are a build record and are not
 rechecked at startup. `python -m unridden.api.native.bundle pack|unpack`
 moves a bundle between machines
-([ADR 0005](../../docs/decisions/0005-relocatable-prebuilt-worker-bundles.md)).
+([ADR 0005](../../docs/adr/0005-relocatable-prebuilt-worker-bundles.md)).
 
-The llama.cpp revision is provenance, not a gate. Every hash above is enforced
-whatever the revision, and a revision other than the tested one only logs a
-warning that the published measurements were taken on the tested revision and
-may not reproduce. `GET /v1/models` reports it as `runtime.llama_revision` and
-`runtime.tested_revision`. The model is pinned separately by
+Every build enforces the same hash checks. `GET /v1/models` reports the actual
+commit in `runtime.llama_revision`. The `runtime.tested_revision` flag tracks
+the historical Gemma measurements and is false for current builds. See
+[ADR 0018](../../docs/adr/0018-llama-release-pin.md) for the shared
+release pin and [ADR 0017](../../docs/adr/0017-current-llama-runtime.md)
+for the snapshot build. The model is pinned separately by
 `ApiConfig.model_sha256` (CLI `--model-sha256`): set it to your GGUF's sha256
 and startup refuses any other file. Building and running the CPU helper test
 does not load the model or start GPU work.
@@ -290,7 +291,7 @@ returns a successful partial result.
 ## Batched evaluation
 
 `ApiConfig.batched` (CLI and runner `--batched`) turns on the opt-in mode of
-[ADR 0004](../../docs/decisions/0004-optional-batched-question-evaluation.md).
+[ADR 0004](../../docs/adr/0004-optional-batched-question-evaluation.md).
 It is chosen when the worker starts, never per request, because it changes how
 the context is built. The worker then gives every question of a request its own
 KV sequence over one copy of the shared prefix and decodes all the remainders

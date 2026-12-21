@@ -23,11 +23,15 @@ from unridden.api.backend import (
 from unridden.api.compiler import CompiledBatch
 from unridden.api.native.build import (
     TESTED_LLAMA_REVISION,
-    bundle_digest,
-    digest,
     is_tested_revision,
 )
-from unridden.api.native.bundle import read_manifest, resolve_manifest_paths
+from unridden.api.native.bundle import (
+    bundle_digest,
+    digest,
+    read_manifest,
+    resolve_manifest_paths,
+    runtime_environment,
+)
 from unridden.api.schema import BackendProfile, WorkerBatchResult
 
 LOGGER = logging.getLogger("unridden.api.native")
@@ -65,6 +69,7 @@ class NativeBackend:
         worker_path: Path,
         model_path: Path,
         manifest_path: Path,
+        shard_path: Path | None = None,
         gpu: bool = False,
         context_size: int = 2048,
         batch_size: int = 256,
@@ -80,6 +85,7 @@ class NativeBackend:
         self.expected_model_sha256 = expected_model_sha256
         self.worker_path = worker_path.resolve()
         self.model_path = model_path.resolve()
+        self.shard_path = shard_path.resolve() if shard_path is not None else None
         self.manifest_path = manifest_path.resolve()
         self.gpu = gpu
         self.context_size = context_size
@@ -120,6 +126,8 @@ class NativeBackend:
         ):
             if not path.is_file():
                 raise ValueError(f"{name} file is missing")
+        if self.shard_path is not None and not self.shard_path.is_file():
+            raise ValueError("shard file is missing")
         manifest = read_manifest(self.manifest_path)
         # A schema 2 manifest names its executable and runtime relative to
         # itself, so the bundle verifies wherever it was unpacked; a schema 1
@@ -205,17 +213,13 @@ class NativeBackend:
                 "--max-questions",
                 str(self.max_questions),
             ]
+            if self.shard_path is not None:
+                command += ["--shard", str(self.shard_path)]
             if self.gpu:
                 command.append("--gpu")
             if self.batched:
                 command += ["--batched", "--batched-context", str(self.batched_context)]
-            environment = os.environ.copy()
-            current_library_path = environment.get("LD_LIBRARY_PATH")
-            environment["LD_LIBRARY_PATH"] = (
-                f"{runtime_dir}:{current_library_path}"
-                if current_library_path
-                else str(runtime_dir)
-            )
+            environment = runtime_environment(dict(os.environ), runtime_dir)
             self._process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=asyncio.subprocess.PIPE,

@@ -76,6 +76,8 @@ class ApiConfig:
     # Relative defaults for a checkout-local layout. Download the GGUF yourself
     # and either place it here or pass an explicit path.
     model_path: Path = Path("models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")
+    # Optional secondary GGUF shard (for example Qwen4's CPU-mmap'd engram/PLE shard).
+    shard_path: Path | None = None
     worker_path: Path = Path("build/api-worker/build/unridden-worker")
     manifest_path: Path = Path("build/api-worker/build.json")
     # Optional model pin. Set it to your GGUF's sha256 and startup refuses any
@@ -213,6 +215,8 @@ class ApiService:
     ) -> DecisionResponse:
         if self.profile is None or not self.backend.ready:
             raise BackendUnavailableError("backend unavailable")
+        if "model" not in request.model_fields_set:
+            request = request.model_copy(update={"model": self.profile.model_id})
         if probe and self.calibration is None:
             raise ProbeUnavailableError("no calibration table is loaded")
         async with self._guard:
@@ -297,6 +301,7 @@ def _default_backend(config: ApiConfig) -> Backend:
 
     return NativeBackend(
         model_path=config.model_path,
+        shard_path=config.shard_path,
         worker_path=config.worker_path,
         manifest_path=config.manifest_path,
         gpu=config.gpu,
@@ -496,7 +501,16 @@ def create_app(
                 "model backend is unavailable",
                 retryable=True,
             )
-        return JSONResponse({"status": "ok", "model": MODEL_ID})
+        model = (
+            service.profile.model_id
+            if service is not None and service.profile is not None
+            else (
+                snapshots.profile.model_id
+                if snapshots is not None and snapshots.profile is not None
+                else MODEL_ID
+            )
+        )
+        return JSONResponse({"status": "ok", "model": model})
 
     @app.get("/v1/models")
     async def models(request: Request) -> dict[str, object]:
@@ -563,7 +577,14 @@ def create_app(
         diagnostics: bool = Query(default=False),
         probe: bool = Query(default=False),
     ) -> DecisionResponse | JSONResponse:
-        if request.model != MODEL_ID:
+        service: ApiService | None = raw_request.app.state.service
+        if service is None or service.profile is None:
+            return _error(
+                529, "unavailable", "model backend is unavailable", retryable=True
+            )
+        if "model" not in request.model_fields_set:
+            request = request.model_copy(update={"model": service.profile.model_id})
+        elif request.model != service.profile.model_id:
             return _error(404, "unknown_model", "requested model is not available")
         if probe and not diagnostics:
             return _error(
@@ -571,11 +592,6 @@ def create_app(
                 "invalid_request",
                 "probe=true requires diagnostics=true",
                 field="probe",
-            )
-        service: ApiService | None = raw_request.app.state.service
-        if service is None:
-            return _error(
-                529, "unavailable", "model backend is unavailable", retryable=True
             )
         try:
             return await service.evaluate(request, diagnostics=diagnostics, probe=probe)

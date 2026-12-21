@@ -8,6 +8,13 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MODEL_ID = "local-gemma-unridden-v1"
+QWEN4_MODEL_ID = "local-qwen4-unridden-v1"
+MUSE_GLIMMER_MODEL_ID = "local-muse-glimmer-unridden-v1"
+type ModelId = Literal[
+    "local-gemma-unridden-v1",
+    "local-qwen4-unridden-v1",
+    "local-muse-glimmer-unridden-v1",
+]
 type EvaluationMode = Literal["sequential", "batched"]
 # The only reason the worker may decline a batched request (ADR 0004).
 type BatchedFallback = Literal["context"]
@@ -240,7 +247,7 @@ class Evaluation(StrictModel):
 
 
 class DecisionResponse(StrictModel):
-    model: Literal["local-gemma-unridden-v1"]
+    model: ModelId
     answers: dict[str, Answer]
     usage: Usage
     evaluation: Evaluation | None = None
@@ -248,7 +255,7 @@ class DecisionResponse(StrictModel):
 
 
 class BackendProfile(StrictModel):
-    model_id: Literal["local-gemma-unridden-v1"]
+    model_id: ModelId
     model_name: str
     model_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     runtime_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

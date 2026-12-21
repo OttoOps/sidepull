@@ -11,11 +11,16 @@ decisions had 46–49 ms median compute time across four games on an RTX 5090.
 That includes controller work and is not a general API latency claim. See the
 [measured results](#measured-results) for outcomes and limits.
 
-**Watch the Tetris demo:** [recorded simulator runs on YouTube](https://youtu.be/2_xU7iGI7xI). [Explore all twelve corrected games](https://potto007.github.io/unridden/).
+**Watch the Tetris demo:** [recorded simulator runs on YouTube](https://youtu.be/2_xU7iGI7xI). [Explore all twelve corrected games](https://ottoops.com/unridden/).
 
 It is not a chat model, not a text generator, and not a drop-in replacement for
 a hosted service. It runs one llama.cpp child process on your own machine,
 answers one request at a time, and never samples or appends a token.
+
+**Rust integration.** [Link the library or run the standalone server](docs/rust.md).
+The same Rust engine serves embedded callers and HTTP. The guide covers
+prepared rubrics, snapshot profiles, the context gateway and migration
+checks against Python.
 
 ## Why Unridden
 
@@ -113,54 +118,69 @@ requests; the experimental application gateway manages cross-request snapshots.
 
 Questions are still evaluated one at a time by default; the request is not a
 single combined forward pass. See
-[docs/decisions/0002](docs/decisions/0002-share-state-prefix-within-a-request.md)
+[docs/adr/0002](docs/adr/0002-share-state-prefix-within-a-request.md)
 for why, and for the cost of the alternative. An opt-in worker mode
 (`--batched`) does evaluate a request's questions in one batched decode, which
 is faster and gives up that sibling independence:
-[docs/decisions/0004](docs/decisions/0004-optional-batched-question-evaluation.md)
+[docs/adr/0004](docs/adr/0004-optional-batched-question-evaluation.md)
 and [docs/results/batched-mode.md](docs/results/batched-mode.md).
 
 Unridden always reads the full depth of the model. An earlier proof of concept
 exited at block 18 of 30 with a head trained for one three-class task, and fell
 back to a full pass below a confidence threshold. It was set aside for the
-general API ([ADR 0001](docs/decisions/0001-full-depth-label-readout-in-an-owned-child.md));
+general API ([ADR 0001](docs/adr/0001-full-depth-label-readout-in-an-owned-child.md));
 the [whitepaper](docs/whitepaper.md) has the numbers.
 
 ![Early-exit cascade from the earlier proof of concept, not part of unridden: blocks 1 to 18 and a trained head answer when the top probability is at least 0.71, otherwise a full-depth pass reads the label logits](docs/images/early-exit-cascade.svg)
 
 ## Requirements
 
-- An NVIDIA GPU, or CPU if you are patient. The quick start uses the smaller
-  **Gemma 4 E4B** (5.13 GB download). GPU memory also needs room for KV and
-  compute buffers; a minimum E4B GPU size has not been qualified. The larger
-  **26B-A4B** needs about 18 GiB free at the default 2048-token context.
-- Linux on x86_64, glibc 2.39 or newer (Ubuntu 24.04 and later). WSL2 counts;
-  native Windows and macOS do not. The published worker bundles are built on
-  Ubuntu 24.04, so glibc 2.39 is the floor for them; a source build only needs
-  a toolchain that can compile llama.cpp.
+- An NVIDIA GPU, an Apple Silicon Mac, or CPU if you are patient. The quick
+  start uses the smaller **Gemma 4 E4B** (5.13 GB download). GPU memory also
+  needs room for KV and compute buffers; a minimum E4B GPU size has not been
+  qualified. The larger **26B-A4B** needs about 18 GiB free at the default
+  2048-token context.
+- Linux on x86_64, glibc 2.39 or newer (Ubuntu 24.04 and later), or macOS 14.0
+  or newer on Apple Silicon. WSL2 counts; native Windows, Intel Macs and
+  Rosetta do not. The Linux bundles are built on Ubuntu 24.04, so glibc 2.39 is
+  the floor for them; a source build only needs a toolchain that can compile
+  llama.cpp.
+- On a Mac, the model shares unified memory with everything else. With
+  `--gpu` at the default 2048-token context, the worker's resident memory was
+  about 5.5 GB for E4B and 17.7 GB for 26B-A4B on a 48 GB M4 Pro, so leave
+  roughly 6 GiB and 18 GiB free. Those are estimates from one machine, not
+  tested minimums
+  ([ADR 0013](docs/adr/0013-macos-arm64-metal-worker-bundle.md),
+  [results](docs/results/macos-arm64-metal.md)). The `/v2` snapshot worker
+  runs on Linux only; a gateway on a Mac needs a snapshot backend on a Linux
+  machine.
 - Python 3.12 or newer, Git, and uv for the commands below. A source build also
   needs CMake, a C++ toolchain
-  and, for a GPU, the CUDA toolkit. Nothing from llama.cpp is vendored; the
-  build script fetches and compiles the tested release, `v0.4.1`.
+  and, for an NVIDIA GPU, the CUDA toolkit; on a Mac it builds with `--metal`
+  instead of `--cuda` and needs no CUDA toolkit.
+  Both workers build from the same [upstream llama.cpp revision](docs/adr/0017-current-llama-runtime.md).
+  The snapshot build also needs `patch`.
 - For the prebuilt `cuda13` bundle, an NVIDIA driver of 580.65 or newer; for
   `cuda12`, 525.60 or newer. The bundle carries its own `libcudart`,
   `libcublas` and `libcublasLt`, so no CUDA toolkit is needed to run it. The
-  one system library every bundle needs is OpenMP's `libgomp.so.1`
+  one system library every Linux bundle needs is OpenMP's `libgomp.so.1`
   (`libgomp1` on Debian and Ubuntu, `libgomp` on Fedora), which a desktop
-  install already has and a minimal container may not.
+  install already has and a minimal container may not. The `metal` bundle
+  needs nothing outside itself and macOS.
 - About 5.13 GB of disk for the E4B GGUF, or 17 GB for 26B-A4B, downloaded
-  separately under the model's licence terms. A v0.4.0 cuda13 worker download
-  is a further ~630 MB; leave additional room for the unpacked runtime.
+  separately under the model's licence terms. The v0.5.0 worker download is a
+  further ~630 MB for `cuda13`, ~790 MB for `cuda12`, and under 5 MB for `cpu`
+  or `metal`; leave additional room for the unpacked runtime.
 
 ## Quick start
 
-Start with **Gemma 4 E4B**: a 5.13 GB download and the released v0.4.0 worker,
+Start with **Gemma 4 E4B**: a 5.13 GB download and the released v0.5.0 worker,
 with no compiler needed. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
 for the measured speed and accuracy tradeoff. These commands run from the
 repository root:
 
 ```bash
-git clone https://github.com/potto007/unridden.git
+git clone https://github.com/OttoOps/unridden.git
 cd unridden
 ```
 
@@ -168,10 +188,11 @@ cd unridden
 # 1. Install. Needs Python 3.12+ and uv.
 uv sync
 
-# 2. Download a prebuilt worker. Picks cuda13, cuda12 or cpu from your NVIDIA
-#    driver and says which; --flavor overrides it. Checks SHA256SUMS and, when
-#    gh is installed, build provenance (--require-attestation requires both).
-uv run python -m unridden.api.cli worker fetch --version 0.4.0 --output build/api-worker
+# 2. Download a prebuilt worker. Picks metal on an Apple Silicon Mac, and
+#    cuda13, cuda12 or cpu from your NVIDIA driver on Linux, and says which;
+#    --flavor overrides it. Checks SHA256SUMS and, when gh is installed, build
+#    provenance (--require-attestation requires both).
+uv run python -m unridden.api.cli worker fetch --version 0.5.0 --output build/api-worker
 
 # 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated).
 uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
@@ -184,7 +205,9 @@ uv run python -m unridden.api.cli run \
 ```
 
 For CPU, remove `--gpu` from `run` and `serve`; the worker download chooses a
-CPU bundle when no compatible NVIDIA driver is detected. If the output file
+CPU bundle when no compatible NVIDIA driver is detected. On a Mac, keep
+`--gpu`: the `metal` bundle runs on the GPU only with that flag, and without it
+the measured E4B requests took about three times as long. If the output file
 already exists, choose a new name. The worker download and build commands also
 need an output directory that does not already exist.
 
@@ -212,9 +235,9 @@ curl -s -X POST http://127.0.0.1:8090/v1/decisions \
 
 This is the `/v1` decision API: E4B needs only `--model-path`, with no snapshot
 profile. For E4B's experimental `/v2` snapshots, use the
-[E4B snapshot setup](docs/e4b-snapshots.md). **The v0.4.0 snapshot bundle does
-not support E4B's `full-v1` profile; that path currently requires a source
-build.** The `run` command evaluates `/v1` requests only.
+[E4B snapshot setup](docs/e4b-snapshots.md), which fetches the v0.5.0 snapshot
+bundle. **Snapshots need Linux and an NVIDIA GPU; there is no snapshot worker
+for macOS.** The `run` command evaluates `/v1` requests only.
 
 ### Automatic snapshots for applications
 
@@ -232,10 +255,10 @@ uv run python -m unridden.harness --backend-url http://127.0.0.1:8091 --port 809
 
 Applications then call the gateway on port 8092. The backend stays available on
 its own loopback port. [Deployment and rollback](docs/gateway-deployment.md)
-also cover remote HTTP and optional Unix sockets. The smaller E4B snapshot
-backend still requires the source setup above; the gateway does not remove that
-requirement. See [measured gateway overhead](docs/results/context-harness.md)
-and the [Tetris integration](docs/results/tetris-demo.md#current-gateway-path).
+also cover remote HTTP and optional Unix sockets. There is no snapshot worker
+for macOS, so a gateway on a Mac needs its backend on a Linux machine. See
+[measured gateway overhead](docs/results/context-harness.md) and the
+[Tetris integration](docs/results/tetris-demo.md#current-gateway-path).
 
 ### Use the larger 26B-A4B model
 
@@ -259,7 +282,7 @@ a CUDA 13 driver:
 
 ```bash
 docker run --gpus all -p 8090:8090 -v "$PWD/models:/models:ro" \
-  ghcr.io/potto007/unridden:latest-cuda13
+  ghcr.io/ottoops/unridden:latest-cuda13
 ```
 
 The E4B commands override the model path. Both models use `ApiConfig`'s
@@ -272,16 +295,23 @@ below. The request's `model` field stays `local-gemma-unridden-v1` on either
 GGUF; it names the API contract, not a model-selection switch.
 
 A downloaded worker is verified exactly as a compiled one is. Startup re-hashes
-the executable, every runtime library and the model, and refuses to start on
-any mismatch; the download adds the `SHA256SUMS` and attestation checks on top
-of that, and removes the compiler, not a check. See
-[ADR 0005](docs/decisions/0005-relocatable-prebuilt-worker-bundles.md).
+the executable and each runtime file listed in its manifest, and refuses to
+start on any mismatch. It also hashes the model, and refuses a different model
+when you pin the hash with `--model-sha256` or load a `--calibration-table`,
+which records the model it was fitted on. The download adds the `SHA256SUMS` check, and the
+attestation check when `gh` is installed; a failed attestation is a warning
+unless you pass `--require-attestation`. The download removes the compiler,
+not a check. See
+[ADR 0005](docs/adr/0005-relocatable-prebuilt-worker-bundles.md).
 
-One caveat on the published binaries: every number in `docs/results/` was
-measured on a native build for one GPU architecture. The release bundles are
-built with `GGML_NATIVE=OFF` and `CMAKE_CUDA_ARCHITECTURES=80;86;89;90;120`, a
-different compile, so a prebuilt worker is not promised to reproduce those runs
-bit for bit. Measured for the 0.2.0 `cuda13` bundle on an RTX 5090: 10 of
+One caveat on the published binaries: apart from the
+[macOS measurements](docs/results/macos-arm64-metal.md), which used the v0.5.0
+`metal` and `cuda13` bundles, every Unridden GPU number in `docs/results/` was
+measured on a native build for one GPU architecture; other systems' numbers
+come from their own servers. The release workflow sets `GGML_NATIVE=OFF` for
+all bundles and `CMAKE_CUDA_ARCHITECTURES=80;86;89;90;100;120` for CUDA builds,
+so a prebuilt worker may give different answers on the same inputs.
+Measured for the 0.2.0 `cuda13` bundle on an RTX 5090: 10 of
 1,286 suite answers differ from the native reference run and overall accuracy
 is 0.928 against 0.931, which is the same band the batch-size and
 llama.cpp-revision controls already showed. Answers stay deterministic per
@@ -302,13 +332,20 @@ uv run python -m unridden.api.native.build \
   --base build/llama-base --output build/api-worker
 ```
 
-`build_base_runtime.py` clones llama.cpp at the tested release (`v0.4.1`,
-commit `b29c606e28a01b1bc8c1351026a0fa6e616bf6c4`), verifies the tag still
-resolves to that commit, builds the shared libraries, and writes `build.json`
-with the revision and a hash of every file. `--revision <tag-or-sha>` builds
-another revision (the service then warns once at startup that the published
-numbers were measured on the tested one), `--llama-source <clone>` reuses a
-clone you already have, and `--jobs` caps the compile. Without `--cuda-architectures`
+`build_base_runtime.py` resolves the requested revision, exports that exact
+commit and records the library hashes in `build.json`. Both workers default
+to the official [llama.cpp v1.2.0 release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)
+at `7b923e60af99`. Unridden's `v0.6.0` release bundles predate the
+`inkling2` tokenizer in Muse Glimmer 1.5 GGUFs. Rebuild both stages above
+for these files. Add `--check-glimmer` to the second command to test the
+linked tokenizer without weights on a machine with the runtime dependencies.
+
+The `tested_revision` field identifies the historical Gemma benchmark
+revision. A current build reports `false`. Its actual revision is in
+`runtime.llama_revision`. See [ADR 0018](docs/adr/0018-llama-release-pin.md)
+for snapshot and custom builds. `--revision <tag-or-sha>` overrides the
+default, `--repository <url>` selects a fork, `--llama-source <clone>`
+reuses a local clone, and `--jobs` caps the compile. Without `--cuda-architectures`
 llama.cpp builds every architecture it knows, which costs time and memory you
 do not need to spend. `--no-native` drops `-march=native`, which is what the
 published builds use and what you want if the result has to run anywhere but
@@ -320,9 +357,10 @@ this machine. A CUDA build also copies `libcudart`, `libcublas` and
 worker's CPU unit test, copies the runtime libraries in beside the executable,
 and records every input hash in its own `build.json`. The output directory must
 not already exist; delete it to rebuild. No model is loaded and no GPU work
-happens in either build step. At startup the service re-hashes the worker, the
-runtime files and the model, and refuses to start if any differ from the
-manifest.
+happens in either build step. At startup the service re-hashes the worker and
+the runtime files listed in the manifest, and refuses to start if any differ.
+It hashes the model too, and refuses a different model only when
+`--model-sha256` pins it or a loaded calibration table was fitted on another.
 
 Either route produces the same bundle, and it names no path outside itself:
 
@@ -388,7 +426,7 @@ Read these before trusting an answer.
   and 0.945 when wrong, and only 18 answers fall below 0.8. It must not gate
   decisions without task-specific calibration. A server started with
   `--calibration-table` adds a temperature-scaled readout and an escalation
-  gate verdict to `?diagnostics=true` ([ADR 0012](docs/decisions/0012-calibrated-confidence-on-the-wire.md));
+  gate verdict to `?diagnostics=true` ([ADR 0012](docs/adr/0012-calibrated-confidence-on-the-wire.md));
   the table is fitted per model, runtime and prompt version, and a freshly
   fitted one says `fitted_requires_held_out_validation` on every answer.
 - **Probabilities are conditional on the options you supplied.** High coverage of
@@ -425,6 +463,16 @@ games, not a live NES demonstration. The times include controller work and
 moves requiring no model call, so they are not API request latencies. See the
 [correction and limited rerun](docs/results/tetris-information-correction.md).
 
+**Apple Silicon (`/v1`):** on an M4 Pro MacBook Pro with the v0.5.0 `metal`
+bundle, a warm one-question request took a median of 233–288 ms on E4B and
+331–348 ms on 26B-A4B, 10.6 to 14.9 times the RTX 5090's time for the same
+requests with the v0.5.0 `cuda13` bundle. A 1,400-token prompt took 13.8 to
+18.5 times as long. After the first start, startup to the first answer took
+3.4 s for E4B and 7.8 s for 26B-A4B with the model file cached; the first start
+on the Mac took 18.2 s. Use-case accuracy came within one question of the RTX
+5090. See the [macOS measurements](docs/results/macos-arm64-metal.md)
+for memory, method and limits.
+
 Earlier E4B snapshot request timings remain in the
 [historical detailed report](docs/results/full-depth-snapshots.md#e4b-checkpoint-42).
 Its pipelined gameplay outcomes require a rerun under the corrected
@@ -452,7 +500,7 @@ Detailed validation reports and earlier benchmark records remain in
 Further reading: [docs/whitepaper.md](docs/whitepaper.md) for the whole
 story in one place, [docs/architecture.md](docs/architecture.md) for the process
 model and protocol, [docs/usecase-suites.md](docs/usecase-suites.md) for the
-suites and how to run them, and [docs/decisions/](docs/decisions/) for the five
+suites and how to run them, and [docs/adr/](docs/adr/) for the five
 decision records that shape v1.
 
 ## Licence and attribution

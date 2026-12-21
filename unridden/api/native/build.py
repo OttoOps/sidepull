@@ -9,7 +9,6 @@ unpacks to, so a build here and a `worker fetch` are interchangeable installs.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import shutil
@@ -18,16 +17,20 @@ from pathlib import Path
 from typing import Any
 
 from unridden.api.native.bundle import (
+    LINUX_PLATFORM,
     MANIFEST_NAME,
     MANIFEST_SCHEMA_VERSION,
     RUNTIME_RELATIVE,
     WORKER_RELATIVE,
+    bundle_digest,
+    digest,
 )
 
-# The llama.cpp release this project is tested against. The tag is what a reader
-# fetches; the commit it resolved to is what makes a moved tag detectable. Other
-# revisions are allowed and only warned about: the build and the startup check
-# still verify every hash, so integrity never depends on which revision it is.
+UPSTREAM_LLAMA_TAG = "v1.2.0"
+UPSTREAM_LLAMA_REVISION = "7b923e60af99239b876f33c192b736623ab573cf"
+
+# The published Gemma results and the wire's tested_revision flag refer to this
+# historical build, independently of the runtime selected for new builds.
 TESTED_LLAMA_TAG = "v0.4.1"
 TESTED_LLAMA_REVISION = "b29c606e28a01b1bc8c1351026a0fa6e616bf6c4"
 
@@ -40,26 +43,18 @@ SHA256_HELPER_DIRECTORIES = (
 
 LOGGER = logging.getLogger("unridden.api.native.build")
 UNTESTED_REVISION_WARNING = (
-    "llama.cpp revision %s is not the tested revision %s (%s); the published "
-    "measurements were taken on the tested revision and may not reproduce"
+    "llama.cpp revision %s differs from the Gemma benchmark revision %s (%s). "
+    "Published measurements may differ."
 )
 Row = dict[str, Any]
 
 
-def digest(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
-def bundle_digest(checksums: dict[str, str]) -> str:
-    encoded = json.dumps(checksums, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def is_tested_revision(revision: str) -> bool:
-    """True for the tested revision; otherwise warn and return False."""
+    """Report whether a build matches the historical Gemma measurements."""
     if revision == TESTED_LLAMA_REVISION:
         return True
+    if revision == UPSTREAM_LLAMA_REVISION:
+        return False
     LOGGER.warning(
         UNTESTED_REVISION_WARNING,
         revision,
@@ -106,8 +101,10 @@ def stage_runtime(
 
     The unversioned `libfoo.so` symlinks come along: `ggml_backend_load_best`
     finds a backend through them, and the worker's DT_NEEDED entries name the
-    `libfoo.so.N` links. Hashing after the copy means the manifest vouches for
-    the files that ship, not for the ones they were copied from.
+    `libfoo.so.N` links. On macOS the links are `libfoo.dylib` and
+    `libfoo.N.dylib`, the latter being what each `@rpath` install name says.
+    Hashing after the copy means the manifest vouches for the files that ship,
+    not for the ones they were copied from.
     """
     shutil.copytree(libraries, destination, symlinks=True)
     for name, checksum in checksums.items():
@@ -118,13 +115,25 @@ def stage_runtime(
             raise ValueError(f"Runtime copy differs for {name}")
 
 
-def build(base: Path, output: Path) -> Row:
+def build(base: Path, output: Path, *, check_glimmer: bool = False) -> Row:
     base = base.resolve()
     output = output.resolve()
     if output.exists():
         raise ValueError("Build output exists; choose a new directory")
     base_manifest, headers, libraries = validate_base(base)
     source = Path(__file__).parent.resolve()
+    configure_options = [
+        f"-DLLAMA_SOURCE={headers}",
+        f"-DLLAMA_BUILD={base / 'runtime'}",
+        "-DCMAKE_BUILD_TYPE=Release",
+    ]
+    if check_glimmer:
+        configure_options.append("-DUNRIDDEN_CHECK_GLIMMER=ON")
+    # The worker links the base's dylibs, so it targets the macOS release they
+    # were built for; a newer target would make it the stricter of the two.
+    deployment_target = base_manifest.get("macos_deployment_target")
+    if isinstance(deployment_target, str) and deployment_target:
+        configure_options.append(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={deployment_target}")
     # CMake's scratch tree records absolute paths and object files, so it is
     # kept out of the bundle and removed once the binary has been copied in.
     # A failed build raises before that and leaves it in place to look at.
@@ -136,9 +145,7 @@ def build(base: Path, output: Path) -> Row:
             str(source),
             "-B",
             str(cmake_dir),
-            f"-DLLAMA_SOURCE={headers}",
-            f"-DLLAMA_BUILD={base / 'runtime'}",
-            "-DCMAKE_BUILD_TYPE=Release",
+            *configure_options,
         ],
         check=True,
     )
@@ -160,12 +167,16 @@ def build(base: Path, output: Path) -> Row:
         source / "CMakeLists.txt",
         source / "build.py",
         source / "worker.cpp",
+        source / "worker-tokenizer.h",
         source / "worker-utils.h",
         source / "worker-utils-test.cpp",
     ]
+    if check_glimmer:
+        source_files.append(source / "glimmer-vocab-test.cpp")
     sha_source = sha256_helper(headers)
     sha_header = sha_source.with_suffix(".h")
     revision = str(base_manifest["llama_revision"])
+    cuda = bool(base_manifest.get("cuda", False))
     manifest: Row = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         # Provenance of the base this worker is linked against. `llama_ref` is
@@ -179,7 +190,12 @@ def build(base: Path, output: Path) -> Row:
         # machine that built this, and a bundle must carry no such path. Its
         # manifest hash is the provenance that survives relocation.
         "base_build_json_sha256": digest(base / "build.json"),
-        "cuda": bool(base_manifest.get("cuda", False)),
+        # A base from before macOS bundles names no platform or backend, and
+        # was always a Linux CUDA or CPU build.
+        "platform": str(base_manifest.get("platform", LINUX_PLATFORM)),
+        "backend": str(base_manifest.get("backend", "cuda" if cuda else "cpu")),
+        "macos_deployment_target": deployment_target,
+        "cuda": cuda,
         "cuda_architectures": base_manifest.get("cuda_architectures"),
         "cuda_redistributables": base_manifest.get("cuda_redistributables", []),
         # Both paths are relative to this manifest, which is what lets the
@@ -205,6 +221,7 @@ def build(base: Path, output: Path) -> Row:
             "cuda_graphs": True,
         },
         "callbacks_enabled": False,
+        "prepared_capability": "rubric-prefix-v1",
         "generated_tokens": 0,
         "execution_mode": "full",
     }
@@ -216,9 +233,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--check-glimmer",
+        action="store_true",
+        help="require a working Muse Glimmer tokenizer in the linked runtime",
+    )
     args = parser.parse_args()
     try:
-        manifest = build(args.base, args.output)
+        manifest = build(args.base, args.output, check_glimmer=args.check_glimmer)
     except (TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     print(json.dumps(manifest, indent=2))
