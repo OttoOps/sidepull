@@ -9,6 +9,7 @@ pub mod bundle;
 #[cfg(feature = "fetch")]
 pub mod cache;
 mod calibration;
+pub mod compare;
 mod compiler;
 mod error;
 #[cfg(feature = "fetch")]
@@ -22,6 +23,7 @@ pub mod harness;
 mod http;
 mod mapping;
 mod native;
+pub mod research;
 pub mod semif;
 #[cfg(feature = "server")]
 pub mod server;

@@ -23,9 +23,10 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Operational CLI (`run`, `serve`), SemIf interchange, native v1/snapshot worker & base builders, page-cache eviction | Rust (merged via PR #89; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
 | Standalone HTTP/UDS upstream gateway, sample systemd units & Inspan transition checks | Rust (merged via PR #90; behind `server`, `sidepull gateway` behind `server,cli`) | `rust/src/harness.rs`, `rust/src/cli.rs`, `rust/tests/harness.rs`, `scripts/unridden/systemd/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
 | Offline calibration fitting, escalation gate & metrics (`fit-calibration`, `evaluate-gate`, `sidepull::gate`) | Rust (merged via PR #91; `gate` in default crate, CLI subcommands behind `cli`) | `rust/src/gate.rs`, `rust/src/calibration.rs`, `rust/src/cli.rs`, `rust/tests/gate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4a) |
-| Validation suites & parity runner (`validate_*`, `rust_parity`) | Rust (merged via PR #93; `#83` remains open for parent retest; `validate` behind `server`, `sidepull validate` behind `server,cli`) | `rust/src/validate.rs`, `rust/src/cli.rs`, `rust/tests/validate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b+4c) |
-| Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (Phase 5a implemented in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
-| Snapshot qualification, research CLIs & benchmarks (`qualify_snapshots`, `run_usecase_suites`, `train_tuned_lens`, `steer_guardrail`, `compare_*`) | Python (planned Rust) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
+| Validation suites & parity runner (`validate_*`, `rust_parity`) | Rust (merged via PR #93; `#83` **closed** after independent verification on `0eb01ee`: 50/50 controls + 5,144/5,144 historical parity; `validate` behind `server`, `sidepull validate` behind `server,cli`) | `rust/src/validate.rs`, `rust/src/cli.rs`, `rust/tests/validate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b+4c, closed) |
+| Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (merged via PR #94 (`500f8ae`) in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
+| Snapshot steering, offline comparators, qualification & research CLIs (`snapshots::steering`, `compare_*`, `train_tuned_lens`, `steer_guardrail`, `qualify_snapshots`, `run_usecase_suites`) | Rust (Phase 5b implemented; `steering`, `compare`, and offline `research` in default crate, HTTP `steer-guardrail` behind `server`, CLIs behind `cli`/`server,cli`) | `rust/src/snapshots/steering.rs`, `rust/src/compare.rs`, `rust/src/research.rs`, `rust/src/cli.rs`, `rust/tests/research_tools.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
+| Benchmark drivers & Tetris simulator (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, competitor benches) | Python (planned Rust / Phase 5c boundary) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c) |
 | Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
 
@@ -34,11 +35,11 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 Embedded library consumers using `sidepull` with default features do not pull
 `clap`, `ureq`, `rustls`, `tar`, `flate2`, `rustix`, or `axum`:
 
-- default: core `Engine`, `Snapshots` (including research submodules `snapshots::lens` and `snapshots::deliberation`), `semif` interchange, and `gate` calibration/escalation library only.
-- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
+- default: core `Engine`, `Snapshots` (including research submodules `snapshots::lens`, `snapshots::deliberation`, and `snapshots::steering`), `semif` interchange, `gate` calibration/escalation library, offline `compare` comparators, and offline `research` drivers (`train_tuned_lens`, `qualify_snapshots`, `run_usecase_suites`) only.
+- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), HTTP-backed `research::run_steer_guardrail` / `run_steer_guardrail_client`, and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
-- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
-- `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, and `sidepull validate` alongside `sidepull-server` and `unridden-server`.
+- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `compare fallback|observations|competitor-outcomes`, `research train-tuned-lens|qualify-snapshots|run-usecase-suites`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
+- `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, `sidepull validate`, and `sidepull research steer-guardrail` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
 
@@ -264,7 +265,8 @@ sidepull evaluate-gate \
 
 ## Phase 4b+4c CLI & Library: `sidepull::validate` and `sidepull validate`
 
-Merged via PR #93 (`#83` remains open for parent retest). `sidepull::validate`
+Merged via PR #93 (`#83` **closed** after independent verification on `0eb01ee`:
+50/50 controls + 5,144/5,144 historical parity). `sidepull::validate`
 (gated behind `#[cfg(feature = "server")]`, reusing locked
 `axum`, `hyper`, `hyper-util`, `http-body-util`, and `ureq` with zero new
 external crates) ports all six validation and parity drivers from
@@ -310,7 +312,7 @@ sidepull validate parity [--fixture | --allow-gpu --manifest PATH --model PATH] 
 
 ## Phase 5a Library: `sidepull::snapshots::lens` and `sidepull::snapshots::deliberation`
 
-Both research modules live in the default `sidepull` crate with `#![forbid(unsafe_code)]`
+Merged via PR #94 (`500f8ae`). Both research modules live in the default `sidepull` crate with `#![forbid(unsafe_code)]`
 and zero new external dependencies, reusing `crate::mapping::neumaier_sum`,
 `crate::compiler`, `crate::gate`, and `crate::semif::parse_strict_json` while
 keeping the Python originals (`unridden/api/snapshots/lens.py` and
@@ -345,6 +347,78 @@ keeping the Python originals (`unridden/api/snapshots/lens.py` and
   Stage-1/Stage-2 rules, JSON shape parity against Python, `FollowupUnsupported`
   fallback and child cleanup, and explicit verification that served `Snapshots`
   continues to refuse block-18 early readout and tuned-lens workers.
+
+## Phase 5b Library & CLI: `snapshots::steering`, `sidepull compare`, and `sidepull research`
+
+Second slice of [#84](https://github.com/OttoOps/sidepull/issues/84) porting H18
+steering helpers, the three offline comparators, Tuned Lens training, guardrail
+steering evaluation, snapshot qualification, and use-case suite scoring/execution
+with zero new external crates (`Cargo.lock` untouched) while keeping the Python
+scripts intact as the reference oracle:
+
+- **`sidepull::snapshots::steering`** (default crate): pure-Rust port of
+  `unridden/api/snapshots/steering.py` and `unridden::apply_steering` in
+  `worker-utils.h`: `decode_rows`, `decode_rows_value`, `contrastive_direction`,
+  `make_steering`, `apply_steering` (`all` vs `last` scope with IEEE-754 f32
+  rounding and non-finite/overflow rejection), plus strict `SteeringVector`,
+  `H18Steering`, and `VectorArtifact` validation.
+- **`sidepull::compare` & `sidepull compare`** (default crate + lean `--features cli`):
+  faithful ports of `compare_fallback.py`, `compare_observations.py`, and
+  `compare_competitor_outcomes.py` (exact average-rank AUROC, Brier scores,
+  linear-interpolated percentiles, bit-identical logit checks, and per-question
+  diffs):
+
+```sh
+sidepull compare fallback --sequential SEQ/summary.json --batched BATCH/summary.json [--out OUT.json]
+sidepull compare observations --left LEFT/observations.jsonl --right RIGHT/observations.jsonl [--out OUT.json]
+sidepull compare competitor-outcomes \
+  --left LEFT/observations.jsonl --right RIGHT/observations.jsonl \
+  [--left-name left] [--right-name right] [--out OUT.json]
+```
+
+- **`sidepull::research` & `sidepull research`** (offline drivers in default crate
+  and lean `--features cli`; HTTP-backed `steer-guardrail` gated behind
+  `#[cfg(feature = "server")]` so `--features cli` remains free of `axum`/`hyper`):
+
+```sh
+# Offline Tuned Lens fitting and release-gate evaluation (lean --features cli)
+sidepull research train-tuned-lens \
+  --samples SAMPLES.jsonl --model-sha256 SHA --label-token-ids 10,11,12 \
+  --output LENS.json [--model MODEL.gguf] [--summary-output SUMMARY.json]
+
+# Native snapshot worker qualification for split18-30-v1 (7 gates) and full-v1
+# (dynamic block discovery from handshake; requires --allow-gpu; lean --features cli)
+sidepull research qualify-snapshots \
+  --bundle build/api-snapshot-worker --model MODEL.gguf --allow-gpu \
+  [--gpu] [--profile split18-30-v1|full-v1] [--limit N] [--out outputs/snapshots]
+
+# Use-case suite runner and scorer (reuses Engine + gate metrics; requires --allow-gpu;
+# lean --features cli)
+sidepull research run-usecase-suites \
+  --suites unridden/examples/usecases --out outputs/usecase-suites --allow-gpu \
+  [--manifest build/api-worker/build.json] [--model-path MODEL.gguf] [--batched]
+
+# Contrastive H18 guardrail steering evaluation against a running /v2 server
+# (requires --features server,cli; supports --dry-run and requires --allow-gpu)
+sidepull research steer-guardrail \
+  --url http://127.0.0.1:18090 [--uds PATH] [--suite PATH] \
+  [--extract-cases 12] [--alphas 0.5 1.0 2.0 4.0] [--scope all|last] \
+  [--out OUT.json] [--dry-run | --allow-gpu]
+```
+
+- **GPU & worker safety guards**: `qualify-snapshots` and `run-usecase-suites`
+  require explicit `--allow-gpu` (exit code `2` when omitted), run preflight
+  `systemctl --user list-units --state=running unridden-*.service` and
+  `nvidia-smi --query-gpu=memory.free` checks, and log native worker stderr to
+  `/tmp/llama-server.log`; `steer-guardrail` supports `--dry-run` and refuses
+  live GPU calls without `--allow-gpu` or when `/v2/models` omits `h18_steering`.
+- **Offline tests (`rust/tests/research_tools.rs`)**: CPU-only, zero-network
+  coverage for `snapshots::steering`, all three `compare` drivers (including
+  Python parity), `train-tuned-lens` end-to-end against a synthetic GGUF fixture,
+  `steer-guardrail` against a mock Axum `/v2` router (`--features server`),
+  `qualify-snapshots` pure gate tolerances and `--allow-gpu` guard,
+  `run-usecase-suites` deterministic scoring/summary and offline CPU fixture
+  execution, and CLI `--help` smoke checks across all new subcommands.
 
 ## Inspan transition path
 
