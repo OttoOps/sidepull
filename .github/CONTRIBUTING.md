@@ -178,3 +178,43 @@ tests were needed.
 
 Discuss the code and its behavior respectfully. Be specific when reporting a
 problem or suggesting a change, and allow time for maintainer review.
+
+## AI review status
+
+The `ai-review` commit status reports reviews of the current PR head. It
+doesn't enable automatic reviews or change branch protection. A push needs
+a fresh verdict. A request for changes from any supported reviewer or a
+failed provider check takes precedence over a pass. Dismissed reviews and
+reviews of earlier commits don't count.
+
+| Reviewer | What counts as a pass | How to request review |
+| --- | --- | --- |
+| CodeRabbit | Approval. A green check alone is insufficient. | `@coderabbitai review` |
+| HeyDeer | Approval or a successful `HeyDeer Review` check | `@heydeer review` |
+| Codex | Approval or a completed Codex review marker for this commit | `@codex review` |
+| Copilot | Approval or a submitted comment review without a limit notice | Request Copilot as a reviewer |
+
+One pass suffices when there is no rejection. The repository variable
+`AI_REVIEWER` only sets the order of suggestions while waiting and which
+reviewers must report credit or rate limits before the fallback applies.
+It accepts a comma-separated list such as `heydeer,coderabbit,codex,copilot`
+and defaults to `coderabbit`. A reviewer outside the list can still pass or
+reject the head.
+
+If all listed reviewers are throttled, the status stays pending unless the
+PR records a completed review loop. Only same-repository PRs opened by
+`ottoops-agents[bot]` or a human with write access qualify. Record the actual
+positive round count and reviewer on a line outside code fences, for example
+`Reviewed with review-loop: 2 rounds with Codex`. Forks need a supported
+review or a maintainer skip.
+
+A human with write access can apply the `ai-review-skip` label for as long
+as it remains in place, or comment `/ai-review skip` for one evaluation.
+The workflow verifies the actor and ignores skips made through apps or bots.
+PRs opened by `ottoops-release-bot[bot]` are exempt.
+
+When changing the [evaluator](scripts/ai_review.py), update `SCRIPT_BLOB`
+in the [gate workflow](workflows/ai-review-gate.yml) with the output of
+`git hash-object .github/scripts/ai_review.py`. Run
+`uv run pytest -q unridden/tests/test_ai_review.py` to check the verdicts
+and pin. See [ADR 0020](../docs/adr/0020-ai-review-status.md).
