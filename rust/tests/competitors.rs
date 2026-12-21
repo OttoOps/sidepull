@@ -1484,6 +1484,22 @@ fn so1_import_validates_recorded_questions_and_readout_positions() {
         assert_eq!(ok["summary"]["totals"]["errored_cases"], 0);
 
         let mut mutations: Vec<(&str, Value)> = vec![
+            ("archived-wrong-state", {
+                let mut r = base_row.clone();
+                let mut req = suites[0].cases[0].request.clone();
+                req["state"] = json!("different invoice state");
+                r["request"] = req;
+                r.as_object_mut().unwrap().remove("questions");
+                r
+            }),
+            ("archived-wrong-questions", {
+                let mut r = base_row.clone();
+                let mut req = suites[0].cases[0].request.clone();
+                req["questions"]["route"]["instructions"] = json!("mutated archived prompt");
+                r["request"] = req;
+                r.as_object_mut().unwrap().remove("questions");
+                r
+            }),
             ("stale-question", {
                 let mut r = base_row.clone();
                 r["questions"][0]["question"] = json!("different prompt");

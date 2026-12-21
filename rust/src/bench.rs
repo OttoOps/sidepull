@@ -2670,8 +2670,8 @@ pub async fn run_micro_deliberation_with_service<S: MicroDeliberationService>(
                 .await?;
 
             let case_outcome: Result<Value> = async {
-                let mut arm_outcomes = Map::new();
-                let mut baseline_correct: HashMap<String, bool> = HashMap::new();
+                let mut evaluated = Vec::with_capacity(arms.len());
+                let mut baseline_idx: Option<usize> = None;
 
                 for (arm_idx, arm) in arms.iter().enumerate() {
                     let cfg = DeliberationConfig {
@@ -2690,13 +2690,26 @@ pub async fn run_micro_deliberation_with_service<S: MicroDeliberationService>(
                     }
                     let (corr, tot, q_map) =
                         score_case_arm(&suite.slug, case, &res.response.answers)?;
-                    if arm.name == "single_pass" || (arm_idx == 0 && baseline_correct.is_empty()) {
-                        for (qid, info) in &q_map {
-                            baseline_correct
-                                .insert(qid.clone(), info["correct"].as_bool().unwrap_or(false));
-                        }
+                    if arm.name == "single_pass" {
+                        baseline_idx = Some(arm_idx);
                     }
+                    evaluated.push((arm_idx, arm, res, corr, tot, q_map));
+                }
 
+                let baseline_correct: HashMap<String, bool> = evaluated
+                    .get(baseline_idx.unwrap_or(0))
+                    .map(|(_, _, _, _, _, q_map)| {
+                        q_map
+                            .iter()
+                            .map(|(qid, info)| {
+                                (qid.clone(), info["correct"].as_bool().unwrap_or(false))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let mut arm_outcomes = Map::new();
+                for (arm_idx, arm, res, corr, tot, q_map) in evaluated {
                     let mut rescues = 0usize;
                     let mut reversals = 0usize;
                     for (qid, info) in &q_map {
