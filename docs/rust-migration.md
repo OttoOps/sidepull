@@ -20,8 +20,8 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | v2 snapshot engine (`split18-30-v1`, `full-v1`, durable schema 2 store, steering, rider) | Rust (default crate) | `rust/src/snapshots/` | Baseline |
 | Standalone HTTP/UDS server (`sidepull-server`, `unridden-server`) & embedded gateway | Rust (`--features server`) | `rust/src/http.rs`, `gateway.rs`, `server.rs`, `main.rs`, `legacy.rs` | Baseline |
 | Native bundle tools (`pack`, `unpack`, `verify`) & worker fetch installer | Rust (merged via PR #88; `--features fetch`, `--features cli` -> `sidepull`) | `rust/src/bundle.rs`, `rust/src/fetch.rs`, `rust/src/cli.rs`, `rust/tests/bundle_fetch.rs` | [#80](https://github.com/OttoOps/sidepull/issues/80) (Phase 1) |
-| Operational CLI (`run`, `serve`), SemIf interchange, native v1/snapshot worker & base builders, page-cache eviction | Rust (implemented; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
-| Standalone HTTP/UDS upstream gateway & Inspan transition checks | Python (planned Rust) | `unridden/harness/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
+| Operational CLI (`run`, `serve`), SemIf interchange, native v1/snapshot worker & base builders, page-cache eviction | Rust (merged via PR #89; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
+| Standalone HTTP/UDS upstream gateway, sample systemd units & Inspan transition checks | Rust (implemented; behind `server`, `sidepull gateway` behind `server,cli`) | `rust/src/harness.rs`, `rust/src/cli.rs`, `rust/tests/harness.rs`, `scripts/unridden/systemd/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
 | Offline calibration fitting, escalation gate, validation suites | Python (planned Rust) | `unridden/api/gate.py`, `scripts/unridden/` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4) |
 | Snapshot qualification, research tools, benchmarks | Python (planned Rust) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5) |
 | Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
@@ -33,10 +33,10 @@ Embedded library consumers using `sidepull` with default features do not pull
 `clap`, `ureq`, `rustls`, `tar`, `flate2`, `rustix`, or `axum`:
 
 - default: core `Engine`, `Snapshots`, and `semif` interchange library only.
-- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
+- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
-- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum` or `tokio/rt-multi-thread`.
-- `server,cli`: builds the full `sidepull` binary including `sidepull serve` alongside `sidepull-server` and `unridden-server`.
+- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
+- `server,cli`: builds the full `sidepull` binary including `sidepull serve` and `sidepull gateway` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
 
@@ -165,6 +165,52 @@ Walks files recursively on Linux, flushes and calls safe `rustix::fs::fadvise`
 prints the advised file count, GiB total, and `/proc/meminfo` `MemAvailable`
 before and after.
 
+## Phase 3 CLI & Gateway: `sidepull gateway` and sample systemd units
+
+Build the full `sidepull` binary including `sidepull gateway` with
+`--features server,cli` (the lean `--features cli` build omits `axum`, `hyper`,
+and `tokio/rt-multi-thread`):
+
+```sh
+cargo build --locked --release --features server,cli --bin sidepull
+```
+
+### `sidepull gateway`
+
+Runs the standalone, model-free HTTP/UDS context gateway in `rust/src/harness.rs`
+against an existing `/v2` snapshot backend (leaving the embedded in-process
+`sidepull::gateway_router` unchanged):
+
+```sh
+sidepull gateway \
+  [--backend-url http://127.0.0.1:8091 | --backend-uds /abs/path/to/api.sock] \
+  [--host 127.0.0.1|::1] \
+  [--port 8092] \
+  [--max-contexts 64] \
+  [--request-timeout 180.0] \
+  [--snapshot-policy auto|manual] \
+  [--automatic-ttl 600] \
+  [--max-waiting 16] \
+  [--queue-timeout 5.0] \
+  [--backend-busy-timeout 5.0]
+```
+
+- Exposes ONLY `GET /health`, `GET /v1/models`, `POST /v1/contexts`, `GET /v1/contexts/{context_id}`, `DELETE /v1/contexts/{context_id}`, and `POST /v1/decisions` with `Cache-Control: no-store` on every response; never proxies `/v2/*`.
+- Uses `hyper` + `hyper-util` over `TcpStream` / `UnixStream` for `http://` and `--backend-uds`, and `ureq` (`rustls`) via `spawn_blocking` only for `https://`, with no redirects, no environment proxy, 5s connect timeout, `request_timeout` overall deadline, and bounded response streaming (`max_response_bytes`).
+- Enforces strict JSON body bounds, `StrictModel` validation (rejecting extra fields, nonfinite floats, and chat-template control tokens), bounded FIFO admission queueing (`429 busy` retryable), upstream `429 busy` retries within `--backend-busy-timeout`, cookie-scoped automatic contexts (`unridden_context`, `HttpOnly; SameSite=Strict; Path=/v1`, plus `Secure` over HTTPS), up to 64 questions split across backend-limit batches with `output_tokens: 0`, LRU eviction protecting manual contexts, bounded cleanup debt, background sweeping, and SIGTERM/SIGINT graceful cleanup.
+- Exits with code `2` and `error: ...` on stderr on invalid configuration or bind failure.
+
+### Sample systemd units (`scripts/unridden/systemd/`)
+
+The repository sample units are updated to invoke `%h/.cargo/bin/sidepull`
+while keeping live host units untouched until cutover and documenting the
+one-line Python rollback directly above each `ExecStart`:
+
+- `scripts/unridden/systemd/localai-unridden-gateway.service`: runs `%h/.cargo/bin/sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto` (rollback: `.venv/bin/python -m unridden.harness ...`), preserving unit name, dependencies, `UMask=0077`, `NoNewPrivileges=true`, and restart policy.
+- `scripts/unridden/systemd/90-private-backend.conf`: drop-in override running `%h/.cargo/bin/sidepull serve --gpu --snapshots --no-v1 --uds %t/unridden-backend/api.sock` (rollback: `.venv/bin/python -m unridden.api.cli serve ...`), preserving `RuntimeDirectory=unridden-backend`, `RuntimeDirectoryMode=0700`, and `UMask=0077` (when paired with the drop-in, pass `--backend-uds %t/unridden-backend/api.sock` to `sidepull gateway`).
+
+Live host services under `~/.config/systemd/user/` are NOT modified automatically; operators install the compiled `--features server,cli` binary and cut over units explicitly.
+
 ## Inspan transition path
 
 Inspan embeds the Sidepull Rust crate for local Muse Glimmer decisions and
@@ -193,6 +239,16 @@ after `Engine::start` and selecting the ordinary `engine.decide(...)` path
 (`unridden-gemma-choice-v1`, `reused_tokens == 0`, `output_tokens == 0`) before
 inference whenever preparation is unavailable. Never replay a failed prepared
 call onto the ordinary path.
+
+### Pre-cutover startup verification checklist (before removing Inspan's Python venv check)
+
+Verify both startup modes end-to-end before dropping Inspan's Python venv check
+(offline contract coverage lives in `rust/tests/decisions.rs` and
+`rust/tests/harness.rs::prepared_and_unprepared_startup_transition_contract`):
+
+- **Prepared startup**: `Engine::start` on Muse Glimmer with a `rubric-prefix-v1` worker bundle reports `engine.prepared_capability() == Some(sidepull::CAPABILITY)`, `engine.prepare(...)` succeeds, and `decide_prepared` reports `prompt_version == "unridden-rubric-first-v1"`, cold then warm prefix reuse, and `output_tokens == 0`.
+- **Ordinary/unprepared startup**: all five fallback cases above (older manifest, non-Glimmer model, `batched: true`, `share_prefix: false`, and calibrated v1 table) report `engine.prepared_capability() == None`, fail `engine.prepare(...)` with `capability_unavailable`, and succeed on ordinary `engine.decide(...)` with `prompt_version == "unridden-gemma-choice-v1"`, `reused_tokens == 0`, and `output_tokens == 0`.
+- **Bundle & pin verification**: `sidepull::bundle::verify` / `sidepull::fetch::fetch` enforces `SHA256SUMS`, historical `OttoOps/unridden` attestation identity for `v0.6.0`/`v0.6.1`/`v0.7.0`, and `Engine::start` enforces `model_sha256` and `runtime_bundle_sha256` without any Python runtime on `PATH`.
 
 ### Migration steps for Inspan
 

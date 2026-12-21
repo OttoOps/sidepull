@@ -16,6 +16,8 @@ pub mod fetch;
 #[cfg(feature = "server")]
 mod gateway;
 #[cfg(feature = "server")]
+pub mod harness;
+#[cfg(feature = "server")]
 mod http;
 mod mapping;
 mod native;
@@ -28,6 +30,11 @@ pub use compiler::{PREPARED_VERSION, PROMPT_VERSION};
 pub use error::{Error, Result};
 #[cfg(feature = "server")]
 pub use gateway::gateway_router;
+#[cfg(feature = "server")]
+pub use harness::{
+    ConfigError, GatewayArgs, GatewayHost, HarnessConfig, HarnessError, HarnessService,
+    SnapshotPolicy, harness_router, run_gateway, start_cleanup_task,
+};
 #[cfg(feature = "server")]
 pub use http::{router, snapshot_router};
 pub use native::NativeConfig;

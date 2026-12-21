@@ -90,7 +90,7 @@ pub struct ServerArgs {
     pub gate_config: Option<PathBuf>,
 }
 
-async fn shutdown() {
+pub(crate) async fn shutdown() {
     #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     {
