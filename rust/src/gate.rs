@@ -2438,30 +2438,122 @@ fn load_jsonl_rows(path: &Path) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-fn option_keys_from_question(question: &Value) -> Result<(QuestionKind, Vec<String>)> {
-    let kind_str = question
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| GateError::invalid("question is missing string field 'type'"))?;
-    let kind = QuestionKind::from_str(kind_str)?;
-    let keys = match kind {
-        QuestionKind::Choice => {
-            let map = question
-                .get("criteria")
-                .and_then(Value::as_object)
-                .ok_or_else(|| GateError::invalid("choice question is missing criteria object"))?;
-            map.keys().cloned().collect()
-        }
-        QuestionKind::Score => {
-            let arr = question
-                .get("criteria")
-                .and_then(Value::as_array)
-                .ok_or_else(|| GateError::invalid("score question is missing criteria array"))?;
-            (0..arr.len()).map(|idx| idx.to_string()).collect()
-        }
-        QuestionKind::Noul => vec!["true".to_owned(), "false".to_owned()],
+fn parse_observation_question(
+    question: &Value,
+    context: &str,
+) -> Result<(GateQuestion, Vec<String>)> {
+    let parsed: GateQuestion = serde_json::from_value(question.clone()).map_err(|err| {
+        GateError::invalid(format!("{context}: invalid question definition: {err}"))
+    })?;
+    parsed
+        .validate()
+        .map_err(|err| GateError::invalid(format!("{context}: {err}")))?;
+    let keys = match &parsed {
+        GateQuestion::Choice(q) => q.criteria.keys().map(str::to_owned).collect(),
+        GateQuestion::Score(q) => (0..q.criteria.len()).map(|idx| idx.to_string()).collect(),
+        GateQuestion::Noul(_) => vec!["true".to_owned(), "false".to_owned()],
     };
-    Ok((kind, keys))
+    Ok((parsed, keys))
+}
+
+fn observation_questions_match(a: &GateQuestion, b: &GateQuestion) -> bool {
+    match (a, b) {
+        (GateQuestion::Choice(qa), GateQuestion::Choice(qb)) => {
+            qa.instructions == qb.instructions && qa.criteria == qb.criteria
+        }
+        (GateQuestion::Score(qa), GateQuestion::Score(qb)) => {
+            qa.instructions == qb.instructions && qa.criteria == qb.criteria
+        }
+        (GateQuestion::Noul(qa), GateQuestion::Noul(qb)) => {
+            let a_true = qa.criteria.as_ref().and_then(|c| c.true_desc.as_ref());
+            let b_true = qb.criteria.as_ref().and_then(|c| c.true_desc.as_ref());
+            let a_false = qa.criteria.as_ref().and_then(|c| c.false_desc.as_ref());
+            let b_false = qb.criteria.as_ref().and_then(|c| c.false_desc.as_ref());
+            qa.instructions == qb.instructions && a_true == b_true && a_false == b_false
+        }
+        _ => false,
+    }
+}
+
+fn extract_provenance(diag: &Value, context: &str) -> Result<Provenance> {
+    let model_sha256 = extract_str(diag, "model_sha256")?.to_owned();
+    let runtime_sha256 = extract_str(diag, "runtime_sha256")?.to_owned();
+    let prompt_version = extract_str(diag, "prompt_version")?.to_owned();
+    if !is_sha256_hex(&model_sha256) {
+        return Err(GateError::invalid(format!(
+            "{context}: invalid model_sha256 {model_sha256:?}"
+        )));
+    }
+    if !is_sha256_hex(&runtime_sha256) {
+        return Err(GateError::invalid(format!(
+            "{context}: invalid runtime_sha256 {runtime_sha256:?}"
+        )));
+    }
+    if prompt_version.is_empty() {
+        return Err(GateError::invalid(format!(
+            "{context}: prompt_version must be nonempty"
+        )));
+    }
+    Ok(Provenance {
+        model_sha256,
+        runtime_sha256,
+        prompt_version,
+    })
+}
+
+fn index_outcomes<'a>(
+    row: &'a Value,
+    side: &str,
+    suite: &str,
+    case: &str,
+) -> Result<HashMap<&'a str, &'a Value>> {
+    let outcomes_arr = row
+        .get("outcomes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            GateError::invalid(format!(
+                "{side} case ({suite:?}, {case:?}) missing 'outcomes' array"
+            ))
+        })?;
+    let mut outcomes: HashMap<&str, &Value> = HashMap::with_capacity(outcomes_arr.len());
+    for item in outcomes_arr {
+        let qid = extract_str(item, "qid")?;
+        if qid.is_empty() {
+            return Err(GateError::invalid(format!(
+                "{side} case ({suite:?}, {case:?}) has empty outcome qid"
+            )));
+        }
+        if outcomes.insert(qid, item).is_some() {
+            return Err(GateError::invalid(format!(
+                "{side} case ({suite:?}, {case:?}) has duplicate outcome for qid {qid:?}"
+            )));
+        }
+    }
+    Ok(outcomes)
+}
+
+fn load_unique_observation_rows(
+    path: &Path,
+    side: &str,
+) -> Result<BTreeMap<(String, String), Value>> {
+    let mut rows = BTreeMap::new();
+    for row in load_jsonl_rows(path)? {
+        let suite = extract_str(&row, "suite")?.to_owned();
+        let case = extract_str(&row, "case")?.to_owned();
+        if suite.is_empty() || case.is_empty() {
+            return Err(GateError::invalid(format!(
+                "{}: {side} observation row has empty suite or case",
+                path.display()
+            )));
+        }
+        if rows.insert((suite.clone(), case.clone()), row).is_some() {
+            return Err(GateError::invalid(format!(
+                "{}: {side} observations contain duplicate case ({suite:?}, {case:?})",
+                path.display()
+            )));
+        }
+    }
+    Ok(rows)
 }
 
 fn gold_key_from_expected(kind: QuestionKind, expected: &Value) -> String {
@@ -2524,6 +2616,7 @@ fn extract_bool(obj: &Value, field: &str) -> Result<bool> {
 pub fn load_calibration_samples(path: &Path) -> Result<(Vec<CalibrationSample>, Provenance)> {
     let mut samples = Vec::new();
     let mut provenance: Option<Provenance> = None;
+    let mut seen_cases: HashSet<(String, String)> = HashSet::new();
 
     for row in load_jsonl_rows(path)? {
         let status = extract_str(&row, "status")?;
@@ -2532,15 +2625,19 @@ pub fn load_calibration_samples(path: &Path) -> Result<(Vec<CalibrationSample>, 
         }
         let suite = extract_str(&row, "suite")?.to_owned();
         let case = extract_str(&row, "case")?.to_owned();
-        let outcomes_arr = row
-            .get("outcomes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| GateError::invalid("observation row missing 'outcomes' array"))?;
-        let mut outcomes: HashMap<&str, &Value> = HashMap::with_capacity(outcomes_arr.len());
-        for item in outcomes_arr {
-            let qid = extract_str(item, "qid")?;
-            outcomes.insert(qid, item);
+        if suite.is_empty() || case.is_empty() {
+            return Err(GateError::invalid(format!(
+                "{}: observation row has empty suite or case",
+                path.display()
+            )));
         }
+        if !seen_cases.insert((suite.clone(), case.clone())) {
+            return Err(GateError::invalid(format!(
+                "{}: observations contain duplicate case ({suite:?}, {case:?})",
+                path.display()
+            )));
+        }
+        let outcomes = index_outcomes(&row, "observation", &suite, &case)?;
         let diagnostics = row
             .get("response")
             .and_then(|resp| resp.get("diagnostics"))
@@ -2556,12 +2653,36 @@ pub fn load_calibration_samples(path: &Path) -> Result<(Vec<CalibrationSample>, 
             .and_then(|req| req.get("questions"))
             .and_then(Value::as_object)
             .ok_or_else(|| GateError::invalid("observation row missing 'request.questions'"))?;
+        if questions.is_empty() || questions.keys().any(String::is_empty) {
+            return Err(GateError::invalid(format!(
+                "{}: case ({suite:?}, {case:?}) has empty or invalid 'request.questions'",
+                path.display()
+            )));
+        }
+        if outcomes.len() != questions.len()
+            || !questions
+                .keys()
+                .all(|qid| outcomes.contains_key(qid.as_str()))
+        {
+            return Err(GateError::invalid(format!(
+                "{}: case ({suite:?}, {case:?}) outcomes do not match request.questions",
+                path.display()
+            )));
+        }
+        if diagnostics.len() != questions.len()
+            || !questions.keys().all(|qid| diagnostics.contains_key(qid))
+        {
+            return Err(GateError::invalid(format!(
+                "{}: case ({suite:?}, {case:?}) diagnostics do not match request.questions",
+                path.display()
+            )));
+        }
 
         for (qid, question) in questions {
-            let (kind, keys) = option_keys_from_question(question)?;
-            let outcome = outcomes
-                .get(qid.as_str())
-                .ok_or_else(|| GateError::invalid(format!("missing outcome for qid {qid:?}")))?;
+            let context = format!("{}: case ({suite:?}, {case:?}) qid {qid:?}", path.display());
+            let (parsed, keys) = parse_observation_question(question, &context)?;
+            let kind = parsed.kind();
+            let outcome = outcomes[qid.as_str()];
             let expected = outcome
                 .get("expected")
                 .ok_or_else(|| GateError::invalid(format!("missing expected for qid {qid:?}")))?;
@@ -2570,14 +2691,8 @@ pub fn load_calibration_samples(path: &Path) -> Result<(Vec<CalibrationSample>, 
                 GateError::invalid(format!("gold key {gold:?} not in option keys {keys:?}"))
             })?;
 
-            let diag = diagnostics.get(qid).ok_or_else(|| {
-                GateError::invalid(format!("missing diagnostics for qid {qid:?}"))
-            })?;
-            let seen = Provenance {
-                model_sha256: extract_str(diag, "model_sha256")?.to_owned(),
-                runtime_sha256: extract_str(diag, "runtime_sha256")?.to_owned(),
-                prompt_version: extract_str(diag, "prompt_version")?.to_owned(),
-            };
+            let diag = &diagnostics[qid];
+            let seen = extract_provenance(diag, &context)?;
             if let Some(prev) = &provenance {
                 if &seen != prev {
                     return Err(GateError::invalid(format!(
@@ -2595,6 +2710,13 @@ pub fn load_calibration_samples(path: &Path) -> Result<(Vec<CalibrationSample>, 
                 })?,
                 "raw_label_logits",
             )?;
+            if logits.len() != keys.len() {
+                return Err(GateError::invalid(format!(
+                    "{context}: raw_label_logits length {} does not match option count {}",
+                    logits.len(),
+                    keys.len()
+                )));
+            }
             let coverage = extract_f64(diag, "coverage")?;
             samples.push(CalibrationSample::new(
                 suite.clone(),
@@ -2711,18 +2833,8 @@ pub fn load_paired_questions(
     primary_path: &Path,
     secondary_path: &Path,
 ) -> Result<Vec<PairedQuestion>> {
-    let mut primary_rows: BTreeMap<(String, String), Value> = BTreeMap::new();
-    for row in load_jsonl_rows(primary_path)? {
-        let suite = extract_str(&row, "suite")?.to_owned();
-        let case = extract_str(&row, "case")?.to_owned();
-        primary_rows.insert((suite, case), row);
-    }
-    let mut secondary_rows: BTreeMap<(String, String), Value> = BTreeMap::new();
-    for row in load_jsonl_rows(secondary_path)? {
-        let suite = extract_str(&row, "suite")?.to_owned();
-        let case = extract_str(&row, "case")?.to_owned();
-        secondary_rows.insert((suite, case), row);
-    }
+    let primary_rows = load_unique_observation_rows(primary_path, "primary")?;
+    let secondary_rows = load_unique_observation_rows(secondary_path, "secondary")?;
     if primary_rows.len() != secondary_rows.len()
         || !primary_rows
             .keys()
@@ -2734,6 +2846,9 @@ pub fn load_paired_questions(
     }
 
     let mut paired = Vec::new();
+    let mut primary_provenance: Option<Provenance> = None;
+    let mut secondary_provenance: Option<Provenance> = None;
+
     for (key, p_row) in &primary_rows {
         let s_row = &secondary_rows[key];
         if extract_str(p_row, "status")? != "ok" || extract_str(s_row, "status")? != "ok" {
@@ -2743,22 +2858,104 @@ pub fn load_paired_questions(
             )));
         }
 
-        let p_outcomes_arr = p_row
-            .get("outcomes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| GateError::invalid("primary row missing 'outcomes'"))?;
-        let s_outcomes_arr = s_row
-            .get("outcomes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| GateError::invalid("secondary row missing 'outcomes'"))?;
+        let p_req = p_row
+            .get("request")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                GateError::invalid(format!(
+                    "primary case ({:?}, {:?}) missing 'request' object",
+                    key.0, key.1
+                ))
+            })?;
+        let s_req = s_row
+            .get("request")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                GateError::invalid(format!(
+                    "secondary case ({:?}, {:?}) missing 'request' object",
+                    key.0, key.1
+                ))
+            })?;
 
-        let mut p_outcomes: HashMap<&str, &Value> = HashMap::with_capacity(p_outcomes_arr.len());
-        for item in p_outcomes_arr {
-            p_outcomes.insert(extract_str(item, "qid")?, item);
+        let p_state = p_req.get("state").filter(|v| !v.is_null()).ok_or_else(|| {
+            GateError::invalid(format!(
+                "primary case ({:?}, {:?}) missing 'request.state'",
+                key.0, key.1
+            ))
+        })?;
+        let s_state = s_req.get("state").filter(|v| !v.is_null()).ok_or_else(|| {
+            GateError::invalid(format!(
+                "secondary case ({:?}, {:?}) missing 'request.state'",
+                key.0, key.1
+            ))
+        })?;
+        if p_state != s_state {
+            return Err(GateError::invalid(format!(
+                "case ({:?}, {:?}) request.state differs between primary and secondary",
+                key.0, key.1
+            )));
         }
-        let mut s_outcomes: HashMap<&str, &Value> = HashMap::with_capacity(s_outcomes_arr.len());
-        for item in s_outcomes_arr {
-            s_outcomes.insert(extract_str(item, "qid")?, item);
+
+        let p_questions = p_req
+            .get("questions")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                GateError::invalid(format!(
+                    "primary case ({:?}, {:?}) missing 'request.questions'",
+                    key.0, key.1
+                ))
+            })?;
+        let s_questions = s_req
+            .get("questions")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                GateError::invalid(format!(
+                    "secondary case ({:?}, {:?}) missing 'request.questions'",
+                    key.0, key.1
+                ))
+            })?;
+        if p_questions.is_empty() || p_questions.keys().any(String::is_empty) {
+            return Err(GateError::invalid(format!(
+                "primary case ({:?}, {:?}) has empty or invalid 'request.questions'",
+                key.0, key.1
+            )));
+        }
+        if s_questions.is_empty() || s_questions.keys().any(String::is_empty) {
+            return Err(GateError::invalid(format!(
+                "secondary case ({:?}, {:?}) has empty or invalid 'request.questions'",
+                key.0, key.1
+            )));
+        }
+        if p_questions.len() != s_questions.len()
+            || !p_questions.keys().all(|qid| s_questions.contains_key(qid))
+        {
+            return Err(GateError::invalid(format!(
+                "case ({:?}, {:?}) request.questions keys differ between primary and secondary",
+                key.0, key.1
+            )));
+        }
+
+        let p_outcomes = index_outcomes(p_row, "primary", &key.0, &key.1)?;
+        let s_outcomes = index_outcomes(s_row, "secondary", &key.0, &key.1)?;
+        if p_outcomes.len() != p_questions.len()
+            || !p_questions
+                .keys()
+                .all(|qid| p_outcomes.contains_key(qid.as_str()))
+        {
+            return Err(GateError::invalid(format!(
+                "primary case ({:?}, {:?}) outcomes do not match request.questions",
+                key.0, key.1
+            )));
+        }
+        if s_outcomes.len() != s_questions.len()
+            || !s_questions
+                .keys()
+                .all(|qid| s_outcomes.contains_key(qid.as_str()))
+        {
+            return Err(GateError::invalid(format!(
+                "secondary case ({:?}, {:?}) outcomes do not match request.questions",
+                key.0, key.1
+            )));
         }
 
         let p_diags = p_row
@@ -2771,36 +2968,97 @@ pub fn load_paired_questions(
             .and_then(|r| r.get("diagnostics"))
             .and_then(Value::as_object)
             .ok_or_else(|| GateError::invalid("secondary row missing 'response.diagnostics'"))?;
+        if p_diags.len() != p_questions.len()
+            || !p_questions.keys().all(|qid| p_diags.contains_key(qid))
+        {
+            return Err(GateError::invalid(format!(
+                "primary case ({:?}, {:?}) diagnostics do not match request.questions",
+                key.0, key.1
+            )));
+        }
+        if s_diags.len() != s_questions.len()
+            || !s_questions.keys().all(|qid| s_diags.contains_key(qid))
+        {
+            return Err(GateError::invalid(format!(
+                "secondary case ({:?}, {:?}) diagnostics do not match request.questions",
+                key.0, key.1
+            )));
+        }
 
-        let questions = p_row
-            .get("request")
-            .and_then(|r| r.get("questions"))
-            .and_then(Value::as_object)
-            .ok_or_else(|| GateError::invalid("primary row missing 'request.questions'"))?;
         let difficulty = extract_str(p_row, "difficulty")?.to_owned();
+        let mut qids: Vec<&str> = p_questions.keys().map(String::as_str).collect();
+        qids.sort_unstable();
 
-        for (qid, question) in questions {
-            let (kind, keys) = option_keys_from_question(question)?;
-            let p_out = p_outcomes.get(qid.as_str()).ok_or_else(|| {
-                GateError::invalid(format!("primary missing outcome for qid {qid:?}"))
+        for qid in qids {
+            let p_question = &p_questions[qid];
+            let s_question = &s_questions[qid];
+            let p_ctx = format!(
+                "{}: primary case ({:?}, {:?}) qid {qid:?}",
+                primary_path.display(),
+                key.0,
+                key.1
+            );
+            let s_ctx = format!(
+                "{}: secondary case ({:?}, {:?}) qid {qid:?}",
+                secondary_path.display(),
+                key.0,
+                key.1
+            );
+            let (p_parsed, keys) = parse_observation_question(p_question, &p_ctx)?;
+            let (s_parsed, s_keys) = parse_observation_question(s_question, &s_ctx)?;
+            if !observation_questions_match(&p_parsed, &s_parsed) || keys != s_keys {
+                return Err(GateError::invalid(format!(
+                    "case ({:?}, {:?}) question {qid:?} differs between primary and secondary",
+                    key.0, key.1
+                )));
+            }
+            let kind = p_parsed.kind();
+
+            let p_out = p_outcomes[qid];
+            let s_out = s_outcomes[qid];
+            let p_expected = p_out.get("expected").ok_or_else(|| {
+                GateError::invalid(format!("primary missing expected for qid {qid:?}"))
             })?;
-            let s_out = s_outcomes.get(qid.as_str()).ok_or_else(|| {
-                GateError::invalid(format!("secondary missing outcome for qid {qid:?}"))
+            let s_expected = s_out.get("expected").ok_or_else(|| {
+                GateError::invalid(format!("secondary missing expected for qid {qid:?}"))
             })?;
-            let expected = p_out
-                .get("expected")
-                .ok_or_else(|| GateError::invalid(format!("missing expected for qid {qid:?}")))?;
-            let g_key = gold_key_from_expected(kind, expected);
+            let g_key = gold_key_from_expected(kind, p_expected);
+            let s_g_key = gold_key_from_expected(kind, s_expected);
+            if p_expected != s_expected || g_key != s_g_key {
+                return Err(GateError::invalid(format!(
+                    "case ({:?}, {:?}) question {qid:?} gold expected differs between primary and secondary",
+                    key.0, key.1
+                )));
+            }
             let g_idx = keys.iter().position(|k| k == &g_key).ok_or_else(|| {
                 GateError::invalid(format!("gold key {g_key:?} not in option keys {keys:?}"))
             })?;
 
-            let p_diag = p_diags.get(qid).ok_or_else(|| {
-                GateError::invalid(format!("primary missing diagnostics for qid {qid:?}"))
-            })?;
-            let s_diag = s_diags.get(qid).ok_or_else(|| {
-                GateError::invalid(format!("secondary missing diagnostics for qid {qid:?}"))
-            })?;
+            let p_diag = &p_diags[qid];
+            let s_diag = &s_diags[qid];
+            let p_prov = extract_provenance(p_diag, &p_ctx)?;
+            if let Some(prev) = &primary_provenance {
+                if &p_prov != prev {
+                    return Err(GateError::invalid(format!(
+                        "{}: primary observations mix provenance {prev:?} and {p_prov:?}",
+                        primary_path.display()
+                    )));
+                }
+            } else {
+                primary_provenance = Some(p_prov.clone());
+            }
+
+            let s_prov = extract_provenance(s_diag, &s_ctx)?;
+            if let Some(prev) = &secondary_provenance {
+                if &s_prov != prev {
+                    return Err(GateError::invalid(format!(
+                        "{}: secondary observations mix provenance {prev:?} and {s_prov:?}",
+                        secondary_path.display()
+                    )));
+                }
+            } else {
+                secondary_provenance = Some(s_prov);
+            }
 
             let p_correct = extract_bool(p_out, "correct")?;
             let s_correct = extract_bool(s_out, "correct")?;
@@ -2831,26 +3089,37 @@ pub fn load_paired_questions(
                 )));
             }
 
+            let primary_coverage = extract_f64(p_diag, "coverage")?;
+            let secondary_coverage = extract_f64(s_diag, "coverage")?;
+            if !(0.0..=1.0).contains(&primary_coverage)
+                || !(0.0..=1.0).contains(&secondary_coverage)
+            {
+                return Err(GateError::invalid(format!(
+                    "case ({:?}, {:?}) qid {qid:?}: coverage must be finite in [0.0, 1.0]",
+                    key.0, key.1
+                )));
+            }
+
             paired.push(PairedQuestion {
                 suite: key.0.clone(),
                 case: key.1.clone(),
                 difficulty: difficulty.clone(),
-                question_id: qid.clone(),
+                question_id: qid.to_owned(),
                 question_type: kind,
                 option_keys: keys,
                 gold_key: g_key,
                 gold_index: g_idx,
                 primary_logits,
-                primary_coverage: extract_f64(p_diag, "coverage")?,
+                primary_coverage,
                 primary_correct: p_correct,
                 primary_within_tolerance: p_within,
                 secondary_logits,
-                secondary_coverage: extract_f64(s_diag, "coverage")?,
+                secondary_coverage,
                 secondary_correct: s_correct,
                 secondary_within_tolerance: s_within,
-                model_sha256: extract_str(p_diag, "model_sha256")?.to_owned(),
-                runtime_sha256: extract_str(p_diag, "runtime_sha256")?.to_owned(),
-                prompt_version: extract_str(p_diag, "prompt_version")?.to_owned(),
+                model_sha256: p_prov.model_sha256,
+                runtime_sha256: p_prov.runtime_sha256,
+                prompt_version: p_prov.prompt_version,
             });
         }
     }
