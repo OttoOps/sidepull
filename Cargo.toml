@@ -74,6 +74,10 @@ name = "benchmarks"
 path = "rust/tests/benchmarks.rs"
 
 [[test]]
+name = "competitors"
+path = "rust/tests/competitors.rs"
+
+[[test]]
 name = "bundle_fetch"
 path = "rust/tests/bundle_fetch.rs"
 required-features = ["cli"]

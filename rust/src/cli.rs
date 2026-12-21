@@ -12,6 +12,10 @@ use sidepull::{
     build_base::{self, BaseBuildOptions, MAX_JOBS, UPSTREAM_REPOSITORY},
     build_worker::{self, SystemCommandRunner, UPSTREAM_LLAMA_REVISION},
     bundle, cache, compare,
+    competitors::{
+        self, CompetitorError, CompetitorKevOptions, CompetitorLayaImportOptions,
+        CompetitorSo1ImportOptions, So1Mode,
+    },
     fetch::{
         self, FetchOptions, RELEASE_REPOSITORY, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG,
         default_output,
@@ -85,7 +89,7 @@ enum Command {
         #[command(subcommand)]
         command: ResearchCommand,
     },
-    /// Benchmark drivers: snapshot timings, gateway harness paired overhead, and micro-deliberation.
+    /// Benchmark drivers: snapshots, gateway harness, micro-deliberation, and competitor adapters.
     Bench {
         #[command(subcommand)]
         command: BenchCommand,
@@ -676,6 +680,15 @@ enum BenchCommand {
     /// Benchmark single-pass vs discrete two-stage vs bounded micro-rider deliberation.
     #[command(name = "micro-deliberation")]
     MicroDeliberation(BenchMicroDeliberationArgs),
+    /// Run or replay the Kev /v1/systemone competitor benchmark (HTTP mode requires --features server).
+    #[command(name = "competitor-kev")]
+    CompetitorKev(BenchCompetitorKevArgs),
+    /// Import, map, score, and calibrate recorded Laya responses (Python laya runtime stays external).
+    #[command(name = "competitor-laya-import")]
+    CompetitorLayaImport(BenchCompetitorLayaImportArgs),
+    /// Import, map, score, and calibrate recorded SO1 responses in separate or packed layout.
+    #[command(name = "competitor-so1-import")]
+    CompetitorSo1Import(BenchCompetitorSo1ImportArgs),
 }
 
 #[derive(Args)]
@@ -804,6 +817,96 @@ struct BenchMicroDeliberationArgs {
     /// Explicitly authorize launching the native snapshot worker on GPU.
     #[arg(long)]
     allow_gpu: bool,
+}
+
+#[derive(Args)]
+struct BenchCompetitorKevArgs {
+    /// One or more suite directories or suite JSON files.
+    #[arg(long, num_args = 1.., required = true)]
+    suites: Vec<PathBuf>,
+    /// New directory to write run.json, observations.jsonl, summary.json, and kev-extras.json into.
+    #[arg(long, required_unless_present = "dry_run")]
+    out: Option<PathBuf>,
+    /// Optional JSONL file of recorded Kev responses for offline replay/scoring (zero network).
+    #[arg(long)]
+    responses: Option<PathBuf>,
+    /// Base URL of a running Kev /v1/systemone server (live HTTP mode requires --features server).
+    #[arg(long, default_value = "http://127.0.0.1:8009")]
+    base_url: String,
+    /// Model identifier sent in Kev /v1/systemone payloads.
+    #[arg(long, default_value = "kev-latest")]
+    model: String,
+    /// Per-request HTTP timeout in seconds.
+    #[arg(long, default_value_t = 300.0)]
+    timeout: f64,
+    /// Retry count on 5xx / transport failures in HTTP mode.
+    #[arg(long, default_value_t = 3)]
+    retries: usize,
+    /// Optional JSON file of weight hashes and revisions copied into run.json.
+    #[arg(long)]
+    provenance: Option<PathBuf>,
+    /// Validate suites and emit request plan without network or output writes.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
+struct BenchCompetitorLayaImportArgs {
+    /// One or more suite directories or suite JSON files.
+    #[arg(long, num_args = 1.., required = true)]
+    suites: Vec<PathBuf>,
+    /// Recorded Laya responses JSONL file produced by the external Python laya runtime.
+    #[arg(long)]
+    responses: PathBuf,
+    /// New directory to write run.json, observations.jsonl, summary.json, and laya-extras.json into.
+    #[arg(long)]
+    out: PathBuf,
+    /// Laya checkpoint identifier recorded in run.json.
+    #[arg(long, default_value = "typed-decisions")]
+    checkpoint: String,
+    /// Optional Sidepull observations.jsonl for calibration_unridden_reference.
+    #[arg(long)]
+    reference: Option<PathBuf>,
+    /// Optional JSON file of weight hashes and revisions copied into run.json.
+    #[arg(long)]
+    provenance: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum So1ModeArg {
+    Separate,
+    Packed,
+}
+
+impl From<So1ModeArg> for So1Mode {
+    fn from(value: So1ModeArg) -> Self {
+        match value {
+            So1ModeArg::Separate => Self::Separate,
+            So1ModeArg::Packed => Self::Packed,
+        }
+    }
+}
+
+#[derive(Args)]
+struct BenchCompetitorSo1ImportArgs {
+    /// One or more suite directories or suite JSON files.
+    #[arg(long, num_args = 1.., required = true)]
+    suites: Vec<PathBuf>,
+    /// Recorded SO1 helper calls and decisions JSONL file.
+    #[arg(long)]
+    responses: PathBuf,
+    /// SO1 prompt layout mode (separate or packed).
+    #[arg(long, value_enum)]
+    mode: So1ModeArg,
+    /// New directory to write run.json, observations.jsonl, summary.json, and so1-extras.json into.
+    #[arg(long)]
+    out: PathBuf,
+    /// Optional Sidepull observations.jsonl for calibration_unridden_reference.
+    #[arg(long)]
+    reference: Option<PathBuf>,
+    /// Optional JSON file of weight hashes and revisions copied into run.json.
+    #[arg(long)]
+    provenance: Option<PathBuf>,
 }
 
 #[cfg(feature = "server")]
@@ -1500,7 +1603,78 @@ fn run_bench(command: BenchCommand) -> Result<(), BenchError> {
             let _ = runtime.block_on(bench::run_benchmark_micro_deliberation(&options))?;
             Ok(())
         }
+        BenchCommand::CompetitorKev(args) => {
+            let options = CompetitorKevOptions {
+                suites: args.suites,
+                out: args.out,
+                responses: args.responses,
+                base_url: args.base_url,
+                model: args.model,
+                timeout_secs: args.timeout,
+                retries: args.retries,
+                retry_base_delay: Duration::from_secs(1),
+                provenance: args.provenance,
+                dry_run: args.dry_run,
+            };
+            let outcome = if options.dry_run || options.responses.is_some() {
+                competitors::run_competitor_kev_offline(&options)
+            } else {
+                run_competitor_kev_live(&options)
+            };
+            outcome.map(|_| ()).map_err(competitor_err_to_bench)
+        }
+        BenchCommand::CompetitorLayaImport(args) => {
+            let options = CompetitorLayaImportOptions {
+                suites: args.suites,
+                responses: args.responses,
+                out: args.out,
+                checkpoint: args.checkpoint,
+                reference: args.reference,
+                provenance: args.provenance,
+            };
+            competitors::run_competitor_laya_import(&options)
+                .map(|_| ())
+                .map_err(competitor_err_to_bench)
+        }
+        BenchCommand::CompetitorSo1Import(args) => {
+            let options = CompetitorSo1ImportOptions {
+                suites: args.suites,
+                responses: args.responses,
+                mode: args.mode.into(),
+                out: args.out,
+                reference: args.reference,
+                provenance: args.provenance,
+            };
+            competitors::run_competitor_so1_import(&options)
+                .map(|_| ())
+                .map_err(competitor_err_to_bench)
+        }
     }
+}
+
+fn competitor_err_to_bench(err: CompetitorError) -> BenchError {
+    match err {
+        CompetitorError::Config(msg) | CompetitorError::RequestFailed(msg) => {
+            BenchError::config(msg)
+        }
+        CompetitorError::Io(io_err) => BenchError::Io(io_err),
+    }
+}
+
+#[cfg(feature = "server")]
+fn run_competitor_kev_live(options: &CompetitorKevOptions) -> competitors::Result<Value> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| CompetitorError::config(err.to_string()))?;
+    runtime.block_on(competitors::run_competitor_kev_http(options))
+}
+
+#[cfg(not(feature = "server"))]
+fn run_competitor_kev_live(_options: &CompetitorKevOptions) -> competitors::Result<Value> {
+    Err(CompetitorError::config(
+        "live HTTP mode for `bench competitor-kev` requires building with `--features server,cli` (pass `--responses <JSONL>` for offline replay or `--dry-run` in lean `--features cli`)",
+    ))
 }
 
 #[cfg(feature = "server")]

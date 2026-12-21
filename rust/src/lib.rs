@@ -11,6 +11,7 @@ pub mod bundle;
 pub mod cache;
 mod calibration;
 pub mod compare;
+pub mod competitors;
 mod compiler;
 mod error;
 #[cfg(feature = "fetch")]

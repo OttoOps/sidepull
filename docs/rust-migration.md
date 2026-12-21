@@ -26,7 +26,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Validation suites & parity runner (`validate_*`, `rust_parity`) | Rust (merged via PR #93; `#83` **closed** after independent verification on `0eb01ee`: 50/50 controls + 5,144/5,144 historical parity; `validate` behind `server`, `sidepull validate` behind `server,cli`) | `rust/src/validate.rs`, `rust/src/cli.rs`, `rust/tests/validate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b+4c, closed) |
 | Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (merged via PR #94 (`500f8ae`) in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
 | Snapshot steering, offline comparators, qualification & research CLIs (`snapshots::steering`, `compare_*`, `train_tuned_lens`, `steer_guardrail`, `qualify_snapshots`, `run_usecase_suites`) | Rust (merged via PR #98 (`8dfbb70`); `steering`, `compare`, and offline `research` in default crate, HTTP `steer-guardrail` behind `server`, CLIs behind `cli`/`server,cli`) | `rust/src/snapshots/steering.rs`, `rust/src/compare.rs`, `rust/src/research.rs`, `rust/src/cli.rs`, `rust/tests/research_tools.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
-| Benchmark drivers & Tetris simulator (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`) + competitor benchmark boundaries | Rust (Phase 5c closing slice of `#84`; offline `bench` & `tetris` in default crate, HTTP `bench harness` & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; competitor benches documented at Python boundary below) | `rust/src/bench.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c, closing slice) |
+| Benchmark drivers, Tetris simulator & competitor adapters (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, `competitor-kev`, `competitor-laya-import`, `competitor-so1-import`) | Rust (Phase 5c+5d closing slice of `#84`; offline `bench`, `competitors`, & `tetris` in default crate, HTTP `bench harness`, `bench competitor-kev` live HTTP, & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; only external third-party Python inference runtimes remain outside Rust) | `rust/src/bench.rs`, `rust/src/competitors.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs`, `rust/tests/competitors.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c+5d, closing slice) |
 | Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
 
@@ -35,11 +35,11 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 Embedded library consumers using `sidepull` with default features do not pull
 `clap`, `ureq`, `rustls`, `tar`, `flate2`, `rustix`, or `axum`:
 
-- default: core `Engine`, `Snapshots` (including research submodules `snapshots::lens`, `snapshots::deliberation`, and `snapshots::steering`), `semif` interchange, `gate` calibration/escalation library, offline `compare` comparators, offline `research` drivers (`train_tuned_lens`, `qualify_snapshots`, `run_usecase_suites`), offline `bench` stats/snapshot/micro-deliberation drivers, and the deterministic `tetris` game engine and ADR 0010 boundary only.
-- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), HTTP-backed `research::run_steer_guardrail` / `run_steer_guardrail_client`, HTTP/UDS `bench::run_bench_harness` / `measure_harness_case`, HTTP `tetris::SidepullTetrisClient` / `play_tetris`, and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
+- default: core `Engine`, `Snapshots` (including research submodules `snapshots::lens`, `snapshots::deliberation`, and `snapshots::steering`), `semif` interchange, `gate` calibration/escalation library, offline `compare` comparators, offline `research` drivers (`train_tuned_lens`, `qualify_snapshots`, `run_usecase_suites`), offline `bench` stats/snapshot/micro-deliberation drivers, offline `competitors` adapters (Kev mapping/replay, Laya import/scoring/calibration, SO1 separate+packed import/scoring/calibration), and the deterministic `tetris` game engine and ADR 0010 boundary only.
+- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), HTTP-backed `research::run_steer_guardrail` / `run_steer_guardrail_client`, HTTP/UDS `bench::run_bench_harness` / `measure_harness_case`, HTTP `competitors::run_competitor_kev_http` / `run_competitor_kev_client`, HTTP `tetris::SidepullTetrisClient` / `play_tetris`, and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
-- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `compare fallback|observations|competitor-outcomes`, `research train-tuned-lens|qualify-snapshots|run-usecase-suites`, `bench snapshots|micro-deliberation`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
-- `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, `sidepull validate`, `sidepull research steer-guardrail`, `sidepull bench harness`, and `sidepull play-tetris` alongside `sidepull-server` and `unridden-server`.
+- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `compare fallback|observations|competitor-outcomes`, `research train-tuned-lens|qualify-snapshots|run-usecase-suites`, `bench snapshots|micro-deliberation|competitor-kev|competitor-laya-import|competitor-so1-import`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
+- `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, `sidepull validate`, `sidepull research steer-guardrail`, `sidepull bench harness`, live HTTP `sidepull bench competitor-kev`, and `sidepull play-tetris` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
 
@@ -431,12 +431,14 @@ sidepull research steer-guardrail \
   `run-usecase-suites` deterministic scoring/summary and offline CPU fixture
   execution, and CLI `--help` smoke checks across all new subcommands.
 
-## Phase 5c Library & CLI: `sidepull bench`, `sidepull play-tetris`, and competitor boundaries
+## Phase 5c+5d Library & CLI: `sidepull bench`, `sidepull play-tetris`, and competitor adapters
 
 Closing slice of [#84](https://github.com/OttoOps/sidepull/issues/84) porting the
 snapshot benchmark, gateway paired-overhead benchmark, two-stage micro-deliberation
-benchmark, and Tetris simulator to pure Rust with `#![forbid(unsafe_code)]` and
-zero new external crates (`Cargo.lock` untouched):
+benchmark, Tetris simulator, Kev `/v1/systemone` driver, and all Sidepull-owned
+Laya and SO1 response-import, mapping, scoring, and calibration logic to pure
+Rust with `#![forbid(unsafe_code)]` and zero new external crates (`Cargo.lock`
+untouched):
 
 - **`sidepull::bench` & `sidepull bench`**:
   - `sidepull bench snapshots` (lean `--features cli`): faithful port of
@@ -521,36 +523,89 @@ sidepull play-tetris \
   boundary checks, mock Axum gateway/v1/v2 clients, exact JSONL replay trace
   validation, and CLI `--help` / offline smoke tests.
 
-### Competitor benchmark boundaries (external Python ML runtimes)
+### Phase 5d Competitor adapters (`sidepull::competitors`) & external runtime boundaries
 
-Outcome comparison across Sidepull and competitor observation runs is already
-fully Rust-native via `sidepull compare competitor-outcomes`
-(`rust/src/compare.rs`). The three external competitor benchmark drivers under
-`scripts/unridden/` remain explicitly at the Python ML ecosystem boundary rather
-than pulling external third-party ML runtimes into the Rust crate:
+Outcome comparison (`sidepull compare competitor-outcomes` in
+`rust/src/compare.rs`) and all Sidepull-owned competitor request conversion,
+response import, mapping, scoring, budget aggregation, and calibration/Brier
+logic (`sidepull::competitors` in `rust/src/competitors.rs`) are now pure Rust
+with zero new external crates:
 
-- **`scripts/unridden/bench_competitor_kev.py`**: pure HTTP client targeting an
-  external Kev server (`POST <base-url>/v1/systemone`). Maps Kev's two-decimal
-  rounded probabilities (renormalized to match Kev's `RemotePredictor`),
-  preserves Kev's native confidence (`kev_confidence`) separately from
-  recomputed max-probability confidence, and stores derived `ln(p)` in
-  `raw_label_logits` only for `compare observations` compatibility (never
-  comparable to full-precision model logits). Because it uses pure HTTP with no
-  Python ML runtime imports, it remains an optional future Rust port if needed.
-- **`scripts/unridden/bench_competitor_laya.py`**: directly imports the
-  external Python `laya` library (`laya.Router().predict(...)`,
-  `laya.agent.Agent`, `laya.common.render_options`/`serialize_state`) and runs
-  Laya's own tokenizer truncation accounting in-process. Reported 4-decimal
-  distributions and native normalized-entropy confidences (`laya_confidence`)
-  remain distinct from local reader probabilities and max-probability
-  confidences, and derived log-probabilities (`ln(p)`) cannot substitute for
-  full-precision model logits.
-- **`scripts/unridden/bench_competitor_so1.py`**: wraps the native
-  `unridden/api/native/so1_probe.cpp` helper alongside external Python `so1`
-  (`so1.decider.Decider`, `ChatFormat`, `PromptBuilder`) and HuggingFace
-  `transformers.AutoTokenizer` chat-template probes (`GEMMA_FORMAT`, `separate`
-  and `packed` layouts) to evaluate `so1`'s prompt framing over Sidepull's exact
-  GGUF and `llama.cpp` runtime.
+- **`sidepull bench competitor-kev`** (offline `--dry-run` and recorded
+  `--responses` replay in lean `--features cli`; live HTTP `/v1/systemone`
+  client behind `#[cfg(feature = "server")]` reusing `validate::HttpClient`):
+  faithful port of `scripts/unridden/bench_competitor_kev.py`. Renormalizes
+  Kev's two-decimal probabilities to match Kev's `RemotePredictor`, preserves
+  Kev's native confidence (`kev_confidence`) strictly separate from recomputed
+  max-probability confidence, flags derived `ln(p)` values with
+  `logit_semantics: "natural_log_of_reported_probabilities_v1"` (never comparable
+  to full-precision model logits), retries 5xx/transport errors without
+  retrying 4xx verdicts, and emits `run.json`, `observations.jsonl`,
+  `summary.json`, and `kev-extras.json`.
+- **`sidepull bench competitor-laya-import`** (lean `--features cli`): pure-Rust
+  port of all Sidepull-owned response-import, `laya_question` conversion,
+  mapping, scoring, tokenizer-budget aggregation (`laya_budget_totals`), and
+  calibration/Brier portions of `scripts/unridden/bench_competitor_laya.py`.
+  Preserves Laya's four-decimal reported distributions without renormalization,
+  keeps Laya's reported distributions (`reported_probabilities`) and native
+  normalized-entropy confidences (`laya_confidence`) strictly distinct from
+  local reader probabilities and max-probability confidences, flags derived
+  log-probabilities (`natural_log_of_reported_probabilities_v1`) as derived,
+  and emits `run.json`, `observations.jsonl`, `summary.json`, and
+  `laya-extras.json`.
+- **`sidepull bench competitor-so1-import`** (lean `--features cli`): pure-Rust
+  port of all Sidepull-owned question rendering (`so1_question`), recorded
+  response import for both `separate` and `packed` layouts (including
+  narrower-than-case label sets and exact overflow-safe `per_question_coverage`
+  recovery), mapping, scoring, and calibration/Brier portions of
+  `scripts/unridden/bench_competitor_so1.py`. Preserves native readout logits
+  (`llama_cpp_logits_at_so1_readout_position_v1`), charges packed sequence
+  input tokens once per case, and emits `run.json`, `observations.jsonl`,
+  `summary.json`, and `so1-extras.json`.
+
+```sh
+# Kev benchmark: --dry-run or offline replay in lean `--features cli`;
+# live HTTP POST /v1/systemone when built with `--features server,cli`
+sidepull bench competitor-kev \
+  --suites unridden/examples/usecases \
+  [--out outputs/competitor-kev-v1] \
+  [--responses RECORDED_KEV.jsonl | --dry-run] \
+  [--base-url http://127.0.0.1:8009] [--model kev-latest] \
+  [--timeout 300.0] [--retries 3] [--provenance PROVENANCE.json]
+
+# Import, map, score, and calibrate recorded Laya responses (lean `--features cli`)
+sidepull bench competitor-laya-import \
+  --suites unridden/examples/usecases \
+  --responses RECORDED_LAYA.jsonl \
+  --out outputs/competitor-laya-v1 \
+  [--checkpoint typed-decisions] [--reference SIDEPULL_OBS.jsonl] \
+  [--provenance PROVENANCE.json]
+
+# Import, map, score, and calibrate recorded SO1 responses (lean `--features cli`)
+sidepull bench competitor-so1-import \
+  --suites unridden/examples/usecases \
+  --responses RECORDED_SO1.jsonl \
+  --mode separate|packed \
+  --out outputs/competitor-so1-v1 \
+  [--reference SIDEPULL_OBS.jsonl] [--provenance PROVENANCE.json]
+```
+
+- **External third-party inference boundaries remaining outside Rust**:
+  only the external third-party ML inference runtimes remain outside Rust:
+  - Python `laya` library runtime (`laya.Router().predict(...)`,
+    `laya.agent.Agent`, `laya.common` tokenizer truncation replay in
+    `scripts/unridden/bench_competitor_laya.py`).
+  - Python `so1` (`so1.decider.Decider`, `ChatFormat`, `PromptBuilder`),
+    HuggingFace `transformers.AutoTokenizer` chat-template rendering, and the
+    native `unridden/api/native/so1_probe.cpp` probe binary invoked by
+    `scripts/unridden/bench_competitor_so1.py`.
+- **Offline tests (`rust/tests/competitors.rs`)**: CPU-only, zero-network,
+  zero-vendor-runtime coverage verifying Kev mapping/renormalization/scoring/calibration,
+  offline replay + `--dry-run`, mock Axum `/v1/systemone` HTTP retries/4xx/unreachable
+  `/v1/models` handling (`#[cfg(feature = "server")]`), Laya import/mapping/budget
+  aggregation/distinct native confidences and derived-logit flags, SO1 `separate`
+  and `packed` import/mapping/narrower-than-case coverage recovery/scoring, and
+  CLI `--help` + offline smoke tests.
 
 ## Inspan transition path
 
