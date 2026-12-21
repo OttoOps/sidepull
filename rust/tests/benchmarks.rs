@@ -230,15 +230,16 @@ fn paired_bootstrap_summary_recomputes_per_row_deltas_and_bounds_median() {
 // ---------------------------------------------------------------------------
 
 #[cfg(unix)]
-fn write_fake_snapshot_worker_bundle(
+fn write_fake_snapshot_worker_bundle_with_fault(
     dir: &Path,
     profile: &str,
     n_layer: u64,
     split_block: Option<u64>,
+    fault: &str,
 ) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
-    let bundle_dir = dir.join(format!("bundle-{profile}-{n_layer}"));
+    let bundle_dir = dir.join(format!("bundle-{profile}-{n_layer}-{fault}"));
     let build_dir = bundle_dir.join("build");
     let runtime_dir = bundle_dir.join("runtime");
     fs::create_dir_all(&build_dir).unwrap();
@@ -270,6 +271,7 @@ n_layer = {n_layer}
 split_block = {split_py}
 model_sha = {model_sha:?}
 runtime_sha = {runtime_bundle_sha:?}
+fault = {fault:?}
 reference = "--reference" in sys.argv
 
 hello = {{
@@ -312,13 +314,15 @@ for raw in sys.stdin:
     if op == "create":
         rows = []
         cps = req["checkpoints"]
+        has_labels = req.get("labels") is not None
+        toks = 80 if has_labels else 64
         for k, sid in cps.items():
             blk = int(k)
             snaps[sid] = blk
             rows.append({{
                 "snapshot_id": sid,
                 "completed_blocks": blk,
-                "tokens": 64,
+                "tokens": toks,
                 "prompt_sha256": "a" * 64,
                 "parent": None,
                 "bytes": {{"lower_kv": 1024, "upper_kv": 512 if blk == n_layer and split_block else 0, "h18": 0, "h30": 256}},
@@ -331,13 +335,25 @@ for raw in sys.stdin:
             "type": "created",
             "id": rid,
             "prompt_sha256": "a" * 64,
-            "tokens": 64,
+            "tokens": toks,
             "snapshots": rows,
-            "readout": None,
-            "block_tokens": {{"lower": 64, "upper": 64 if split_block else 0}},
+            "readout": {{"label_logits": [1.5, 0.2]}} if has_labels else None,
+            "block_tokens": {{"lower": toks, "upper": toks if (split_block and str(n_layer) in cps) else 0}},
             "timing_ms": {{"lower": 1.2, "upper": 0.8, "total": 2.0}},
             "generated_tokens": 0,
         }}
+        if fault == "bad-id":
+            reply["snapshots"][0]["snapshot_id"] = "other_888"
+        elif fault == "bad-block":
+            reply["snapshots"][0]["completed_blocks"] = 99
+        elif fault == "empty-meta" and not has_labels:
+            reply["snapshots"] = []
+        elif fault == "missing-bytes":
+            reply["snapshots"][0].pop("bytes")
+        elif fault == "generation":
+            reply["generated_tokens"] = 1
+        elif fault == "fresh-bad-logits" and has_labels:
+            reply["readout"]["label_logits"] = [1.5]
     elif op == "promote":
         new_id = req["new_id"]
         snaps[new_id] = n_layer
@@ -356,6 +372,8 @@ for raw in sys.stdin:
             "timing_ms": {{"upper": 1.5, "total": 1.5}},
             "generated_tokens": 0,
         }}
+        if fault == "bad-promote":
+            reply["generated_tokens"] = 2
     elif op == "evaluate":
         sid = req["snapshot_id"]
         rb = req["readout_blocks"]
@@ -391,6 +409,43 @@ for raw in sys.stdin:
             "execution_mode": "split18-30" if split_block else "full",
             "questions": q_rows,
         }}
+        q0 = reply["questions"][0]
+        if fault == "wrong-qid":
+            q0["id"] = "other"
+        elif fault == "missing-row":
+            reply["questions"] = []
+        elif fault == "extra-row":
+            reply["questions"].append(q0.copy())
+        elif fault == "wrong-parent":
+            q0["snapshot"]["parent"] = "unrelated"
+        elif fault == "missing-logits":
+            q0.pop("label_logits")
+        elif fault == "short-logits":
+            q0["label_logits"] = q0["label_logits"][:1]
+        elif fault == "long-logits":
+            q0["label_logits"] = [1.5, 0.2, 0.1]
+        elif fault == "nonfinite-logits":
+            q0["label_logits"] = [1.5, "nan"]
+        elif fault == "nonzero-tokens":
+            reply["generated_tokens"] = 1
+        elif fault == "eval-callbacks":
+            reply["callbacks_enabled"] = True
+        elif fault == "eval-mode":
+            reply["execution_mode"] = "other"
+        elif fault == "eval-model":
+            reply["model_sha256"] = "1" * 64
+        elif fault == "eval-runtime":
+            reply["runtime_sha256"] = "2" * 64
+        elif fault == "wrong-disk-restore" and sid.endswith("_disk"):
+            q0["snapshot"]["restore"] = "resident"
+        elif fault == "wrong-host-restore":
+            q0["snapshot"]["restore"] = "resident"
+        elif fault == "wrong-processed-tokens":
+            q0["processed_tokens"] = 999
+        elif fault == "wrong-prompt-tokens":
+            q0["prompt_tokens"] = 999
+        elif fault == "wrong-reused-tokens":
+            q0["reused_tokens"] = 12
     elif op == "save":
         d = Path(req["directory"])
         blob = d / "kv.bin"
@@ -415,6 +470,16 @@ for raw in sys.stdin:
             "timing_ms": 3.2,
             "generated_tokens": 0,
         }}
+        if fault == "reference-omitted-gen":
+            reply.pop("generated_tokens", None)
+        elif fault == "reference-nonzero-gen":
+            reply["generated_tokens"] = 2
+        elif fault == "reference-nonint-gen":
+            reply["generated_tokens"] = "0"
+        elif fault == "reference-short-logits":
+            reply["label_logits"] = [1.5]
+        elif fault == "reference-wrong-tokens":
+            reply["tokens"] = 999
     elif op == "drop":
         sid = req["snapshot_id"]
         snaps.pop(sid, None)
@@ -466,6 +531,16 @@ for raw in sys.stdin:
     .unwrap();
 
     (bundle_dir, model_path)
+}
+
+#[cfg(unix)]
+fn write_fake_snapshot_worker_bundle(
+    dir: &Path,
+    profile: &str,
+    n_layer: u64,
+    split_block: Option<u64>,
+) -> (PathBuf, PathBuf) {
+    write_fake_snapshot_worker_bundle_with_fault(dir, profile, n_layer, split_block, "valid")
 }
 
 #[tokio::test]
@@ -555,6 +630,163 @@ async fn bench_snapshots_requires_allow_gpu_and_supports_dynamic_blocks() {
             assert_eq!(full_row["ms"][op]["n"], 2, "missing stats for {op}");
         }
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
+    let tmp = tempdir().unwrap();
+
+    // 1. Split profile must accept omitted generated_tokens on reference replies
+    let (omitted_bundle, model_path) = write_fake_snapshot_worker_bundle_with_fault(
+        tmp.path(),
+        SPLIT_PROFILE,
+        30,
+        Some(18),
+        "reference-omitted-gen",
+    );
+    let omitted_opts = BenchSnapshotsOptions {
+        bundle: omitted_bundle,
+        model: model_path.clone(),
+        gpu: false,
+        allow_gpu: false,
+        profile: SPLIT_PROFILE.to_owned(),
+        repeats: 1,
+        prefix_tokens: vec![128],
+        out: tmp.path().join("out-ref-omitted"),
+    };
+    let omitted_report = run_bench_snapshots_inner(
+        &omitted_opts,
+        false,
+        tmp.path().join("worker-ref-omitted.log"),
+    )
+    .await
+    .expect("reference reply omitting generated_tokens must be accepted");
+    assert_eq!(omitted_report["final_block"], 30);
+
+    // 2. Shared fault matrix rejected on both split18-30-v1 (30) and full-v1 (42)
+    let shared_faults = [
+        "nonzero-tokens",
+        "generation",
+        "wrong-host-restore",
+        "wrong-disk-restore",
+        "missing-row",
+        "extra-row",
+        "wrong-qid",
+        "wrong-parent",
+        "missing-logits",
+        "short-logits",
+        "long-logits",
+        "nonfinite-logits",
+        "wrong-processed-tokens",
+        "wrong-prompt-tokens",
+        "wrong-reused-tokens",
+        "eval-callbacks",
+        "eval-mode",
+        "eval-model",
+        "eval-runtime",
+        "bad-id",
+        "bad-block",
+        "empty-meta",
+        "missing-bytes",
+    ];
+
+    for (profile, n_layer, split_block) in [(SPLIT_PROFILE, 30, Some(18)), (FULL_PROFILE, 42, None)]
+    {
+        for fault in shared_faults {
+            let (bundle, _) = write_fake_snapshot_worker_bundle_with_fault(
+                tmp.path(),
+                profile,
+                n_layer,
+                split_block,
+                fault,
+            );
+            let opts = BenchSnapshotsOptions {
+                bundle,
+                model: model_path.clone(),
+                gpu: false,
+                allow_gpu: false,
+                profile: profile.to_owned(),
+                repeats: 1,
+                prefix_tokens: vec![128],
+                out: tmp.path().join(format!("out-{n_layer}-{fault}")),
+            };
+            let err = run_bench_snapshots_inner(
+                &opts,
+                false,
+                tmp.path().join(format!("worker-{n_layer}-{fault}.log")),
+            )
+            .await
+            .expect_err(&format!("expected {profile} fault {fault} to fail"));
+            assert_eq!(
+                err.exit_code(),
+                1,
+                "{profile} fault {fault} exit code: {err}"
+            );
+        }
+    }
+
+    // 3. Split-only promote and reference faults
+    for fault in [
+        "bad-promote",
+        "reference-nonzero-gen",
+        "reference-nonint-gen",
+        "reference-short-logits",
+        "reference-wrong-tokens",
+    ] {
+        let (bundle, _) = write_fake_snapshot_worker_bundle_with_fault(
+            tmp.path(),
+            SPLIT_PROFILE,
+            30,
+            Some(18),
+            fault,
+        );
+        let opts = BenchSnapshotsOptions {
+            bundle,
+            model: model_path.clone(),
+            gpu: false,
+            allow_gpu: false,
+            profile: SPLIT_PROFILE.to_owned(),
+            repeats: 1,
+            prefix_tokens: vec![128],
+            out: tmp.path().join(format!("out-30-{fault}")),
+        };
+        let err = run_bench_snapshots_inner(
+            &opts,
+            false,
+            tmp.path().join(format!("worker-30-{fault}.log")),
+        )
+        .await
+        .expect_err(&format!("expected split fault {fault} to fail"));
+        assert_eq!(err.exit_code(), 1, "split fault {fault} exit code: {err}");
+    }
+
+    // 4. Full-only fresh readout logits fault
+    let (fresh_bundle, _) = write_fake_snapshot_worker_bundle_with_fault(
+        tmp.path(),
+        FULL_PROFILE,
+        42,
+        None,
+        "fresh-bad-logits",
+    );
+    let fresh_opts = BenchSnapshotsOptions {
+        bundle: fresh_bundle,
+        model: model_path,
+        gpu: false,
+        allow_gpu: false,
+        profile: FULL_PROFILE.to_owned(),
+        repeats: 1,
+        prefix_tokens: vec![128],
+        out: tmp.path().join("out-42-fresh-bad-logits"),
+    };
+    let fresh_err = run_bench_snapshots_inner(
+        &fresh_opts,
+        false,
+        tmp.path().join("worker-42-fresh-bad-logits.log"),
+    )
+    .await
+    .expect_err("expected full fresh-bad-logits fault to fail");
+    assert_eq!(fresh_err.exit_code(), 1);
 }
 
 // ---------------------------------------------------------------------------

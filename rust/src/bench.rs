@@ -16,8 +16,8 @@ use crate::{
     gate::{GateAnswer, GateError, GateQuestion, OrderedMap},
     mapping::neumaier_sum,
     research::{
-        CANONICAL_WORKER_LOG, FULL_PROFILE, QUALIFY_ANSWER_PREFIX, QUALIFY_PROMPT_VERSION,
-        ResearchError, SPLIT_PROFILE, SnapshotWorkerClient, Suite, SuiteCase, TempDirGuard,
+        CANONICAL_WORKER_LOG, FULL_PROFILE, QUALIFY_ANSWER_PREFIX, QualifyQuestion, ResearchError,
+        SPLIT_PROFILE, SnapshotWorkerClient, Suite, SuiteCase, TempDirGuard, extract_label_logits,
         load_suites, preflight_gpu_checks, qualify_context_messages, qualify_decision_messages,
         score_answer, utc_timestamp_compact, write_json_pretty,
     },
@@ -32,7 +32,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
     future::Future,
     io,
@@ -460,16 +460,360 @@ fn require_nonneg_f64(value: &Value, context: &str) -> Result<f64> {
         .ok_or_else(|| BenchError::failed(format!("{context} must be a nonnegative finite number")))
 }
 
-fn snapshot_size_key(row: &Value) -> Result<String> {
-    if let Some(blocks) = row.get("completed_blocks").and_then(Value::as_u64) {
-        return Ok(blocks.to_string());
+fn validate_snapshot_bytes(bytes: &Value, context: &str) -> Result<Value> {
+    let map = bytes
+        .as_object()
+        .ok_or_else(|| BenchError::failed(format!("{context} must be a JSON object")))?;
+    for required in ["lower_kv", "upper_kv", "h18", "h30"] {
+        if map.get(required).and_then(Value::as_u64).is_none() {
+            return Err(BenchError::failed(format!(
+                "{context}.{required} must be a nonnegative integer"
+            )));
+        }
     }
-    let id = row
-        .get("snapshot_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| BenchError::failed("created snapshot row missing snapshot_id"))?;
-    let suffix = id.rsplit('_').next().unwrap_or(id);
-    Ok(suffix.to_owned())
+    for (key, value) in map {
+        if value.as_u64().is_none() {
+            return Err(BenchError::failed(format!(
+                "{context}.{key} must be a nonnegative integer"
+            )));
+        }
+    }
+    Ok(Value::Object(map.clone()))
+}
+
+fn validate_bench_create(
+    reply: &Value,
+    label: &str,
+    expected_checkpoints: &[(u64, &str)],
+    expected_tokens: Option<u64>,
+    expected_labels_len: Option<usize>,
+    is_split: bool,
+) -> Result<(f64, u64, Map<String, Value>)> {
+    let timing = reply
+        .get("timing_ms")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing timing_ms object")))?;
+    let _ = require_nonneg_f64(
+        timing.get("lower").unwrap_or(&Value::Null),
+        &format!("{label} timing_ms.lower"),
+    )?;
+    let _ = require_nonneg_f64(
+        timing.get("upper").unwrap_or(&Value::Null),
+        &format!("{label} timing_ms.upper"),
+    )?;
+    let total_ms = require_nonneg_f64(
+        timing.get("total").unwrap_or(&Value::Null),
+        &format!("{label} timing_ms.total"),
+    )?;
+
+    let tokens = reply
+        .get("tokens")
+        .and_then(Value::as_u64)
+        .filter(|&t| t >= 1)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing positive tokens")))?;
+    if let Some(expected) = expected_tokens
+        && tokens != expected
+    {
+        return Err(BenchError::failed(format!(
+            "{label} tokens {tokens} != expected {expected}"
+        )));
+    }
+
+    let block_tokens = reply
+        .get("block_tokens")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing block_tokens object")))?;
+    if block_tokens.get("lower").and_then(Value::as_u64) != Some(tokens) {
+        return Err(BenchError::failed(format!(
+            "{label} block_tokens.lower {:?} != tokens {tokens}",
+            block_tokens.get("lower")
+        )));
+    }
+    let upper = block_tokens
+        .get("upper")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| BenchError::failed(format!("{label} block_tokens.upper must be integer")))?;
+    if !is_split && upper != 0 {
+        return Err(BenchError::failed(format!(
+            "{label} full profile block_tokens.upper must be 0, got {upper}"
+        )));
+    }
+
+    let rows = reply
+        .get("snapshots")
+        .and_then(Value::as_array)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing snapshots array")))?;
+    if rows.len() != expected_checkpoints.len() {
+        return Err(BenchError::failed(format!(
+            "{label} returned {} snapshot rows, expected {}",
+            rows.len(),
+            expected_checkpoints.len()
+        )));
+    }
+    let expected_by_id: HashMap<&str, u64> = expected_checkpoints
+        .iter()
+        .map(|&(blk, id)| (id, blk))
+        .collect();
+    let mut seen_ids: HashSet<&str> = HashSet::with_capacity(expected_checkpoints.len());
+    let mut sizes = Map::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let obj = row.as_object().ok_or_else(|| {
+            BenchError::failed(format!("{label} snapshots[{idx}] must be a JSON object"))
+        })?;
+        let sid = obj
+            .get("snapshot_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                BenchError::failed(format!("{label} snapshots[{idx}] missing snapshot_id"))
+            })?;
+        let Some(&expected_block) = expected_by_id.get(sid) else {
+            return Err(BenchError::failed(format!(
+                "{label} snapshots[{idx}] returned unexpected snapshot_id {sid:?}"
+            )));
+        };
+        if !seen_ids.insert(sid) {
+            return Err(BenchError::failed(format!(
+                "{label} snapshots[{idx}] duplicated snapshot_id {sid:?}"
+            )));
+        }
+        let completed_blocks = obj.get("completed_blocks").and_then(Value::as_u64);
+        if completed_blocks != Some(expected_block) {
+            return Err(BenchError::failed(format!(
+                "{label} snapshots[{idx}] ({sid}) completed_blocks {completed_blocks:?} != expected {expected_block}"
+            )));
+        }
+        if obj.get("tokens").and_then(Value::as_u64) != Some(tokens) {
+            return Err(BenchError::failed(format!(
+                "{label} snapshots[{idx}] ({sid}) tokens {:?} != expected {tokens}",
+                obj.get("tokens")
+            )));
+        }
+        let bytes = validate_snapshot_bytes(
+            obj.get("bytes").unwrap_or(&Value::Null),
+            &format!("{label}.snapshots[{idx}].bytes"),
+        )?;
+        sizes.insert(expected_block.to_string(), bytes);
+    }
+
+    if let Some(expected_len) = expected_labels_len {
+        let readout = reply
+            .get("readout")
+            .filter(|v| v.is_object())
+            .ok_or_else(|| BenchError::failed(format!("{label} missing readout object")))?;
+        let logits = extract_label_logits(readout, &format!("{label}.readout"))
+            .map_err(|err| BenchError::failed(err.to_string()))?;
+        if logits.len() != expected_len {
+            return Err(BenchError::failed(format!(
+                "{label} readout returned {} label_logits, expected {expected_len}",
+                logits.len()
+            )));
+        }
+    }
+
+    Ok((total_ms, tokens, sizes))
+}
+
+fn validate_bench_promote(
+    reply: &Value,
+    expected_id: &str,
+    expected_block: u64,
+    expected_tokens: u64,
+) -> Result<f64> {
+    let timing = reply
+        .get("timing_ms")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed("promote missing timing_ms object"))?;
+    let _ = require_nonneg_f64(
+        timing.get("upper").unwrap_or(&Value::Null),
+        "promote timing_ms.upper",
+    )?;
+    let total_ms = require_nonneg_f64(
+        timing.get("total").unwrap_or(&Value::Null),
+        "promote timing_ms.total",
+    )?;
+    let block_tokens = reply
+        .get("block_tokens")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed("promote missing block_tokens object"))?;
+    if block_tokens.get("lower").and_then(Value::as_u64) != Some(0)
+        || block_tokens.get("upper").and_then(Value::as_u64) != Some(expected_tokens)
+    {
+        return Err(BenchError::failed(format!(
+            "promote block_tokens mismatch: expected lower=0 upper={expected_tokens}, got {block_tokens:?}"
+        )));
+    }
+    let snap = reply
+        .get("snapshot")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed("promote missing snapshot object"))?;
+    if snap.get("snapshot_id").and_then(Value::as_str) != Some(expected_id) {
+        return Err(BenchError::failed(format!(
+            "promote snapshot_id {:?} != expected {expected_id:?}",
+            snap.get("snapshot_id")
+        )));
+    }
+    if snap.get("completed_blocks").and_then(Value::as_u64) != Some(expected_block) {
+        return Err(BenchError::failed(format!(
+            "promote completed_blocks {:?} != expected {expected_block}",
+            snap.get("completed_blocks")
+        )));
+    }
+    if snap.get("tokens").and_then(Value::as_u64) != Some(expected_tokens) {
+        return Err(BenchError::failed(format!(
+            "promote tokens {:?} != expected {expected_tokens}",
+            snap.get("tokens")
+        )));
+    }
+    let _ = validate_snapshot_bytes(
+        snap.get("bytes").unwrap_or(&Value::Null),
+        "promote.snapshot.bytes",
+    )?;
+    Ok(total_ms)
+}
+
+fn validate_bench_branch(
+    branch: &Value,
+    label: &str,
+    expected_parent: &str,
+    expected_restore: &str,
+    expected_reused_tokens: u64,
+    expected_suffix_tokens: Option<u64>,
+    is_split: bool,
+) -> Result<(f64, u64, u64)> {
+    let snapshot = branch
+        .get("snapshot")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing snapshot object")))?;
+    if snapshot.get("parent").and_then(Value::as_str) != Some(expected_parent) {
+        return Err(BenchError::failed(format!(
+            "{label} snapshot.parent {:?} != expected {expected_parent:?}",
+            snapshot.get("parent")
+        )));
+    }
+    if snapshot.get("restore").and_then(Value::as_str) != Some(expected_restore) {
+        return Err(BenchError::failed(format!(
+            "{label} expected {expected_restore} restore, got {:?}",
+            snapshot.get("restore")
+        )));
+    }
+    let restored_bytes = snapshot
+        .get("restored_bytes")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing snapshot.restored_bytes")))?;
+    if expected_restore == "resident" {
+        if restored_bytes != 0 {
+            return Err(BenchError::failed(format!(
+                "{label} resident restore reported nonzero restored_bytes {restored_bytes}"
+            )));
+        }
+    } else if restored_bytes == 0 {
+        return Err(BenchError::failed(format!(
+            "{label} {expected_restore} restore reported zero restored_bytes"
+        )));
+    }
+
+    let reused_tokens = branch
+        .get("reused_tokens")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing reused_tokens")))?;
+    if reused_tokens != expected_reused_tokens {
+        return Err(BenchError::failed(format!(
+            "{label} reused_tokens {reused_tokens} != expected {expected_reused_tokens}"
+        )));
+    }
+    let processed_tokens = branch
+        .get("processed_tokens")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing positive processed_tokens")))?;
+    let suffix_tokens = snapshot
+        .get("suffix_tokens")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing snapshot.suffix_tokens")))?;
+    if suffix_tokens != processed_tokens {
+        return Err(BenchError::failed(format!(
+            "{label} processed_tokens {processed_tokens} != snapshot.suffix_tokens {suffix_tokens}"
+        )));
+    }
+    if let Some(expected_suffix) = expected_suffix_tokens
+        && suffix_tokens != expected_suffix
+    {
+        return Err(BenchError::failed(format!(
+            "{label} suffix_tokens {suffix_tokens} != expected {expected_suffix}"
+        )));
+    }
+    let expected_prompt = reused_tokens
+        .checked_add(processed_tokens)
+        .ok_or_else(|| BenchError::failed(format!("{label} token count overflow")))?;
+    let prompt_tokens = branch
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing prompt_tokens")))?;
+    if prompt_tokens != expected_prompt {
+        return Err(BenchError::failed(format!(
+            "{label} prompt_tokens {prompt_tokens} != reused_tokens + processed_tokens ({expected_prompt})"
+        )));
+    }
+
+    let block_tokens = snapshot
+        .get("block_tokens")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing snapshot.block_tokens")))?;
+    let expected_upper = if is_split { suffix_tokens } else { 0 };
+    if block_tokens.get("lower").and_then(Value::as_u64) != Some(suffix_tokens)
+        || block_tokens.get("upper").and_then(Value::as_u64) != Some(expected_upper)
+    {
+        return Err(BenchError::failed(format!(
+            "{label} snapshot.block_tokens mismatch: expected lower={suffix_tokens} upper={expected_upper}, got {block_tokens:?}"
+        )));
+    }
+
+    let timing_ms = require_nonneg_f64(
+        branch.get("timing_ms").unwrap_or(&Value::Null),
+        &format!("{label} timing_ms"),
+    )?;
+    let _ = require_nonneg_f64(
+        snapshot.get("restore_ms").unwrap_or(&Value::Null),
+        &format!("{label} snapshot.restore_ms"),
+    )?;
+    let _ = require_nonneg_f64(
+        snapshot.get("inference_ms").unwrap_or(&Value::Null),
+        &format!("{label} snapshot.inference_ms"),
+    )?;
+
+    Ok((timing_ms, suffix_tokens, prompt_tokens))
+}
+
+fn validate_bench_reference(
+    stock: &Value,
+    expected_tokens: u64,
+    expected_labels_len: usize,
+) -> Result<f64> {
+    if let Some(generated) = stock.get("generated_tokens")
+        && generated.as_u64() != Some(0)
+    {
+        return Err(BenchError::failed(format!(
+            "stock reference reported nonzero or invalid generated_tokens: {generated:?}"
+        )));
+    }
+    if stock.get("tokens").and_then(Value::as_u64) != Some(expected_tokens) {
+        return Err(BenchError::failed(format!(
+            "stock reference tokens {:?} != expected prompt_tokens {expected_tokens}",
+            stock.get("tokens")
+        )));
+    }
+    let logits = extract_label_logits(stock, "stock reference")
+        .map_err(|err| BenchError::failed(err.to_string()))?;
+    if logits.len() != expected_labels_len {
+        return Err(BenchError::failed(format!(
+            "stock reference returned {} label_logits, expected {expected_labels_len}",
+            logits.len()
+        )));
+    }
+    require_nonneg_f64(
+        stock.get("timing_ms").unwrap_or(&Value::Null),
+        "stock reference timing_ms",
+    )
 }
 
 /// Core snapshot benchmark driver usable offline with a CPU fixture worker or on GPU.
@@ -528,6 +872,21 @@ pub async fn run_bench_snapshots_inner(
         ));
     }
     let two_labels: Vec<Value> = client.labels[..2].to_vec();
+    let two_labels_str: Vec<String> = match two_labels
+        .iter()
+        .map(|v| {
+            v.as_str().map(str::to_owned).ok_or_else(|| {
+                BenchError::failed("snapshot worker handshake label must be a string")
+            })
+        })
+        .collect::<Result<Vec<String>>>()
+    {
+        Ok(labels) => labels,
+        Err(err) => {
+            client.stop().await;
+            return Err(err);
+        }
+    };
     let scratch = TempDirGuard::new("unridden-bench")?;
 
     let benchmark_outcome: Result<Value> = async {
@@ -539,14 +898,11 @@ pub async fn run_bench_snapshots_inner(
             let state_val = Value::String(state);
             let (messages, content_bytes) = qualify_context_messages(&state_val)?;
             let decision_msgs = qualify_decision_messages(&state_val, SNAPSHOT_BENCH_QUESTION)?;
-            let question = json!({
-                "id": "q",
-                "messages": decision_msgs,
-                "answer_prefix": QUALIFY_ANSWER_PREFIX,
-                "labels": two_labels,
-                "prompt_version": QUALIFY_PROMPT_VERSION,
-                "save_as": Value::Null,
-            });
+            let eval_questions = [QualifyQuestion {
+                id: "q".to_owned(),
+                labels: two_labels_str.clone(),
+                messages: decision_msgs.clone(),
+            }];
 
             let op_keys: Vec<&'static str> = if split_block.is_some() {
                 vec![
@@ -586,12 +942,15 @@ pub async fn run_bench_snapshots_inner(
                 let mut created_ids: Vec<String> = Vec::new();
 
                 let mut checkpoints = Map::new();
+                let mut expected_checkpoints: Vec<(u64, String)> = Vec::new();
                 if let Some(sb) = split_block {
                     let split_snap_id = format!("{tag}_{sb}");
                     checkpoints.insert(sb.to_string(), Value::String(split_snap_id.clone()));
+                    expected_checkpoints.push((sb, split_snap_id.clone()));
                     created_ids.push(split_snap_id);
                 }
                 checkpoints.insert(final_key.clone(), Value::String(final_snap_id.clone()));
+                expected_checkpoints.push((final_block, final_snap_id.clone()));
                 created_ids.push(final_snap_id.clone());
 
                 let created = client
@@ -604,53 +963,44 @@ pub async fn run_bench_snapshots_inner(
                         "labels": Value::Null,
                         "top_logits": 0,
                     }))
-                    .await?;
-                let create_ms = require_nonneg_f64(&created["timing_ms"]["total"], "create total")?;
+                    .await
+                    .map_err(|err| BenchError::failed(err.to_string()))?;
                 let create_key = if split_block.is_some() {
                     "create_18_30"
                 } else {
                     "create_full"
                 };
+                let expected_refs: Vec<(u64, &str)> = expected_checkpoints
+                    .iter()
+                    .map(|(blk, id)| (*blk, id.as_str()))
+                    .collect();
+                let (create_ms, created_tokens, created_sizes) = validate_bench_create(
+                    &created,
+                    create_key,
+                    &expected_refs,
+                    None,
+                    None,
+                    split_block.is_some(),
+                )?;
                 timings.get_mut(create_key).unwrap().push(create_ms);
-                tokens = created
-                    .get("tokens")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| BenchError::failed("create response missing tokens"))?;
-                sizes.clear();
-                if let Some(rows) = created.get("snapshots").and_then(Value::as_array) {
-                    for row in rows {
-                        let key = snapshot_size_key(row)?;
-                        sizes.insert(key, row["bytes"].clone());
-                    }
-                }
+                tokens = created_tokens;
+                sizes = created_sizes;
 
-                // Resident branch at dynamic final_block
-                let res_eval = client
-                    .call(json!({
-                        "type": "evaluate",
-                        "snapshot_id": final_snap_id,
-                        "readout_blocks": final_block,
-                        "questions": [question],
-                    }))
-                    .await?;
-                let branch = res_eval
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .ok_or_else(|| BenchError::failed("resident evaluate missing question[0]"))?;
-                if branch["snapshot"]["restore"].as_str() != Some("resident") {
-                    return Err(BenchError::failed(format!(
-                        "expected resident restore, got {:?}",
-                        branch["snapshot"]["restore"]
-                    )));
-                }
-                timings
-                    .get_mut("branch_resident")
-                    .unwrap()
-                    .push(require_nonneg_f64(
-                        &branch["timing_ms"],
-                        "branch_resident timing_ms",
-                    )?);
+                // Resident branch at dynamic final_block (reuses SnapshotWorkerClient::evaluate)
+                let res_rows = client
+                    .evaluate(&final_snap_id, &eval_questions)
+                    .await
+                    .map_err(|err| BenchError::failed(err.to_string()))?;
+                let (res_ms, res_suffix, prompt_tokens) = validate_bench_branch(
+                    &res_rows[0],
+                    "branch_resident",
+                    &final_snap_id,
+                    "resident",
+                    tokens,
+                    None,
+                    split_block.is_some(),
+                )?;
+                timings.get_mut("branch_resident").unwrap().push(res_ms);
 
                 // Split profile measures create_18 + promote (which also evicts final_snap_id
                 // from GPU residency); full-v1 creates an evictor snapshot to force host restore.
@@ -672,25 +1022,30 @@ pub async fn run_bench_snapshots_inner(
                             "labels": Value::Null,
                             "top_logits": 0,
                         }))
-                        .await?;
-                    timings
-                        .get_mut("create_18")
-                        .unwrap()
-                        .push(require_nonneg_f64(
-                            &solo["timing_ms"]["total"],
-                            "create_18 timing_ms.total",
-                        )?);
-                    let promoted = client.promote(&solo_id, &prom_id).await?;
-                    timings.get_mut("promote").unwrap().push(require_nonneg_f64(
-                        &promoted["timing_ms"]["total"],
-                        "promote timing_ms.total",
-                    )?);
+                        .await
+                        .map_err(|err| BenchError::failed(err.to_string()))?;
+                    let (solo_ms, _, _) = validate_bench_create(
+                        &solo,
+                        "create_18",
+                        &[(sb, solo_id.as_str())],
+                        Some(tokens),
+                        None,
+                        true,
+                    )?;
+                    timings.get_mut("create_18").unwrap().push(solo_ms);
+                    let promoted = client
+                        .promote(&solo_id, &prom_id)
+                        .await
+                        .map_err(|err| BenchError::failed(err.to_string()))?;
+                    let promote_ms =
+                        validate_bench_promote(&promoted, &prom_id, final_block, tokens)?;
+                    timings.get_mut("promote").unwrap().push(promote_ms);
                 } else {
                     let evict_id = format!("{tag}_evict");
                     created_ids.push(evict_id.clone());
                     let mut evict_cp = Map::new();
-                    evict_cp.insert(final_key.clone(), Value::String(evict_id));
-                    client
+                    evict_cp.insert(final_key.clone(), Value::String(evict_id.clone()));
+                    let evict = client
                         .call(json!({
                             "type": "create",
                             "messages": messages,
@@ -700,38 +1055,35 @@ pub async fn run_bench_snapshots_inner(
                             "labels": Value::Null,
                             "top_logits": 0,
                         }))
-                        .await?;
+                        .await
+                        .map_err(|err| BenchError::failed(err.to_string()))?;
+                    let _ = validate_bench_create(
+                        &evict,
+                        "create_evict",
+                        &[(final_block, evict_id.as_str())],
+                        Some(tokens),
+                        None,
+                        false,
+                    )?;
                 }
 
                 // Host restore branch
-                let host_eval = client
-                    .call(json!({
-                        "type": "evaluate",
-                        "snapshot_id": final_snap_id,
-                        "readout_blocks": final_block,
-                        "questions": [question],
-                    }))
-                    .await?;
-                let host_branch = host_eval
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .ok_or_else(|| BenchError::failed("host evaluate missing question[0]"))?;
-                if host_branch["snapshot"]["restore"].as_str() != Some("host") {
-                    return Err(BenchError::failed(format!(
-                        "expected host restore, got {:?}",
-                        host_branch["snapshot"]["restore"]
-                    )));
-                }
-                timings
-                    .get_mut("branch_host")
-                    .unwrap()
-                    .push(require_nonneg_f64(
-                        &host_branch["timing_ms"],
-                        "branch_host timing_ms",
-                    )?);
+                let host_rows = client
+                    .evaluate(&final_snap_id, &eval_questions)
+                    .await
+                    .map_err(|err| BenchError::failed(err.to_string()))?;
+                let (host_ms, _, _) = validate_bench_branch(
+                    &host_rows[0],
+                    "branch_host",
+                    &final_snap_id,
+                    "host",
+                    tokens,
+                    Some(res_suffix),
+                    split_block.is_some(),
+                )?;
+                timings.get_mut("branch_host").unwrap().push(host_ms);
 
-                // Durable save + disk load + branch from loaded snapshot
+                // Durable save + disk load + branch from loaded snapshot (restores from host)
                 let dir = scratch.path().join(&tag);
                 fs::create_dir(&dir)?;
                 let save_mark = Instant::now();
@@ -741,7 +1093,8 @@ pub async fn run_bench_snapshots_inner(
                         "snapshot_id": final_snap_id,
                         "directory": dir.display().to_string(),
                     }))
-                    .await?;
+                    .await
+                    .map_err(|err| BenchError::failed(err.to_string()))?;
                 timings
                     .get_mut("save")
                     .unwrap()
@@ -750,100 +1103,113 @@ pub async fn run_bench_snapshots_inner(
                 let files_obj = saved
                     .get("files")
                     .and_then(Value::as_object)
-                    .ok_or_else(|| BenchError::failed("save response missing files object"))?;
+                    .filter(|m| !m.is_empty())
+                    .ok_or_else(|| BenchError::failed("save response missing non-empty files"))?;
                 let mut files = Map::new();
                 for (name, entry) in files_obj {
-                    let sha = entry.get("sha256").and_then(Value::as_str).ok_or_else(|| {
-                        BenchError::failed(format!("save entry {name:?} missing sha256"))
-                    })?;
+                    let sha = entry
+                        .get("sha256")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            BenchError::failed(format!("save entry {name:?} missing sha256"))
+                        })?;
                     files.insert(name.clone(), Value::String(sha.to_owned()));
                 }
 
                 let load_mark = Instant::now();
-                client
+                let loaded = client
                     .call(json!({
                         "type": "load",
                         "snapshot_id": disk_snap_id,
                         "directory": dir.display().to_string(),
                         "files": Value::Object(files),
                     }))
-                    .await?;
+                    .await
+                    .map_err(|err| BenchError::failed(err.to_string()))?;
+                if loaded.get("snapshot_id").and_then(Value::as_str) != Some(disk_snap_id.as_str())
+                {
+                    return Err(BenchError::failed(format!(
+                        "load reply snapshot_id {:?} != expected {disk_snap_id:?}",
+                        loaded.get("snapshot_id")
+                    )));
+                }
                 created_ids.push(disk_snap_id.clone());
                 timings
                     .get_mut("load")
                     .unwrap()
                     .push(load_mark.elapsed().as_secs_f64() * 1000.0);
 
-                let disk_eval = client
-                    .call(json!({
-                        "type": "evaluate",
-                        "snapshot_id": disk_snap_id,
-                        "readout_blocks": final_block,
-                        "questions": [question],
-                    }))
-                    .await?;
-                let disk_branch = disk_eval
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .ok_or_else(|| BenchError::failed("disk evaluate missing question[0]"))?;
-                timings
-                    .get_mut("branch_disk")
-                    .unwrap()
-                    .push(require_nonneg_f64(
-                        &disk_branch["timing_ms"],
-                        "branch_disk timing_ms",
-                    )?);
-                suffix_tokens = disk_branch["snapshot"]["suffix_tokens"]
-                    .as_u64()
-                    .ok_or_else(|| BenchError::failed("disk branch missing suffix_tokens"))?;
+                let disk_rows = client
+                    .evaluate(&disk_snap_id, &eval_questions)
+                    .await
+                    .map_err(|err| BenchError::failed(err.to_string()))?;
+                let (disk_ms, disk_suffix, _) = validate_bench_branch(
+                    &disk_rows[0],
+                    "branch_disk",
+                    &disk_snap_id,
+                    "host",
+                    tokens,
+                    Some(res_suffix),
+                    split_block.is_some(),
+                )?;
+                timings.get_mut("branch_disk").unwrap().push(disk_ms);
+                suffix_tokens = disk_suffix;
 
                 if split_block.is_some() {
                     let stock = client
                         .call(json!({
                             "type": "reference",
-                            "messages": question["messages"],
+                            "messages": decision_msgs,
                             "answer_prefix": QUALIFY_ANSWER_PREFIX,
-                            "labels": question["labels"],
+                            "labels": two_labels,
                             "top_logits": 0,
                         }))
-                        .await?;
-                    timings
-                        .get_mut("stock_full_prompt")
-                        .unwrap()
-                        .push(require_nonneg_f64(
-                            &stock["timing_ms"],
-                            "stock reference timing_ms",
-                        )?);
+                        .await
+                        .map_err(|err| BenchError::failed(err.to_string()))?;
+                    let stock_ms =
+                        validate_bench_reference(&stock, prompt_tokens, two_labels_str.len())?;
+                    timings.get_mut("stock_full_prompt").unwrap().push(stock_ms);
                 } else {
                     let fresh_id = format!("{tag}_fresh");
                     let mut fresh_cp = Map::new();
                     fresh_cp.insert(final_key.clone(), Value::String(fresh_id.clone()));
-                    created_ids.push(fresh_id);
+                    created_ids.push(fresh_id.clone());
                     let fresh = client
                         .call(json!({
                             "type": "create",
-                            "messages": question["messages"],
+                            "messages": decision_msgs,
                             "answer_prefix": QUALIFY_ANSWER_PREFIX,
                             "freeze": {"kind": "readout"},
                             "checkpoints": Value::Object(fresh_cp),
-                            "labels": question["labels"],
+                            "labels": two_labels,
                             "top_logits": 0,
                         }))
-                        .await?;
-                    timings
-                        .get_mut("fresh_readout")
-                        .unwrap()
-                        .push(require_nonneg_f64(
-                            &fresh["timing_ms"]["total"],
-                            "fresh_readout timing_ms.total",
-                        )?);
+                        .await
+                        .map_err(|err| BenchError::failed(err.to_string()))?;
+                    let (fresh_ms, _, _) = validate_bench_create(
+                        &fresh,
+                        "fresh_readout",
+                        &[(final_block, fresh_id.as_str())],
+                        Some(prompt_tokens),
+                        Some(two_labels_str.len()),
+                        false,
+                    )?;
+                    timings.get_mut("fresh_readout").unwrap().push(fresh_ms);
                 }
 
                 for snap_id in created_ids {
-                    client
+                    let dropped = client
                         .call(json!({"type": "drop", "snapshot_id": snap_id}))
-                        .await?;
+                        .await
+                        .map_err(|err| BenchError::failed(err.to_string()))?;
+                    if dropped.get("snapshot_id").and_then(Value::as_str) != Some(snap_id.as_str())
+                    {
+                        return Err(BenchError::failed(format!(
+                            "drop reply snapshot_id {:?} != expected {snap_id:?}",
+                            dropped.get("snapshot_id")
+                        )));
+                    }
                 }
             }
 

@@ -2008,7 +2008,7 @@ impl SnapshotWorkerClient {
         .await
     }
 
-    async fn evaluate(
+    pub(crate) async fn evaluate(
         &mut self,
         snapshot: &str,
         questions: &[QualifyQuestion],
@@ -2151,13 +2151,13 @@ impl SnapshotWorkerClient {
 }
 
 #[derive(Clone, Debug)]
-struct QualifyQuestion {
-    id: String,
-    labels: Vec<String>,
-    messages: Value,
+pub(crate) struct QualifyQuestion {
+    pub(crate) id: String,
+    pub(crate) labels: Vec<String>,
+    pub(crate) messages: Value,
 }
 
-fn extract_label_logits(row: &Value, context: &str) -> Result<Vec<f64>> {
+pub(crate) fn extract_label_logits(row: &Value, context: &str) -> Result<Vec<f64>> {
     parse_f64_array(
         row.get("label_logits").unwrap_or(&Value::Null),
         &format!("{context}.label_logits"),
