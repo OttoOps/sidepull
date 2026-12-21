@@ -1217,6 +1217,169 @@ async fn checked_post(client: &HttpClient, path: &str, body: &Value) -> Result<(
     Ok((data, elapsed_ms))
 }
 
+#[cfg(feature = "server")]
+fn validate_capture_front(
+    created: &Value,
+    expected_model: &str,
+    expected_profile: &str,
+    expected_block: u64,
+) -> Result<String> {
+    let context_id = created
+        .get("context_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| BenchError::failed("/v1/contexts missing non-empty context_id"))?;
+    if created.get("model").and_then(Value::as_str) != Some(expected_model) {
+        return Err(BenchError::failed(format!(
+            "/v1/contexts model mismatch: expected {expected_model:?}, got {:?}",
+            created.get("model")
+        )));
+    }
+    if created.get("profile").and_then(Value::as_str) != Some(expected_profile) {
+        return Err(BenchError::failed(format!(
+            "/v1/contexts profile mismatch: expected {expected_profile:?}, got {:?}",
+            created.get("profile")
+        )));
+    }
+    if created.get("completed_blocks").and_then(Value::as_u64) != Some(expected_block) {
+        return Err(BenchError::failed(format!(
+            "/v1/contexts completed_blocks mismatch: expected {expected_block}, got {:?}",
+            created.get("completed_blocks")
+        )));
+    }
+    Ok(context_id.to_owned())
+}
+
+#[cfg(feature = "server")]
+fn validate_capture_back(created: &Value, expected_block: u64) -> Result<String> {
+    let generated = created
+        .get("usage")
+        .and_then(Value::as_object)
+        .and_then(|u| u.get("generated_tokens"))
+        .and_then(Value::as_u64);
+    if generated != Some(0) {
+        return Err(BenchError::failed(format!(
+            "/v2/snapshots reported nonzero or missing usage.generated_tokens: {:?}",
+            created.get("usage").and_then(|u| u.get("generated_tokens"))
+        )));
+    }
+    let rows = created
+        .get("snapshots")
+        .and_then(Value::as_array)
+        .filter(|arr| arr.len() == 1)
+        .ok_or_else(|| BenchError::failed("/v2/snapshots must return exactly one snapshot row"))?;
+    let row = &rows[0];
+    let snap_id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| BenchError::failed("/v2/snapshots missing non-empty snapshots[0].id"))?;
+    if row.get("completed_blocks").and_then(Value::as_u64) != Some(expected_block) {
+        return Err(BenchError::failed(format!(
+            "/v2/snapshots snapshots[0].completed_blocks mismatch: expected {expected_block}, got {:?}",
+            row.get("completed_blocks")
+        )));
+    }
+    Ok(snap_id.to_owned())
+}
+
+#[cfg(feature = "server")]
+fn validate_harness_decision_response(
+    response: &Value,
+    label: &str,
+    expected_model: &str,
+    expected_profile: &str,
+    expected_parent: Option<&str>,
+    requested_questions: &Map<String, Value>,
+) -> Result<String> {
+    if response.get("model").and_then(Value::as_str) != Some(expected_model) {
+        return Err(BenchError::failed(format!(
+            "{label} model mismatch: expected {expected_model:?}, got {:?}",
+            response.get("model")
+        )));
+    }
+    let answers = response
+        .get("answers")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing answers object")))?;
+    if answers.len() != requested_questions.len()
+        || !requested_questions
+            .keys()
+            .all(|qid| answers.get(qid).is_some_and(Value::is_object))
+    {
+        let mut expected_keys: Vec<&str> = requested_questions.keys().map(String::as_str).collect();
+        expected_keys.sort_unstable();
+        let mut actual_keys: Vec<&str> = answers.keys().map(String::as_str).collect();
+        actual_keys.sort_unstable();
+        return Err(BenchError::failed(format!(
+            "{label} answers keys mismatch: expected {expected_keys:?}, got {actual_keys:?}"
+        )));
+    }
+    let output_tokens = response
+        .get("usage")
+        .and_then(Value::as_object)
+        .and_then(|u| u.get("output_tokens"))
+        .and_then(Value::as_u64);
+    if output_tokens != Some(0) {
+        return Err(BenchError::failed(format!(
+            "{label} reported nonzero or missing usage.output_tokens: {:?}",
+            response.get("usage").and_then(|u| u.get("output_tokens"))
+        )));
+    }
+    let snapshot_usage = response
+        .get("snapshot_usage")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BenchError::failed(format!("{label} missing snapshot_usage object")))?;
+    if snapshot_usage.get("profile").and_then(Value::as_str) != Some(expected_profile) {
+        return Err(BenchError::failed(format!(
+            "{label} snapshot_usage.profile mismatch: expected {expected_profile:?}, got {:?}",
+            snapshot_usage.get("profile")
+        )));
+    }
+    if snapshot_usage.get("promotion").and_then(Value::as_str) != Some("none") {
+        return Err(BenchError::failed(format!(
+            "{label} snapshot_usage.promotion must be \"none\", got {:?}",
+            snapshot_usage.get("promotion")
+        )));
+    }
+    let requested_parent = snapshot_usage
+        .get("requested_parent")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            BenchError::failed(format!(
+                "{label} missing non-empty snapshot_usage.requested_parent"
+            ))
+        })?;
+    let effective_parent = snapshot_usage
+        .get("effective_parent")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            BenchError::failed(format!(
+                "{label} missing non-empty snapshot_usage.effective_parent"
+            ))
+        })?;
+    if effective_parent != requested_parent {
+        return Err(BenchError::failed(format!(
+            "{label} snapshot_usage.effective_parent {effective_parent:?} != requested_parent {requested_parent:?}"
+        )));
+    }
+    if let Some(parent) = expected_parent {
+        if requested_parent != parent {
+            return Err(BenchError::failed(format!(
+                "{label} snapshot_usage.requested_parent {requested_parent:?} != expected parent {parent:?}"
+            )));
+        }
+        if effective_parent != parent {
+            return Err(BenchError::failed(format!(
+                "{label} snapshot_usage.effective_parent {effective_parent:?} != expected parent {parent:?}"
+            )));
+        }
+    }
+    Ok(requested_parent.to_owned())
+}
+
 /// Run matched front-vs-direct capture and warm decision pairs on one request.
 ///
 /// Works against live HTTP/UDS endpoints or in-process Axum test routers via [`HttpClient`].
@@ -1240,7 +1403,8 @@ pub async fn measure_harness_case(
     let questions = request
         .get("questions")
         .and_then(Value::as_object)
-        .ok_or_else(|| BenchError::config("harness request missing questions object"))?;
+        .filter(|q| !q.is_empty())
+        .ok_or_else(|| BenchError::config("harness request missing non-empty questions object"))?;
 
     let (models_body, _) = checked_get(backend, "/v2/models").await?;
     let model = models_body
@@ -1248,9 +1412,16 @@ pub async fn measure_harness_case(
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .ok_or_else(|| BenchError::failed("/v2/models returned no models"))?;
+    let model_id = model
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| BenchError::failed("/v2/models entry missing id"))?
+        .to_owned();
     let profile = model
         .get("profile")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| BenchError::failed("/v2/models entry missing profile"))?
         .to_owned();
     let block = model
@@ -1285,8 +1456,16 @@ pub async fn measure_harness_case(
                 let context_id = created
                     .get("context_id")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| BenchError::failed("/v1/contexts missing context_id"))?;
-                checked_delete(front, &format!("/v1/contexts/{context_id}")).await?;
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let validation = validate_capture_front(&created, &model_id, &profile, block);
+                if let Some(id) = context_id {
+                    let del = checked_delete(front, &format!("/v1/contexts/{id}")).await;
+                    validation?;
+                    del?;
+                } else {
+                    validation?;
+                }
             } else {
                 let (created, ms) = checked_post(
                     backend,
@@ -1299,14 +1478,31 @@ pub async fn measure_harness_case(
                 )
                 .await?;
                 direct_ms = ms;
-                let snap_id = created
+                let snap_ids: Vec<String> = created
                     .get("snapshots")
                     .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|row| row.get("id"))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| BenchError::failed("/v2/snapshots missing snapshots[0].id"))?;
-                checked_delete(backend, &format!("/v2/snapshots/{snap_id}")).await?;
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|row| row.get("id").and_then(Value::as_str))
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let validation = validate_capture_back(&created, block);
+                let mut delete_err = None;
+                for snap_id in snap_ids {
+                    if let Err(err) =
+                        checked_delete(backend, &format!("/v2/snapshots/{snap_id}")).await
+                        && delete_err.is_none()
+                    {
+                        delete_err = Some(err);
+                    }
+                }
+                validation?;
+                if let Some(err) = delete_err {
+                    return Err(err);
+                }
             }
         }
         captures.push(PairedSample {
@@ -1317,18 +1513,26 @@ pub async fn measure_harness_case(
     }
 
     front.clear_cookies();
-    let (handle, body, first, first_ms) = if automatic {
+    let (owned_handle, setup_outcome): (Option<String>, Result<(Value, Value, f64)>) = if automatic
+    {
         let (first, first_ms) = checked_post(front, "/v1/decisions", request).await?;
-        if first["context_usage"]["cache"].as_str() != Some("miss") {
-            return Err(BenchError::failed(format!(
+        // Capture the freshly assigned session cookie before validating `first` so a
+        // failed initial miss check cleans up the assigned context without touching
+        // any unowned session (cookies were cleared before the request).
+        let assigned_handle = front.cookie(SESSION_COOKIE);
+        let setup = if first["context_usage"]["cache"].as_str() != Some("miss") {
+            Err(BenchError::failed(format!(
                 "expected initial automatic cache miss, got {:?}",
                 first["context_usage"]["cache"]
-            )));
-        }
-        let handle = front
-            .cookie(SESSION_COOKIE)
-            .ok_or_else(|| BenchError::failed("automatic decision did not set session cookie"))?;
-        (handle, request.clone(), first, first_ms)
+            )))
+        } else if assigned_handle.is_none() {
+            Err(BenchError::failed(
+                "automatic decision did not set session cookie",
+            ))
+        } else {
+            Ok((request.clone(), first, first_ms))
+        };
+        (assigned_handle, setup)
     } else {
         let (created, _) = checked_post(
             front,
@@ -1339,31 +1543,38 @@ pub async fn measure_harness_case(
             }),
         )
         .await?;
-        let handle = created
+        let context_id = created
             .get("context_id")
             .and_then(Value::as_str)
-            .ok_or_else(|| BenchError::failed("/v1/contexts missing context_id"))?
-            .to_owned();
-        let body = json!({
-            "context_id": handle,
-            "questions": questions,
-        });
-        let (first, first_ms) = match checked_post(front, "/v1/decisions", &body).await {
-            Ok(pair) => pair,
-            Err(err) => {
-                let _ = checked_delete(front, &format!("/v1/contexts/{handle}")).await;
-                return Err(err);
-            }
-        };
-        (handle, body, first, first_ms)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let setup = async {
+            let handle = validate_capture_front(&created, &model_id, &profile, block)?;
+            let body = json!({
+                "context_id": handle,
+                "questions": questions,
+            });
+            let (first, first_ms) = checked_post(front, "/v1/decisions", &body).await?;
+            Ok((body, first, first_ms))
+        }
+        .await;
+        (context_id, setup)
     };
 
     let warm_outcome: Result<Value> = async {
-        let parent_id = first["snapshot_usage"]["requested_parent"]
-            .as_str()
-            .ok_or_else(|| {
-                BenchError::failed("front decision missing snapshot_usage.requested_parent")
-            })?;
+        let (body, first, first_ms) = setup_outcome?;
+        let parent_id = validate_harness_decision_response(
+            &first,
+            "initial front decision",
+            &model_id,
+            &profile,
+            None,
+            questions,
+        )?;
+        let first_capture_ms = require_nonneg_f64(
+            &first["context_usage"]["capture_ms"],
+            "initial front context_usage.capture_ms",
+        )?;
         let native = json!({
             "snapshot": {
                 "id": parent_id,
@@ -1390,14 +1601,21 @@ pub async fn measure_harness_case(
                 } else {
                     checked_post(backend, "/v2/decisions", &native).await?
                 };
+                let label = if path == "front" {
+                    "warm front decision"
+                } else {
+                    "direct backend decision"
+                };
+                validate_harness_decision_response(
+                    &answer,
+                    label,
+                    &model_id,
+                    &profile,
+                    Some(&parent_id),
+                    questions,
+                )?;
                 if answer["answers"] != first["answers"] {
                     return Err(BenchError::failed("answer parity failed"));
-                }
-                if answer["usage"]["output_tokens"].as_u64() != Some(0) {
-                    return Err(BenchError::failed(format!(
-                        "non-zero output_tokens reported: {:?}",
-                        answer["usage"]["output_tokens"]
-                    )));
                 }
                 if path == "front" {
                     front_ms = ms;
@@ -1441,7 +1659,7 @@ pub async fn measure_harness_case(
             "answer_parity": true,
             "automatic": automatic,
             "first_front_request_ms": first_ms,
-            "first_front_capture_ms": first["context_usage"]["capture_ms"],
+            "first_front_capture_ms": first_capture_ms,
             "warm_pairs": pairs,
             "capture_pairs": capture_pairs,
             "warm": warm_stats,
@@ -1452,10 +1670,16 @@ pub async fn measure_harness_case(
     }
     .await;
 
-    let cleanup = checked_delete(front, &format!("/v1/contexts/{handle}")).await;
+    let cleanup = match owned_handle {
+        Some(ref handle) => Some(checked_delete(front, &format!("/v1/contexts/{handle}")).await),
+        None => None,
+    };
+    front.clear_cookies();
     match warm_outcome {
         Ok(report) => {
-            cleanup?;
+            if let Some(res) = cleanup {
+                res?;
+            }
             Ok(report)
         }
         Err(err) => Err(err),

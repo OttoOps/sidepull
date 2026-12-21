@@ -1828,6 +1828,469 @@ mod server_tests {
     }
 
     #[tokio::test]
+    async fn bench_harness_rejects_contract_violations_and_cleans_up() {
+        #[derive(Clone)]
+        struct FaultState {
+            fault: String,
+            next_id: Arc<AtomicUsize>,
+            live_contexts: Arc<Mutex<HashSet<String>>>,
+            live_snaps: Arc<Mutex<HashSet<String>>>,
+            session_parent: Arc<Mutex<HashMap<String, String>>>,
+        }
+
+        impl FaultState {
+            fn new(fault: &str, preseeded_unrelated: Option<&str>) -> Self {
+                let mut live = HashSet::new();
+                if let Some(id) = preseeded_unrelated {
+                    live.insert(id.to_owned());
+                }
+                Self {
+                    fault: fault.to_owned(),
+                    next_id: Arc::new(AtomicUsize::new(0)),
+                    live_contexts: Arc::new(Mutex::new(live)),
+                    live_snaps: Arc::new(Mutex::new(HashSet::new())),
+                    session_parent: Arc::new(Mutex::new(HashMap::new())),
+                }
+            }
+
+            fn next_seq(&self) -> usize {
+                self.next_id.fetch_add(1, Ordering::SeqCst) + 1
+            }
+        }
+
+        fn extract_cookie(headers: &HeaderMap) -> Option<String> {
+            headers
+                .get(header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| {
+                    s.split(';')
+                        .find_map(|p| p.trim().strip_prefix("unridden_context="))
+                })
+                .map(str::to_owned)
+        }
+
+        fn apply_answer_fault(fault: &str, body: &Value, resp: &mut Value) {
+            let q_len = body["questions"].as_object().map_or(0, Map::len);
+            match fault {
+                "absent" => {
+                    resp.as_object_mut().unwrap().remove("answers");
+                }
+                "empty" => {
+                    resp["answers"] = json!({});
+                }
+                "partial" if q_len > 1 => {
+                    let map = resp["answers"].as_object_mut().unwrap();
+                    let first_key = map.keys().next().unwrap().clone();
+                    map.remove(&first_key);
+                }
+                "rename" if q_len == 1 => {
+                    let map = resp["answers"].as_object_mut().unwrap();
+                    let val = map.remove("route").unwrap();
+                    map.insert("renamed".to_owned(), val);
+                }
+                _ => {}
+            }
+        }
+
+        async fn health() -> Json<Value> {
+            Json(json!({"status": "ok", "backend": "ok"}))
+        }
+
+        async fn models() -> Json<Value> {
+            Json(json!({
+                "models": [{
+                    "id": GEMMA,
+                    "profile": FULL_PROFILE,
+                    "prompt_version": "unridden-gemma-context-v1",
+                    "limits": {
+                        "context_tokens": 2048,
+                        "checkpoints": [42],
+                        "questions": 32,
+                        "vector_rows": 64,
+                        "host_bytes": 1_073_741_824u64
+                    },
+                    "capabilities": {
+                        "operations": ["continue", "inspect"],
+                        "generation": false,
+                        "h18_steering": false,
+                        "early_head": "none",
+                        "readout_blocks": [42],
+                        "vectors": ["final", "last_normalized"]
+                    }
+                }]
+            }))
+        }
+
+        async fn create_ctx(State(st): State<FaultState>) -> (StatusCode, Json<Value>) {
+            let n = st.next_seq();
+            let cid = format!("ctx_{n:048x}");
+            let sid = format!("snap_{n:032x}");
+            st.live_contexts.lock().unwrap().insert(cid.clone());
+            st.session_parent.lock().unwrap().insert(cid.clone(), sid);
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "context_id": cid,
+                    "input_sha256": "a".repeat(64),
+                    "model": GEMMA,
+                    "profile": FULL_PROFILE,
+                    "prompt_version": "unridden-gemma-context-v1",
+                    "completed_blocks": 42,
+                    "expires_at": 1_800_000_000.0,
+                    "capture_ms": 0.5,
+                    "successful_decisions": 0,
+                    "timing": {
+                        "orchestration_ms": 1.0,
+                        "backend_http_ms": 0.8,
+                        "local_ms": 0.2,
+                        "queue_ms": 0.0,
+                        "backoff_ms": 0.0
+                    }
+                })),
+            )
+        }
+
+        async fn delete_ctx(
+            State(st): State<FaultState>,
+            AxumPath(id): AxumPath<String>,
+        ) -> Json<Value> {
+            st.live_contexts.lock().unwrap().remove(&id);
+            st.session_parent.lock().unwrap().remove(&id);
+            Json(json!({"deleted": id}))
+        }
+
+        async fn create_snap(State(st): State<FaultState>) -> Json<Value> {
+            let n = st.next_seq();
+            let sid = format!("snap_{n:032x}");
+            st.live_snaps.lock().unwrap().insert(sid.clone());
+            let mut resp = json!({
+                "snapshots": [{
+                    "id": sid,
+                    "completed_blocks": 42,
+                    "boundary": "context",
+                    "capabilities": ["continue", "inspect"]
+                }],
+                "usage": {"generated_tokens": 0}
+            });
+            if st.fault == "capture-tokens" {
+                resp["usage"]["generated_tokens"] = json!(1);
+            } else if st.fault == "capture-block" {
+                resp["snapshots"][0]["completed_blocks"] = json!(18);
+            }
+            Json(resp)
+        }
+
+        async fn delete_snap(
+            State(st): State<FaultState>,
+            AxumPath(id): AxumPath<String>,
+        ) -> Json<Value> {
+            st.live_snaps.lock().unwrap().remove(&id);
+            Json(json!({"deleted": id, "freed_bytes": 10}))
+        }
+
+        async fn front_decide(
+            State(st): State<FaultState>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> axum::response::Response {
+            let questions = body["questions"].as_object().unwrap();
+            let answers = answer_questions(questions);
+            let manual_cid = body
+                .get("context_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let cookie_cid = extract_cookie(&headers);
+            let is_first = manual_cid.is_none() && cookie_cid.is_none();
+
+            let (cid, parent_id, send_cookie) = if let Some(cid) = manual_cid {
+                let parent = st
+                    .session_parent
+                    .lock()
+                    .unwrap()
+                    .get(&cid)
+                    .cloned()
+                    .unwrap();
+                (cid, parent, false)
+            } else if let Some(cid) = cookie_cid {
+                let parent = st
+                    .session_parent
+                    .lock()
+                    .unwrap()
+                    .get(&cid)
+                    .cloned()
+                    .unwrap();
+                (cid, parent, false)
+            } else {
+                let n = st.next_seq();
+                let cid = format!("ctx_{n:048x}");
+                let parent = format!("snap_{n:032x}");
+                let assign = st.fault != "initial-cache-no-cookie";
+                if assign {
+                    st.live_contexts.lock().unwrap().insert(cid.clone());
+                    st.session_parent
+                        .lock()
+                        .unwrap()
+                        .insert(cid.clone(), parent.clone());
+                }
+                (cid, parent, assign)
+            };
+
+            let mut suffix = Map::new();
+            for qid in questions.keys() {
+                suffix.insert(qid.clone(), json!(12));
+            }
+            let mut resp = json!({
+                "model": GEMMA,
+                "answers": Value::Object(answers),
+                "usage": {"input_tokens": questions.len() * 12, "output_tokens": 0},
+                "snapshot_usage": {
+                    "requested_parent": parent_id,
+                    "effective_parent": parent_id,
+                    "promotion": "none",
+                    "profile": FULL_PROFILE,
+                    "suffix_tokens": Value::Object(suffix),
+                    "block_tokens": {"lower": questions.len() * 12, "upper": 0},
+                    "reused_prefix_tokens": 48,
+                    "restored_bytes": 0,
+                    "timing": {"restore_ms": 0.0, "promotion_ms": 0.0, "inference_ms": 0.5}
+                },
+                "context_usage": {
+                    "capture_ms_this_request": if is_first { 0.5 } else { 0.0 },
+                    "successful_decisions": if is_first { 1 } else { 2 },
+                    "capture_ms": 0.5,
+                    "amortized_capture_ms": 0.5,
+                    "mode": "automatic_context",
+                    "cache": if is_first { "miss" } else { "hit" },
+                    "expires_at": 1_800_000_000.0,
+                    "session_transport": "cookie"
+                },
+                "timing": {
+                    "orchestration_ms": 1.0,
+                    "backend_http_ms": 0.8,
+                    "local_ms": 0.2,
+                    "queue_ms": 0.0,
+                    "backoff_ms": 0.0
+                }
+            });
+
+            apply_answer_fault(&st.fault, &body, &mut resp);
+            if is_first || body.get("context_id").is_some() {
+                match st.fault.as_str() {
+                    "initial-tokens" => resp["usage"]["output_tokens"] = json!(1),
+                    "initial-usage" => {
+                        resp.as_object_mut().unwrap().remove("usage");
+                    }
+                    "initial-cache" | "initial-cache-no-cookie" => {
+                        resp["context_usage"]["cache"] = json!("hit");
+                    }
+                    "initial-model" => resp["model"] = json!("other-model"),
+                    "initial-profile" => {
+                        resp["snapshot_usage"]["profile"] = json!(SPLIT_PROFILE);
+                    }
+                    "initial-effective" => {
+                        resp["snapshot_usage"]["effective_parent"] = json!("snap_other");
+                    }
+                    "initial-promotion" => {
+                        resp["snapshot_usage"]["promotion"] = json!("performed");
+                    }
+                    _ => {}
+                }
+            }
+            if !is_first && body.get("context_id").is_none() {
+                match st.fault.as_str() {
+                    "warm-tokens" => resp["usage"]["output_tokens"] = json!(1),
+                    "warm-hit" => resp["context_usage"]["cache"] = json!("miss"),
+                    "warm-parent" => {
+                        resp["snapshot_usage"]["requested_parent"] =
+                            json!(format!("snap_{}", "c".repeat(32)));
+                    }
+                    _ => {}
+                }
+            }
+
+            if send_cookie {
+                let cookie_hdr =
+                    format!("unridden_context={cid}; HttpOnly; Path=/; SameSite=Strict");
+                (
+                    StatusCode::OK,
+                    [(header::SET_COOKIE, cookie_hdr)],
+                    Json(resp),
+                )
+                    .into_response()
+            } else {
+                (StatusCode::OK, Json(resp)).into_response()
+            }
+        }
+
+        async fn direct_decide(
+            State(st): State<FaultState>,
+            Json(body): Json<Value>,
+        ) -> Json<Value> {
+            let questions = body["questions"].as_object().unwrap();
+            let answers = answer_questions(questions);
+            let parent = body["snapshot"]["id"].as_str().unwrap().to_owned();
+            let mut suffix = Map::new();
+            for qid in questions.keys() {
+                suffix.insert(qid.clone(), json!(12));
+            }
+            let mut resp = json!({
+                "model": GEMMA,
+                "answers": Value::Object(answers),
+                "usage": {"input_tokens": questions.len() * 12, "output_tokens": 0},
+                "snapshot_usage": {
+                    "requested_parent": parent,
+                    "effective_parent": parent,
+                    "promotion": "none",
+                    "profile": FULL_PROFILE,
+                    "suffix_tokens": Value::Object(suffix),
+                    "block_tokens": {"lower": questions.len() * 12, "upper": 0},
+                    "reused_prefix_tokens": 48,
+                    "restored_bytes": 0,
+                    "timing": {"restore_ms": 0.0, "promotion_ms": 0.0, "inference_ms": 0.5}
+                }
+            });
+            apply_answer_fault(&st.fault, &body, &mut resp);
+            match st.fault.as_str() {
+                "different" => resp["answers"] = json!({}),
+                "direct-tokens" => resp["usage"]["output_tokens"] = json!(1),
+                "direct-parent" => {
+                    resp["snapshot_usage"]["requested_parent"] =
+                        json!(format!("snap_{}", "d".repeat(32)));
+                }
+                "direct-effective" => {
+                    resp["snapshot_usage"]["effective_parent"] =
+                        json!(format!("snap_{}", "e".repeat(32)));
+                }
+                "direct-profile" => {
+                    resp["snapshot_usage"]["profile"] = json!(SPLIT_PROFILE);
+                }
+                "direct-model" => resp["model"] = json!("other-model"),
+                "direct-promotion" => {
+                    resp["snapshot_usage"]["promotion"] = json!("performed");
+                }
+                _ => {}
+            }
+            Json(resp)
+        }
+
+        fn fault_router(state: FaultState) -> Router {
+            Router::new()
+                .route("/health", get(health))
+                .route("/v2/models", get(models))
+                .route("/v1/contexts", post(create_ctx))
+                .route("/v1/contexts/{id}", delete(delete_ctx))
+                .route("/v2/snapshots", post(create_snap))
+                .route("/v2/snapshots/{id}", delete(delete_snap))
+                .route("/v1/decisions", post(front_decide))
+                .route("/v2/decisions", post(direct_decide))
+                .with_state(state)
+        }
+
+        let tmp = tempdir().unwrap();
+        let auto_faults = [
+            "absent",
+            "empty",
+            "partial",
+            "rename",
+            "different",
+            "initial-tokens",
+            "initial-usage",
+            "initial-cache",
+            "initial-cache-no-cookie",
+            "initial-model",
+            "initial-profile",
+            "initial-effective",
+            "initial-promotion",
+            "warm-tokens",
+            "warm-hit",
+            "warm-parent",
+            "direct-tokens",
+            "direct-parent",
+            "direct-effective",
+            "direct-profile",
+            "direct-model",
+            "direct-promotion",
+            "capture-tokens",
+            "capture-block",
+        ];
+
+        for fault in auto_faults {
+            let unrelated = "ctx_unrelated_session_must_not_be_deleted_00000000";
+            let state = FaultState::new(fault, Some(unrelated));
+            let server = InProcessServer::start(fault_router(state.clone()));
+            let front = HttpClient::in_process(server.clone(), "127.0.0.1");
+            let backend = HttpClient::in_process(server, "127.0.0.1");
+            let out_path = tmp.path().join(format!("auto-{fault}.json"));
+            let opts = BenchHarnessOptions {
+                front: "http://127.0.0.1".to_owned(),
+                backend: "http://127.0.0.1".to_owned(),
+                backend_uds: None,
+                pairs: 10,
+                capture_pairs: 1,
+                mode: BenchHarnessMode::Automatic,
+                output: out_path.clone(),
+                hello: repo_root().join("unridden/examples/hello.json"),
+                guardrail_suite: repo_root()
+                    .join("unridden/examples/usecases/guardrail-policy-gates.json"),
+                timeout_secs: 30.0,
+            };
+            let err = run_bench_harness_clients(&front, &backend, "tcp", &opts)
+                .await
+                .expect_err(&format!("expected fault {fault} to fail"));
+            assert_eq!(err.exit_code(), 1, "fault {fault} exit code: {err}");
+            assert!(
+                !out_path.exists(),
+                "fault {fault} must not write --output file"
+            );
+            let remaining_ctx: Vec<String> = state
+                .live_contexts
+                .lock()
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect();
+            assert_eq!(
+                remaining_ctx,
+                vec![unrelated.to_owned()],
+                "fault {fault} leaked or deleted unowned context: {remaining_ctx:?}"
+            );
+            assert!(
+                state.live_snaps.lock().unwrap().is_empty(),
+                "fault {fault} leaked snapshot: {:?}",
+                *state.live_snaps.lock().unwrap()
+            );
+        }
+
+        // Manual mode must also clean up its created context when initial decision fails validation.
+        let manual_state = FaultState::new("initial-tokens", None);
+        let manual_server = InProcessServer::start(fault_router(manual_state.clone()));
+        let manual_front = HttpClient::in_process(manual_server.clone(), "127.0.0.1");
+        let manual_backend = HttpClient::in_process(manual_server, "127.0.0.1");
+        let manual_out = tmp.path().join("manual-initial-tokens.json");
+        let manual_opts = BenchHarnessOptions {
+            front: "http://127.0.0.1".to_owned(),
+            backend: "http://127.0.0.1".to_owned(),
+            backend_uds: None,
+            pairs: 10,
+            capture_pairs: 1,
+            mode: BenchHarnessMode::Manual,
+            output: manual_out.clone(),
+            hello: repo_root().join("unridden/examples/hello.json"),
+            guardrail_suite: repo_root()
+                .join("unridden/examples/usecases/guardrail-policy-gates.json"),
+            timeout_secs: 30.0,
+        };
+        let manual_err =
+            run_bench_harness_clients(&manual_front, &manual_backend, "tcp", &manual_opts)
+                .await
+                .unwrap_err();
+        assert_eq!(manual_err.exit_code(), 1);
+        assert!(!manual_out.exists());
+        assert!(manual_state.live_contexts.lock().unwrap().is_empty());
+        assert!(manual_state.live_snaps.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn tetris_gateway_client_cookie_single_call_and_429_no_retry() {
         let seen_cookies: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
         let seen_counts: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
