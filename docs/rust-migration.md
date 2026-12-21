@@ -95,7 +95,8 @@ Inspan embeds the Sidepull Rust crate for local Muse Glimmer decisions and
 currently runs a Python virtual-environment startup/install check alongside its
 checksum-pinned source install. Moving Inspan off Python must keep two
 guarantees intact: verified release integrity (ADR 0019 /
-[Inspan #1476](https://github.com/OttoOps/inspan/issues/1476)) and fail-closed
+[Inspan #1476](https://github.com/OttoOps/inspan/issues/1476) /
+[Inspan #1479](https://github.com/OttoOps/inspan/issues/1479)) and fail-closed
 unprepared fallback.
 
 ### Preserved unprepared fallback contract
@@ -119,8 +120,8 @@ call onto the ordinary path.
 
 ### Migration steps for Inspan
 
-1. **Immediate v0.6.1 unblock (ADR 0019 / Inspan #1476):**
-   Update Inspan's pinned source download URL to the preserved release asset
+1. **Immediate v0.6.1 unblock (ADR 0019 / Inspan #1476, owned by Inspan #1479):**
+   Inspan #1479 owns updating Inspan's pinned source download URL and naming transition. Do not duplicate it from Sidepull. The preserved release asset is
    `https://github.com/OttoOps/sidepull/releases/download/v0.6.1/sidepull-source-0.6.1.tar.gz`
    (SHA-256 `aae687c58ec60b61a36110a9e46da082546b474a4d4a3dd9397401b60756c651`).
    Keep worker asset filenames unchanged (`unridden-worker-<version>-<platform>-<flavor>.tar.gz`)
