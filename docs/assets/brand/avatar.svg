@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Sidepull</title>
+  <desc id="desc">One rein bends upward to a gold ring. Two unselected paths stay slate.</desc>
+  <rect width="512" height="512" fill="#0c1017"/>
+  <g fill="none" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#8395ae" d="M140 256H424M140 256C252 256 212 384 324 384H424"/>
+    <path stroke="#e29524" d="M78 256H140C252 256 212 128 324 128H338"/>
+    <circle stroke="#e29524" cx="386" cy="128" r="48"/>
+  </g>
+</svg>

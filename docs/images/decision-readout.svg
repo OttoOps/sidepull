@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 36 1000 530" width="1000" height="530" role="img" aria-labelledby="title desc">
-<title id="title">How a decision surfaces in unridden</title>
+<title id="title">How a decision surfaces in Sidepull</title>
 <desc id="desc">A request with one state and several questions is compiled into one prompt per question with options labelled A, B, C. The worker prefills the prompt, reads the last-position logits at the label token ids only, and generates no tokens. A softmax over those labels gives the probabilities, which become a Choice (argmax), a Score (expected level) or a Noul (probability of true).</desc>
 
 <style>

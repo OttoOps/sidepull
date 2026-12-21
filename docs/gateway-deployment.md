@@ -53,19 +53,19 @@ The application API stays the same for all compatible backends:
 
 ```bash
 # Default local TCP backend; separate development front port.
-.venv/bin/python -m unridden.harness \
+.venv/bin/sidepull-gateway \
   --backend-url http://127.0.0.1:8091 --port 8093
 
-# Compatible remote Unridden backend, with HTTPS.
-.venv/bin/python -m unridden.harness \
+# Compatible remote Sidepull backend, with HTTPS.
+.venv/bin/sidepull-gateway \
   --backend-url https://model-service.example --port 8093
 
 # Optional local Unix socket.
-.venv/bin/python -m unridden.harness \
+.venv/bin/sidepull-gateway \
   --backend-uds /run/user/1000/unridden-backend/api.sock --port 8093
 ```
 
-HTTP(S) means the existing Unridden snapshot contract, not arbitrary cloud
+HTTP(S) means the existing Sidepull snapshot contract, not arbitrary cloud
 provider APIs. TLS verification is enabled; environment proxy settings,
 redirects and URL-embedded credentials are not accepted as routing mechanisms.
 Remote authentication headers are not implemented in this first pass.

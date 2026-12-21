@@ -1,4 +1,4 @@
-# Unridden application gateway
+# Sidepull application gateway
 
 Send state and typed questions to one API. By default, the gateway captures the
 state before the questions, reuses that context on later requests, and manages
@@ -45,7 +45,7 @@ systemctl --user start localai-unridden-gateway.service
 For development beside the running service:
 
 ```bash
-.venv/bin/python -m unridden.harness \
+.venv/bin/sidepull-gateway \
   --backend-url http://127.0.0.1:8091 --port 8093
 ```
 

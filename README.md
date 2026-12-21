@@ -1,37 +1,27 @@
-# Unridden
+# Sidepull
 
-![Unridden: a free elephant stepping forward, drawn from flowing cyan decision signals. Intelligence in Motion.](docs/images/unridden-intelligence-in-motion.png)
+![Sidepull. Local decisions. Zero generated tokens. A horse turns toward a gold rein.](docs/assets/brand/sidepull.png)
 
-**Rapid, System One-inspired decisions from local models, with zero generated
-tokens.** Unridden reads final-position logits to answer structured questions.
-You supply a `state` and a named map of questions; the service returns one
-typed answer per question: a Choice, a Score, or a Noul (true/false
-probability). In the corrected 26B Tetris simulation, single-move controller
-decisions had 46–49 ms median compute time across four games on an RTX 5090.
-That includes controller work and is not a general API latency claim. See the
-[measured results](#measured-results) for outcomes and limits.
+Sidepull reads a local model's final-position logits to answer structured
+questions. Send a state and a set of questions. Get a choice, an expected
+score, or a true/false probability for each one, with zero generated tokens.
 
-**Watch the Tetris demo:** [recorded simulator runs on YouTube](https://youtu.be/2_xU7iGI7xI). [Explore all twelve corrected games](https://ottoops.com/unridden/).
+Previously **Unridden**. [Migrate an existing installation](docs/migration.md)
+or [make your first decision](#quick-start).
 
-It is not a chat model, not a text generator, and not a drop-in replacement for
-a hosted service. It runs one llama.cpp child process on your own machine,
-answers one request at a time, and never samples or appends a token.
+[Embed the Rust library](docs/rust.md) · [Use the HTTP API](unridden/api/README.md) · [Explore twelve recorded games](https://ottoops.com/sidepull/) · [Watch the demo](https://youtu.be/2_xU7iGI7xI)
 
-**Rust integration.** [Link the library or run the standalone server](docs/rust.md).
-The same Rust engine serves embedded callers and HTTP. The guide covers
-prepared rubrics, snapshot profiles, the context gateway and migration
-checks against Python.
+In the corrected 26B Tetris simulation, single-move controller decisions had
+46 to 49 ms median compute time across four games on an RTX 5090. That
+includes controller work. See the [measured results](#measured-results)
+for the scope and limits of the test.
 
-## Why Unridden
+## Why Sidepull?
 
-Jonathan Haidt describes the mind as a rider on an elephant: the elephant is the
-fast, automatic part that actually moves, and the rider is the conscious
-narrator who explains afterwards where they were going (The Happiness
-Hypothesis, 2006, reused in The Righteous Mind). The elephant is roughly what
-Kahneman calls System 1. This API reads the decision straight off the model's
-final-position logits and never lets it narrate: no explanation, no
-after-the-fact story, zero generated tokens. The name is a label for that design
-choice, not a claim about how the model works inside.
+A sidepull is a bitless bridle. A rider guides the horse with a direct
+pull on either rein. The name fits how this API works. You supply the
+possible answers, and Sidepull reads the model's preference in one pass.
+The Rust library and standalone server share the same decision engine.
 
 ## The three question types
 
@@ -125,13 +115,13 @@ is faster and gives up that sibling independence:
 [docs/adr/0004](docs/adr/0004-optional-batched-question-evaluation.md)
 and [docs/results/batched-mode.md](docs/results/batched-mode.md).
 
-Unridden always reads the full depth of the model. An earlier proof of concept
+Sidepull always reads the full depth of the model. An earlier proof of concept
 exited at block 18 of 30 with a head trained for one three-class task, and fell
 back to a full pass below a confidence threshold. It was set aside for the
 general API ([ADR 0001](docs/adr/0001-full-depth-label-readout-in-an-owned-child.md));
 the [whitepaper](docs/whitepaper.md) has the numbers.
 
-![Early-exit cascade from the earlier proof of concept, not part of unridden: blocks 1 to 18 and a trained head answer when the top probability is at least 0.71, otherwise a full-depth pass reads the label logits](docs/images/early-exit-cascade.svg)
+![Early-exit cascade from the earlier proof of concept, not part of Sidepull: blocks 1 to 18 and a trained head answer when the top probability is at least 0.71, otherwise a full-depth pass reads the label logits](docs/images/early-exit-cascade.svg)
 
 ## Requirements
 
@@ -168,20 +158,20 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   install already has and a minimal container may not. The `metal` bundle
   needs nothing outside itself and macOS.
 - About 5.13 GB of disk for the E4B GGUF, or 17 GB for 26B-A4B, downloaded
-  separately under the model's licence terms. The v0.5.0 worker download is a
-  further ~630 MB for `cuda13`, ~790 MB for `cuda12`, and under 5 MB for `cpu`
-  or `metal`; leave additional room for the unpacked runtime.
+  separately under the model's licence terms. The v0.7.0 worker download is a
+  further ~744 MB for `cuda13`, ~901 MB for `cuda12`, and under 6 MB for `cpu`
+  or `metal`. Leave additional room for the unpacked runtime.
 
 ## Quick start
 
-Start with **Gemma 4 E4B**: a 5.13 GB download and the released v0.5.0 worker,
+Start with **Gemma 4 E4B**: a 5.13 GB download and the released v0.7.0 worker,
 with no compiler needed. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
 for the measured speed and accuracy tradeoff. These commands run from the
 repository root:
 
 ```bash
-git clone https://github.com/OttoOps/unridden.git
-cd unridden
+git clone https://github.com/OttoOps/sidepull.git
+cd sidepull
 ```
 
 ```bash
@@ -192,14 +182,14 @@ uv sync
 #    cuda13, cuda12 or cpu from your NVIDIA driver on Linux, and says which;
 #    --flavor overrides it. Checks SHA256SUMS and, when gh is installed, build
 #    provenance (--require-attestation requires both).
-uv run python -m unridden.api.cli worker fetch --version 0.5.0 --output build/api-worker
+uv run sidepull-api worker fetch --version 0.7.0 --output build/api-worker
 
 # 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated).
 uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
   gemma-4-E4B-it-UD-Q4_K_XL.gguf --local-dir models
 
 # 4. Answer the bundled hello request.
-uv run python -m unridden.api.cli run \
+uv run sidepull-api run \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
   --input unridden/examples/hello.json --output hello-answers.jsonl --gpu
 ```
@@ -220,7 +210,7 @@ model and build and are not calibrated; see [Limitations](#limitations).
 To serve it over HTTP instead:
 
 ```bash
-uv run python -m unridden.api.cli serve --gpu \
+uv run sidepull-api serve --gpu \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
   --host 127.0.0.1 --port 8090
 ```
@@ -250,7 +240,7 @@ contexts explicitly. Both policies use snapshots.
 Once a compatible snapshot backend is healthy on the loopback model endpoint:
 
 ```bash
-uv run python -m unridden.harness --backend-url http://127.0.0.1:8091 --port 8092
+uv run sidepull-gateway --backend-url http://127.0.0.1:8091 --port 8092
 ```
 
 Applications then call the gateway on port 8092. The backend stays available on
@@ -269,7 +259,7 @@ To run it with the same prebuilt worker, download its GGUF and omit `--model-pat
 ```bash
 uv run --with huggingface_hub hf download unsloth/gemma-4-26B-A4B-it-GGUF \
   gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf --local-dir models
-uv run python -m unridden.api.cli run \
+uv run sidepull-api run \
   --input unridden/examples/hello.json --output hello-26b-answers.jsonl --gpu
 ```
 
@@ -278,11 +268,13 @@ all of it loading the model; this is not an E4B timing claim.
 
 The container also defaults to **26B-A4B**. It carries the cuda13 worker and
 expects that GGUF mounted at `/models`, plus the NVIDIA container toolkit and
-a CUDA 13 driver:
+a CUDA 13 driver. The first release with the new name will publish
+`ghcr.io/ottoops/sidepull`. For the existing v0.7.0 release, use the
+original image name.
 
 ```bash
 docker run --gpus all -p 8090:8090 -v "$PWD/models:/models:ro" \
-  ghcr.io/ottoops/unridden:latest-cuda13
+  ghcr.io/ottoops/unridden:0.7.0-cuda13
 ```
 
 The E4B commands override the model path. Both models use `ApiConfig`'s
@@ -306,7 +298,7 @@ not a check. See
 
 One caveat on the published binaries: apart from the
 [macOS measurements](docs/results/macos-arm64-metal.md), which used the v0.5.0
-`metal` and `cuda13` bundles, every Unridden GPU number in `docs/results/` was
+`metal` and `cuda13` bundles, every Sidepull GPU number in `docs/results/` was
 measured on a native build for one GPU architecture; other systems' numbers
 come from their own servers. The release workflow sets `GGML_NATIVE=OFF` for
 all bundles and `CMAKE_CUDA_ARCHITECTURES=80;86;89;90;100;120` for CUDA builds,
@@ -390,7 +382,7 @@ interoperability path for clients written against that request shape.
 
 The batch CLI creates its output file only if the path does not exist, and
 starts one backend for the whole batch. A JSONL adapter for SemIf-style rows
-(`python -m unridden.api.semif to-api|from-api`) preserves row ids and option
+(`sidepull-semif to-api|from-api`) preserves row ids and option
 order.
 
 ## Errors

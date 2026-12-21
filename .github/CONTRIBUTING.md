@@ -1,8 +1,8 @@
-# Contributing to unridden
+# Contributing to Sidepull
 
 Bug reports, fixes, tests, documentation, and new use-case suites are welcome.
-unridden is in early development and has no tagged release, so the HTTP
-contract, the CLI flags, and the native worker protocol can still change.
+Sidepull is in early development. The HTTP contract, CLI flags and native
+worker protocol can still change.
 
 Participation follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report
 suspected vulnerabilities through the private route in the
@@ -86,14 +86,14 @@ and personal data out of code, fixtures, docs, and issue text.
 
 ## Find or propose work
 
-Search [existing issues](https://github.com/OttoOps/unridden/issues)
+Search [existing issues](https://github.com/OttoOps/sidepull/issues)
 before opening one. Describe the problem you want to solve and how someone can
 reproduce it. For a substantial feature or a change to the HTTP contract or
 the worker protocol, discuss the approach in an issue before implementing it.
 Small fixes and documentation changes can go straight to a pull request.
 
-Issues labeled [good first issue](https://github.com/OttoOps/unridden/labels/good%20first%20issue)
-or [help wanted](https://github.com/OttoOps/unridden/labels/help%20wanted)
+Issues labeled [good first issue](https://github.com/OttoOps/sidepull/labels/good%20first%20issue)
+or [help wanted](https://github.com/OttoOps/sidepull/labels/help%20wanted)
 are places to look for work. Comment on an issue you plan to take so others
 can coordinate with you. New bug reports and feature requests start with
 `needs-triage`; maintainers handle the triage labels.
@@ -108,9 +108,9 @@ and a Gemma GGUF, which this repository does not ship.
 Fork the repository, clone your fork, and create a branch for your change:
 
 ```sh
-git clone https://github.com/YOUR_USERNAME/unridden.git
-cd unridden
-git remote add upstream https://github.com/OttoOps/unridden.git
+git clone https://github.com/YOUR_USERNAME/sidepull.git
+cd sidepull
+git remote add upstream https://github.com/OttoOps/sidepull.git
 git switch -c fix/describe-the-change
 uv sync --dev
 ```
@@ -133,7 +133,7 @@ Run the checks CI runs, from the repository root:
 ```sh
 uv run ruff format --check .
 uv run ruff check .
-uv run mypy --strict --explicit-package-bases unridden scripts
+uv run mypy --strict --explicit-package-bases sidepull unridden scripts
 uv run pytest
 ```
 
@@ -168,7 +168,7 @@ tests were needed.
    `fix: reject an empty choice label set`, within 50 characters. When a
    commit addresses an issue, add its trailer with
    `git commit -s --trailer "Github-Issue:#123"`.
-2. Push your branch to your fork and open a PR against `OttoOps/unridden`'s
+2. Push your branch to your fork and open a PR against `OttoOps/sidepull`'s
    `main` branch. Draft PRs are useful for work that needs early feedback.
 3. Explain the change, link the issue, and list the checks you ran. Use
    `Closes #123` only when the PR fully addresses that issue.

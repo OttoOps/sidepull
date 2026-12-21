@@ -34,7 +34,7 @@ uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
   gemma-4-E4B-it-UD-Q4_K_XL.gguf --local-dir models
 
 # The output directory must be new.
-uv run python -m unridden.api.cli worker fetch --kind snapshot-worker \
+uv run sidepull-api worker fetch --kind snapshot-worker \
   --version 0.5.0 --output build/api-snapshot-worker
 ```
 
@@ -78,7 +78,7 @@ PY
 ## Start the server
 
 ```bash
-uv run python -m unridden.api.cli serve --gpu --snapshots --no-v1 \
+uv run sidepull-api serve --gpu --snapshots --no-v1 \
   --snapshot-profile full-v1 \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
   --snapshot-worker build/api-snapshot-worker/build/unridden-snapshot-worker \

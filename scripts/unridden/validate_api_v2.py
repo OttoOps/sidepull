@@ -3,7 +3,7 @@
 Start the API with the snapshot worker (and, on a card that cannot hold two
 copies of the model, without the v1 backend), then point this at it:
 
-    unridden-api --gpu --no-v1 --snapshots \\
+    sidepull-api serve --gpu --no-v1 --snapshots \\
         --snapshot-worker build/snapshot-worker/build/unridden-snapshot-worker \\
         --snapshot-manifest build/snapshot-worker/build.json --port 18090 ...
     python scripts/unridden/validate_api_v2.py --url http://127.0.0.1:18090

@@ -1,7 +1,7 @@
 """Play Tetris with typed model decisions and explicit controller baselines.
 
 Each turn the engine enumerates every legal hard-drop placement (rotation x
-column) of the current piece, then asks Unridden to pick one. By default it
+column) of the current piece, then asks Sidepull to pick one. By default it
 sends state and questions to the gateway, which manages snapshot reuse.
 
 Agents:

@@ -4,7 +4,7 @@ Reads the `observations.jsonl` that `run_usecase_suites.py --diagnostics`
 writes, fits one temperature per (question_type, option_count) bucket with
 `fit_temperature_table`, binds the table to the model, runtime and prompt
 version every row reported, and writes it as JSON for
-`unridden-api serve --calibration-table` (ADR 0012).
+`sidepull-api serve --calibration-table` (ADR 0012).
 
 The written table carries `status: fitted_requires_held_out_validation`. Use
 `evaluate_escalation_gate.py` for the leave-one-suite-out held-out numbers

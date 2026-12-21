@@ -6,6 +6,9 @@ what it is for, and how it measures against the same model used generatively.
 Paul Otto, 21 September 2026. Repo: github.com/OttoOps/unridden
 (Apache-2.0).
 
+> This paper uses the original project name. The project now lives at
+> [OttoOps/sidepull](https://github.com/OttoOps/sidepull).
+
 ## Abstract
 
 Unridden answers finite questions about a piece of text (which option, how

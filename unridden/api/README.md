@@ -1,4 +1,4 @@
-# Unridden Decision API v1
+# Sidepull Decision API v1
 
 This package provides the isolated, full-depth non-generative API. It loads one
 Gemma model in one owned native child and reads logits for a validated finite
@@ -18,7 +18,7 @@ directory and are verified identically at startup.
 # NVIDIA driver on Linux, and says which. Checks the download against the
 # release SHA256SUMS and (with gh installed) GitHub's build provenance, then
 # unpacks into a directory that must not already exist.
-python -m unridden.api.cli worker fetch --output build/api-worker
+sidepull-api worker fetch --output build/api-worker
 ```
 
 ## Build the native worker
@@ -87,7 +87,7 @@ evaluation" below.
 Run a loopback server with the same factory:
 
 ```bash
-python -m unridden.api.cli serve \
+sidepull-api serve \
   --worker build/api-worker/build/unridden-worker \
   --manifest build/api-worker/build.json \
   --model-path models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
@@ -202,7 +202,7 @@ a `run_usecase_suites.py --diagnostics` run:
 python scripts/unridden/fit_calibration_table.py \
   --observations outputs/suites/<run>/observations.jsonl \
   --out models/calibration/<model>.json
-python -m unridden.api.cli serve ... --calibration-table models/calibration/<model>.json
+sidepull-api serve ... --calibration-table models/calibration/<model>.json
 ```
 
 The fitter writes `status: fitted_requires_held_out_validation`; run
@@ -224,7 +224,7 @@ It starts one backend for the complete batch and creates the output JSONL only
 when the path does not already exist:
 
 ```bash
-python -m unridden.api.cli run \
+sidepull-api run \
   --input requests.jsonl --output results.jsonl \
   --worker build/api-worker/build/unridden-worker \
   --manifest build/api-worker/build.json \
@@ -240,9 +240,9 @@ Choice question and keeps the row id and option order. SemIf is an unrelated
 open-source project; this is an interchange convenience, not an integration.
 
 ```bash
-python -m unridden.api.semif to-api \
+sidepull-semif to-api \
   --input semif.jsonl --output requests.jsonl
-python -m unridden.api.semif from-api \
+sidepull-semif from-api \
   --input requests.jsonl --output semif-roundtrip.jsonl
 ```
 
