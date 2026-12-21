@@ -71,7 +71,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.resolve.outputs.pr }}
           AI_REVIEWER: ${{ vars.AI_REVIEWER }}
-          SCRIPT_BLOB: 28a9b15a8e324bbb4b242e9054080f326e9d2991
+          SCRIPT_BLOB: af5dd4274ebaa3adf528c635f5bfe71993c84d6e
         run: |
           set -euo pipefail
           script="$RUNNER_TEMP/ai_review.py"

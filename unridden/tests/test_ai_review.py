@@ -282,6 +282,15 @@ class GateTest(unittest.TestCase):
         self.pr["user"] = {"login": "ottoops-release-bot[bot]"}
         self.assertEqual(gate.evaluate(self.pr, {}, "heydeer")[0], "success")
 
+    def test_dependabot_is_exempt(self) -> None:
+        self.pr["user"] = {"login": "dependabot[bot]"}
+        self.assertEqual(
+            gate.evaluate(self.pr, {}, "heydeer"),
+            ("success", "Dependabot PR: no AI review needed"),
+        )
+        self.pr["user"] = {"login": "dependabot"}
+        self.assertFalse(gate.skip_reason(self.pr, {}))
+
     def test_queued_event_reads_all_pages_and_posts_to_live_head(self) -> None:
         with (
             patch.dict(
