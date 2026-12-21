@@ -14,9 +14,11 @@ use sidepull::{
         parse_otool_output,
     },
     build_worker::{
-        self, BuildError, CommandRunner, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG,
-        UPSTREAM_LLAMA_REVISION, UPSTREAM_LLAMA_TAG, is_tested_revision, sha256_helper,
-        stage_runtime, validate_base,
+        self, BuildError, CommandRunner, SNAPSHOT_BINARY_NAME, SNAPSHOT_EXECUTABLE_RELATIVE,
+        SNAPSHOT_FULL_PROFILE, SNAPSHOT_PATCH_NAME, SNAPSHOT_PROFILE, SNAPSHOT_PROTOCOL,
+        TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG, UPSTREAM_LLAMA_REVISION, UPSTREAM_LLAMA_TAG,
+        build_snapshot_from_source, default_source_dir, is_tested_revision,
+        require_layer_range_base, sha256_helper, snapshot_patch_path, stage_runtime, validate_base,
     },
     bundle::{self, MANIFEST_NAME, MANIFEST_SCHEMA_VERSION, RUNTIME_RELATIVE, WORKER_RELATIVE},
     cache,
@@ -802,6 +804,7 @@ fn raw_tar_bytes(raw_name: &str, typeflag: u8, linkname: Option<&str>) -> Vec<u8
 struct FakeWorkerRunner {
     calls: Mutex<Vec<(String, Vec<String>)>>,
     fail_on_ctest: bool,
+    fail_on_build: bool,
 }
 
 impl FakeWorkerRunner {
@@ -809,7 +812,12 @@ impl FakeWorkerRunner {
         Self {
             calls: Mutex::new(Vec::new()),
             fail_on_ctest: false,
+            fail_on_build: false,
         }
+    }
+
+    fn calls(&self) -> Vec<(String, Vec<String>)> {
+        self.calls.lock().unwrap().clone()
     }
 
     fn configured_args(&self) -> Vec<String> {
@@ -832,7 +840,16 @@ impl CommandRunner for FakeWorkerRunner {
         if program == "cmake" && args.first().map(String::as_str) == Some("--build") {
             let scratch = PathBuf::from(&args[1]);
             fs::create_dir_all(&scratch)?;
-            fs::write(scratch.join("unridden-worker"), b"worker-binary")?;
+            if self.fail_on_build {
+                return Err(BuildError::command("cmake", Some(1), "build failed"));
+            }
+            let target = args
+                .iter()
+                .position(|a| a == "--target")
+                .and_then(|i| args.get(i + 1))
+                .map(String::as_str)
+                .unwrap_or("unridden-worker");
+            fs::write(scratch.join(target), format!("{target}-binary"))?;
         }
         if program == "ctest" && self.fail_on_ctest {
             return Err(BuildError::command("ctest", Some(1), "test failed"));
@@ -1167,6 +1184,375 @@ fn build_worker_validate_base_and_full_build_contracts() {
     assert_eq!(legacy_built["platform"], "linux-x64");
     assert_eq!(legacy_built["backend"], "cpu");
     assert!(legacy_built["macos_deployment_target"].is_null());
+}
+
+#[test]
+fn build_worker_require_layer_range_base_checks() {
+    let dir = tempdir().unwrap();
+    let native_dir = dir.path().join("native");
+    let patch_path = snapshot_patch_path(&native_dir);
+    assert_eq!(
+        patch_path,
+        native_dir.join("patches").join(SNAPSHOT_PATCH_NAME)
+    );
+    fs::create_dir_all(patch_path.parent().unwrap()).unwrap();
+    fs::write(&patch_path, b"diff --git a/src/models/gemma4.cpp\n").unwrap();
+    let expected = bundle::digest(&patch_path).unwrap();
+
+    // Exact single patch match succeeds and returns expected SHA-256
+    let exact = json!({
+        "patches": {
+            SNAPSHOT_PATCH_NAME: expected,
+        }
+    });
+    assert_eq!(
+        require_layer_range_base(&exact, &patch_path).unwrap(),
+        expected
+    );
+
+    // Missing `patches` rejected
+    let missing = json!({});
+    let err = require_layer_range_base(&missing, &patch_path).unwrap_err();
+    assert!(
+        err.to_string().contains(SNAPSHOT_PATCH_NAME) && err.to_string().contains(&expected),
+        "err={err}"
+    );
+
+    // Non-object `patches` rejected
+    for bad in [json!({"patches": null}), json!({"patches": []})] {
+        let err = require_layer_range_base(&bad, &patch_path).unwrap_err();
+        assert!(err.to_string().contains(SNAPSHOT_PATCH_NAME), "err={err}");
+    }
+
+    // Wrong hash rejected
+    let wrong_hash = json!({
+        "patches": {
+            SNAPSHOT_PATCH_NAME: "0".repeat(64),
+        }
+    });
+    let err = require_layer_range_base(&wrong_hash, &patch_path).unwrap_err();
+    assert!(err.to_string().contains(SNAPSHOT_PATCH_NAME), "err={err}");
+
+    // Extra patch rejected even when layer-range hash matches
+    let extra = json!({
+        "patches": {
+            SNAPSHOT_PATCH_NAME: expected,
+            "extra.patch": "1".repeat(64),
+        }
+    });
+    let err = require_layer_range_base(&extra, &patch_path).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("patches other than the layer range"),
+        "err={err}"
+    );
+
+    // Missing patch file on disk fails
+    assert!(require_layer_range_base(&exact, &dir.path().join("missing.patch")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_worker_snapshot_from_source_contracts() {
+    let dir = tempdir().unwrap();
+    let native_dir = default_source_dir().unwrap();
+    let patch_path = snapshot_patch_path(&native_dir);
+    let patch_sha = bundle::digest(&patch_path).unwrap();
+
+    // Build a patched Linux CUDA base runtime with CUDA redistributables
+    let cuda_libs = dir.path().join("fake-cuda");
+    fs::create_dir(&cuda_libs).unwrap();
+    let cudart = cuda_libs.join("libcudart.so.13.0.1");
+    let cublas = cuda_libs.join("libcublas.so.13.0.1");
+    let cublas_lt = cuda_libs.join("libcublasLt.so.13.0.1");
+    fs::write(&cudart, b"cudart").unwrap();
+    fs::write(&cublas, b"cublas").unwrap();
+    fs::write(&cublas_lt, b"cublasLt").unwrap();
+
+    let cuda_env = FakeBaseEnv::new("linux-x64", ".so");
+    {
+        let mut ldd = cuda_env.ldd_map.lock().unwrap();
+        ldd.insert("libcudart.so.13".to_owned(), cudart);
+        ldd.insert("libcublas.so.13".to_owned(), cublas);
+        ldd.insert("libcublasLt.so.13".to_owned(), cublas_lt);
+    }
+    let base = dir.path().join("base-split");
+    build_base::build_with(
+        &BaseBuildOptions {
+            out: base.clone(),
+            revision: TESTED_LLAMA_TAG.to_owned(),
+            repository: "https://example.invalid/llama.cpp.git".to_owned(),
+            cuda: true,
+            cuda_architectures: Some(RELEASE_CUDA_ARCHITECTURES.to_owned()),
+            native: Some(false),
+            cuda_redistributables: true,
+            patches: vec![patch_path.clone()],
+            host: Some("linux-x64".to_owned()),
+            ..Default::default()
+        },
+        &cuda_env,
+    )
+    .unwrap();
+
+    let runner = FakeWorkerRunner::new();
+    let output = dir.path().join("snapshot-worker");
+    let manifest = build_snapshot_from_source(&base, &output, &native_dir, &runner).unwrap();
+
+    // Verify exact cmake invocations (configure + --target unridden-snapshot-worker -j 4, NO ctest)
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 2, "calls={calls:?}");
+    assert!(
+        !calls.iter().any(|(program, _)| program == "ctest"),
+        "snapshot build must not run ctest"
+    );
+    let resolved_base = base.canonicalize().unwrap();
+    let resolved_output = output.canonicalize().unwrap();
+    let expected_cmake_dir = resolved_output.join("cmake");
+    assert_eq!(
+        calls[0],
+        (
+            "cmake".to_owned(),
+            vec![
+                "-S".to_owned(),
+                native_dir.display().to_string(),
+                "-B".to_owned(),
+                expected_cmake_dir.display().to_string(),
+                format!("-DLLAMA_SOURCE={}", resolved_base.join("headers").display()),
+                format!("-DLLAMA_BUILD={}", resolved_base.join("runtime").display()),
+                "-DCMAKE_BUILD_TYPE=Release".to_owned(),
+            ],
+        )
+    );
+    assert_eq!(
+        calls[1],
+        (
+            "cmake".to_owned(),
+            vec![
+                "--build".to_owned(),
+                expected_cmake_dir.display().to_string(),
+                "--target".to_owned(),
+                SNAPSHOT_BINARY_NAME.to_owned(),
+                "-j".to_owned(),
+                "4".to_owned(),
+            ],
+        )
+    );
+
+    // Scratch removed, binary and runtime staged with symlinks, bundle verifies & packs cleanly
+    assert!(
+        !output.join("cmake").exists(),
+        "cmake scratch must be removed"
+    );
+    assert!(output.join(SNAPSHOT_EXECUTABLE_RELATIVE).is_file());
+    assert!(
+        fs::symlink_metadata(output.join(RUNTIME_RELATIVE).join("libggml-cuda.so"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let verified = bundle::verify(&output).unwrap();
+    assert_eq!(verified, manifest);
+    let archive = dir.path().join("snapshot.tar.gz");
+    bundle::pack(&output, &archive).unwrap();
+    let unpacked = dir.path().join("snapshot-unpacked");
+    bundle::unpack(&archive, &unpacked).unwrap();
+    assert!(unpacked.join(SNAPSHOT_EXECUTABLE_RELATIVE).is_file());
+
+    // Exact top-level keys matching `unridden/api/native/snapshots/build.py`
+    let keys: Vec<&str> = manifest
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "schema_version",
+            "llama_revision",
+            "llama_ref",
+            "tested_llama_tag",
+            "tested_llama_revision",
+            "tested_revision",
+            "base_build_json_sha256",
+            "patches",
+            "cuda",
+            "cuda_architectures",
+            "cuda_redistributables",
+            "executable",
+            "runtime_dir",
+            "runtime_sha256",
+            "runtime_bundle_sha256",
+            "source_sha256",
+            "helper_sha256",
+            "executable_sha256",
+            "runtime_config",
+            "protocol",
+            "profile",
+            "profiles",
+            "callbacks_enabled",
+            "generated_tokens",
+            "execution_mode",
+        ]
+    );
+
+    // Every manifest value matches `snapshots/mod.rs` + `snapshots/build.py`
+    assert_eq!(manifest["schema_version"], MANIFEST_SCHEMA_VERSION);
+    assert_eq!(manifest["llama_revision"], TESTED_LLAMA_REVISION);
+    assert_eq!(manifest["llama_ref"], TESTED_LLAMA_TAG);
+    assert_eq!(manifest["tested_llama_tag"], TESTED_LLAMA_TAG);
+    assert_eq!(manifest["tested_llama_revision"], TESTED_LLAMA_REVISION);
+    assert_eq!(manifest["tested_revision"], true);
+    assert_eq!(
+        manifest["base_build_json_sha256"],
+        bundle::digest(&base.join(MANIFEST_NAME)).unwrap()
+    );
+    assert_eq!(manifest["patches"], json!({SNAPSHOT_PATCH_NAME: patch_sha}));
+    assert_eq!(manifest["cuda"], true);
+    assert_eq!(manifest["cuda_architectures"], RELEASE_CUDA_ARCHITECTURES);
+    assert_eq!(
+        manifest["cuda_redistributables"],
+        json!(["libcublas.so.13", "libcublasLt.so.13", "libcudart.so.13"])
+    );
+    assert_eq!(manifest["executable"], SNAPSHOT_EXECUTABLE_RELATIVE);
+    assert_eq!(manifest["runtime_dir"], RUNTIME_RELATIVE);
+    assert_eq!(
+        manifest["executable_sha256"],
+        bundle::digest(&output.join(SNAPSHOT_EXECUTABLE_RELATIVE)).unwrap()
+    );
+    assert_eq!(manifest["protocol"], SNAPSHOT_PROTOCOL);
+    assert_eq!(manifest["profile"], SNAPSHOT_PROFILE);
+    assert_eq!(
+        manifest["profiles"],
+        json!({
+            SNAPSHOT_PROFILE: "split18-30",
+            SNAPSHOT_FULL_PROFILE: "full",
+        })
+    );
+    assert_eq!(manifest["callbacks_enabled"], false);
+    assert_eq!(manifest["generated_tokens"], 0);
+    assert_eq!(manifest["execution_mode"], "split18-30");
+    assert_eq!(
+        manifest["runtime_config"],
+        json!({
+            "context": 2048,
+            "batch": 256,
+            "ubatch": 256,
+            "threads": 8,
+            "attention": "causal",
+            "swa_full": true,
+            "cuda_fusion": true,
+            "cuda_graphs": true,
+            "layer_ranges": {"lower": [0, 18], "upper": [18, 30]},
+            "profile_layer_ranges": {
+                SNAPSHOT_PROFILE: {"lower": [0, 18], "upper": [18, 30]},
+                SNAPSHOT_FULL_PROFILE: {"lower": [0, -1]},
+            },
+        })
+    );
+
+    // `source_sha256` hashes snapshots/build.py (NOT v1 build.py) plus the 4 other snapshot inputs
+    let src_hashes = manifest["source_sha256"].as_object().unwrap();
+    let src_keys: Vec<&str> = src_hashes.keys().map(String::as_str).collect();
+    assert_eq!(
+        src_keys,
+        vec![
+            "CMakeLists.txt",
+            "worker-utils.h",
+            "snapshot-worker.cpp",
+            "build.py",
+            SNAPSHOT_PATCH_NAME,
+        ]
+    );
+    assert_eq!(
+        src_hashes["CMakeLists.txt"],
+        bundle::digest(&native_dir.join("CMakeLists.txt")).unwrap()
+    );
+    assert_eq!(
+        src_hashes["worker-utils.h"],
+        bundle::digest(&native_dir.join("worker-utils.h")).unwrap()
+    );
+    assert_eq!(
+        src_hashes["snapshot-worker.cpp"],
+        bundle::digest(&native_dir.join("snapshots/snapshot-worker.cpp")).unwrap()
+    );
+    let snapshot_build_py_sha = bundle::digest(&native_dir.join("snapshots/build.py")).unwrap();
+    let v1_build_py_sha = bundle::digest(&native_dir.join("build.py")).unwrap();
+    assert_ne!(snapshot_build_py_sha, v1_build_py_sha);
+    assert_eq!(src_hashes["build.py"], snapshot_build_py_sha);
+    assert_eq!(src_hashes[SNAPSHOT_PATCH_NAME], patch_sha);
+    assert!(manifest["helper_sha256"]["sha256.c"].is_string());
+    assert!(manifest["helper_sha256"]["sha256.h"].is_string());
+
+    // No machine-local base path in written `build.json`
+    let serialized = fs::read_to_string(output.join(MANIFEST_NAME)).unwrap();
+    assert!(
+        !serialized.contains(&base.display().to_string())
+            && !serialized.contains(&resolved_base.display().to_string()),
+        "manifest must not leak machine-local base path"
+    );
+
+    // Refuses existing output before invoking cmake
+    let no_call_runner = FakeWorkerRunner::new();
+    let existing_err =
+        build_snapshot_from_source(&base, &output, &native_dir, &no_call_runner).unwrap_err();
+    assert!(
+        existing_err.to_string().contains("Build output exists"),
+        "err={existing_err}"
+    );
+    assert!(no_call_runner.calls().is_empty());
+
+    // Refuses unpatched base before invoking cmake or creating output
+    let unpatched_env = FakeBaseEnv::new("linux-x64", ".so");
+    let unpatched_base = dir.path().join("base-unpatched");
+    build_base::build_with(
+        &BaseBuildOptions {
+            out: unpatched_base.clone(),
+            revision: TESTED_LLAMA_TAG.to_owned(),
+            repository: "https://example.invalid/llama.cpp.git".to_owned(),
+            cuda_redistributables: false,
+            host: Some("linux-x64".to_owned()),
+            ..Default::default()
+        },
+        &unpatched_env,
+    )
+    .unwrap();
+    let unpatched_out = dir.path().join("snapshot-unpatched");
+    let unpatched_err = build_snapshot_from_source(
+        &unpatched_base,
+        &unpatched_out,
+        &native_dir,
+        &no_call_runner,
+    )
+    .unwrap_err();
+    assert!(
+        unpatched_err.to_string().contains(SNAPSHOT_PATCH_NAME),
+        "err={unpatched_err}"
+    );
+    assert!(no_call_runner.calls().is_empty());
+    assert!(!unpatched_out.exists());
+
+    // Failed cmake --build leaves cmake/ scratch in place for diagnosis
+    let mut failing_runner = FakeWorkerRunner::new();
+    failing_runner.fail_on_build = true;
+    let failed_out = dir.path().join("snapshot-failed");
+    assert!(build_snapshot_from_source(&base, &failed_out, &native_dir, &failing_runner).is_err());
+    assert!(failed_out.join("cmake").is_dir());
+
+    // CLI error path returns exit code 2 with `error: ...` on stderr
+    let cli_err = Command::new(sidepull_bin())
+        .args(["worker", "build-snapshot", "--base"])
+        .arg(&unpatched_base)
+        .arg("--output")
+        .arg(&unpatched_out)
+        .output()
+        .unwrap();
+    assert_eq!(cli_err.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&cli_err.stderr);
+    assert!(
+        stderr.starts_with("error:") && stderr.contains(SNAPSHOT_PATCH_NAME),
+        "stderr={stderr}"
+    );
 }
 
 #[test]
@@ -1673,6 +2059,7 @@ fn sidepull_cli_help_smoke_all_subcommands() {
         &["worker", "--help"],
         &["worker", "fetch", "--help"],
         &["worker", "build", "--help"],
+        &["worker", "build-snapshot", "--help"],
         &["worker", "build-base", "--help"],
         &["bundle", "--help"],
         &["bundle", "pack", "--help"],
@@ -1689,6 +2076,18 @@ fn sidepull_cli_help_smoke_all_subcommands() {
             out.status.success(),
             "args={args:?} stderr={}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let snapshot_help = Command::new(bin)
+        .args(["worker", "build-snapshot", "--help"])
+        .output()
+        .unwrap();
+    let snapshot_stdout = String::from_utf8_lossy(&snapshot_help.stdout);
+    for flag in ["--base", "--output"] {
+        assert!(
+            snapshot_stdout.contains(flag),
+            "missing {flag} in worker build-snapshot --help"
         );
     }
 

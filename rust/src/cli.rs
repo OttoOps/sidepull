@@ -145,6 +145,9 @@ enum WorkerCommand {
     Fetch(WorkerFetchArgs),
     /// Build the full-only API worker bundle against a llama.cpp base runtime.
     Build(WorkerBuildArgs),
+    /// Build the state-snapshot worker bundle against a layer-range llama.cpp base runtime.
+    #[command(name = "build-snapshot")]
+    BuildSnapshot(WorkerBuildSnapshotArgs),
     /// Build a pinned llama.cpp base runtime directory for worker linking.
     #[command(name = "build-base")]
     BuildBase(WorkerBuildBaseArgs),
@@ -227,6 +230,21 @@ struct WorkerBuildArgs {
     /// Require a working Muse Glimmer tokenizer in the linked runtime.
     #[arg(long)]
     check_glimmer: bool,
+
+    /// Optional path to the native C++ worker sources (defaults to unridden/api/native).
+    #[arg(long)]
+    source: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct WorkerBuildSnapshotArgs {
+    /// Layer-range base runtime directory produced by `sidepull worker build-base --patch ...`.
+    #[arg(long)]
+    base: PathBuf,
+
+    /// New directory to write the relocatable schema 2 snapshot worker bundle into.
+    #[arg(long)]
+    output: PathBuf,
 
     /// Optional path to the native C++ worker sources (defaults to unridden/api/native).
     #[arg(long)]
@@ -502,6 +520,21 @@ fn run_worker_build(args: WorkerBuildArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn run_worker_build_snapshot(args: WorkerBuildSnapshotArgs) -> Result<(), String> {
+    let manifest = match args.source {
+        Some(source) => {
+            let runner = SystemCommandRunner;
+            build_worker::build_snapshot_from_source(&args.base, &args.output, &source, &runner)
+        }
+        None => build_worker::build_snapshot(&args.base, &args.output),
+    }
+    .map_err(|err| err.to_string())?;
+    let rendered =
+        serde_json::to_string_pretty(&manifest).map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
 fn run_worker_build_base(args: WorkerBuildBaseArgs) -> Result<(), String> {
     let native = if args.native {
         Some(true)
@@ -578,6 +611,7 @@ fn main() -> ExitCode {
         Command::Worker { command } => match command {
             WorkerCommand::Fetch(args) => run_worker_fetch(args),
             WorkerCommand::Build(args) => run_worker_build(args),
+            WorkerCommand::BuildSnapshot(args) => run_worker_build_snapshot(args),
             WorkerCommand::BuildBase(args) => run_worker_build_base(args),
         },
         Command::Bundle { command } => run_bundle(command),

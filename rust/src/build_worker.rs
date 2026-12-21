@@ -1,14 +1,16 @@
-//! Build the full-only API worker against a `llama.cpp` base runtime.
+//! Build the native API workers against a `llama.cpp` base runtime.
 //!
-//! Mirrors `unridden/api/native/build.py`: produces a self-contained schema 2 bundle
-//! (`build.json`, `build/unridden-worker`, and `runtime/`) with no machine-local base
-//! path in the manifest, interchangeable with `sidepull worker fetch`.
+//! Mirrors `unridden/api/native/build.py` (full-only API worker) and
+//! `unridden/api/native/snapshots/build.py` (state-snapshot worker): each produces a
+//! self-contained schema 2 bundle (`build.json`, `build/<binary>`, and `runtime/`) with
+//! no machine-local base path in the manifest, interchangeable with `sidepull worker fetch`.
 
 use crate::{
     CAPABILITY,
     bundle::{
         BundleError, LINUX_PLATFORM, MANIFEST_NAME, MANIFEST_SCHEMA_VERSION, RUNTIME_RELATIVE,
-        WORKER_RELATIVE, bundle_digest, digest, read_manifest, resolve_path,
+        SNAPSHOT_WORKER_RELATIVE, WORKER_RELATIVE, bundle_digest, digest, read_manifest,
+        resolve_path,
     },
 };
 use serde_json::{Map, Value, json};
@@ -27,6 +29,13 @@ pub const TESTED_LLAMA_REVISION: &str = crate::native::REVISION;
 
 pub const SHA256_HELPER_DIRECTORIES: [&str; 2] =
     ["vendor/hash/sha256", "examples/gguf-hash/deps/sha256"];
+
+pub const SNAPSHOT_PATCH_NAME: &str = "gemma4-layer-range.patch";
+pub const SNAPSHOT_BINARY_NAME: &str = "unridden-snapshot-worker";
+pub const SNAPSHOT_EXECUTABLE_RELATIVE: &str = SNAPSHOT_WORKER_RELATIVE;
+pub const SNAPSHOT_PROFILE: &str = "split18-30-v1";
+pub const SNAPSHOT_FULL_PROFILE: &str = "full-v1";
+pub const SNAPSHOT_PROTOCOL: &str = "unridden-snapshot-v1";
 
 const WORKER_SOURCE_FILES: [&str; 6] = [
     "CMakeLists.txt",
@@ -318,6 +327,49 @@ pub fn default_source_dir() -> Result<PathBuf> {
     ))
 }
 
+fn runtime_checksums_from_manifest(base_manifest: &Value) -> BTreeMap<String, String> {
+    let mut runtime_checksums = BTreeMap::new();
+    for (name, value) in base_manifest["runtime_sha256"]
+        .as_object()
+        .expect("validated runtime_sha256 object")
+    {
+        runtime_checksums.insert(
+            name.clone(),
+            value
+                .as_str()
+                .expect("validated runtime_sha256 string")
+                .to_owned(),
+        );
+    }
+    runtime_checksums
+}
+
+/// Return the path to the Gemma 4 layer-range patch under a native source directory.
+pub fn snapshot_patch_path(native_dir: &Path) -> PathBuf {
+    native_dir.join("patches").join(SNAPSHOT_PATCH_NAME)
+}
+
+/// Verify that `base_manifest` was built with only the exact layer-range patch at `patch_path`.
+pub fn require_layer_range_base(base_manifest: &Value, patch_path: &Path) -> Result<String> {
+    let expected = digest(patch_path)?;
+    let patches = base_manifest.get("patches").and_then(Value::as_object);
+    let matches_patch = patches
+        .and_then(|map| map.get(SNAPSHOT_PATCH_NAME))
+        .and_then(Value::as_str)
+        == Some(expected.as_str());
+    if !matches_patch {
+        return Err(BuildError::invalid(format!(
+            "Base runtime was not built with {SNAPSHOT_PATCH_NAME} (sha256 {expected})"
+        )));
+    }
+    if patches.is_none_or(|map| map.len() != 1) {
+        return Err(BuildError::invalid(
+            "Base runtime carries patches other than the layer range",
+        ));
+    }
+    Ok(expected)
+}
+
 /// Build the worker from an explicit C++ `source` directory against `base` into `output`.
 pub fn build_from_source(
     source: &Path,
@@ -378,19 +430,7 @@ pub fn build_from_source(
         ],
     )?;
 
-    let mut runtime_checksums = BTreeMap::new();
-    for (name, value) in base_manifest["runtime_sha256"]
-        .as_object()
-        .expect("validated runtime_sha256 object")
-    {
-        runtime_checksums.insert(
-            name.clone(),
-            value
-                .as_str()
-                .expect("validated runtime_sha256 string")
-                .to_owned(),
-        );
-    }
+    let runtime_checksums = runtime_checksums_from_manifest(&base_manifest);
 
     stage_runtime(
         &libraries,
@@ -505,4 +545,178 @@ pub fn build(
 ) -> Result<Value> {
     let source = default_source_dir()?;
     build_from_source(&source, base, output, check_glimmer, runner)
+}
+
+/// Build the state-snapshot worker from an explicit native source directory against a
+/// layer-range `base` runtime into `output`, mirroring `unridden/api/native/snapshots/build.py`.
+pub fn build_snapshot_from_source(
+    base: &Path,
+    output: &Path,
+    native_dir: &Path,
+    runner: &dyn CommandRunner,
+) -> Result<Value> {
+    let base = resolve_path(base)?;
+    let output = resolve_path(output)?;
+    if fs::symlink_metadata(&output).is_ok() {
+        return Err(BuildError::invalid(
+            "Build output exists; choose a new directory",
+        ));
+    }
+    let (base_manifest, headers, libraries) = validate_base(&base)?;
+    let native_dir = resolve_path(native_dir)?;
+    let patch_path = snapshot_patch_path(&native_dir);
+    let patch_sha256 = require_layer_range_base(&base_manifest, &patch_path)?;
+
+    let cmake_dir = output.join("cmake");
+    let configure_args = vec![
+        "-S".to_owned(),
+        native_dir.display().to_string(),
+        "-B".to_owned(),
+        cmake_dir.display().to_string(),
+        format!("-DLLAMA_SOURCE={}", headers.display()),
+        format!("-DLLAMA_BUILD={}", base.join("runtime").display()),
+        "-DCMAKE_BUILD_TYPE=Release".to_owned(),
+    ];
+
+    runner.run("cmake", &configure_args)?;
+    runner.run(
+        "cmake",
+        &[
+            "--build".to_owned(),
+            cmake_dir.display().to_string(),
+            "--target".to_owned(),
+            SNAPSHOT_BINARY_NAME.to_owned(),
+            "-j".to_owned(),
+            "4".to_owned(),
+        ],
+    )?;
+
+    let runtime_checksums = runtime_checksums_from_manifest(&base_manifest);
+    stage_runtime(
+        &libraries,
+        &output.join(RUNTIME_RELATIVE),
+        &runtime_checksums,
+    )?;
+
+    let executable = output.join(SNAPSHOT_EXECUTABLE_RELATIVE);
+    if let Some(parent) = executable.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(cmake_dir.join(SNAPSHOT_BINARY_NAME), &executable)?;
+    fs::remove_dir_all(&cmake_dir)?;
+
+    let mut source_sha256 = Map::new();
+    for (key, path) in [
+        ("CMakeLists.txt", native_dir.join("CMakeLists.txt")),
+        ("worker-utils.h", native_dir.join("worker-utils.h")),
+        (
+            "snapshot-worker.cpp",
+            native_dir.join("snapshots").join("snapshot-worker.cpp"),
+        ),
+        ("build.py", native_dir.join("snapshots").join("build.py")),
+        (SNAPSHOT_PATCH_NAME, patch_path),
+    ] {
+        source_sha256.insert(key.to_owned(), Value::String(digest(&path)?));
+    }
+
+    let sha_source = sha256_helper(&headers)?;
+    let sha_header = sha_source.with_extension("h");
+    let revision = base_manifest["llama_revision"]
+        .as_str()
+        .expect("validated llama_revision")
+        .to_owned();
+    let llama_ref = base_manifest
+        .get("llama_ref")
+        .and_then(Value::as_str)
+        .unwrap_or(&revision)
+        .to_owned();
+    let cuda = base_manifest
+        .get("cuda")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cuda_architectures = base_manifest
+        .get("cuda_architectures")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let cuda_redistributables = base_manifest
+        .get("cuda_redistributables")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
+    let mut patches = Map::new();
+    patches.insert(SNAPSHOT_PATCH_NAME.to_owned(), Value::String(patch_sha256));
+
+    let mut profile_layer_ranges = Map::new();
+    profile_layer_ranges.insert(
+        SNAPSHOT_PROFILE.to_owned(),
+        json!({"lower": [0, 18], "upper": [18, 30]}),
+    );
+    profile_layer_ranges.insert(SNAPSHOT_FULL_PROFILE.to_owned(), json!({"lower": [0, -1]}));
+
+    let mut profiles = Map::new();
+    profiles.insert(
+        SNAPSHOT_PROFILE.to_owned(),
+        Value::String("split18-30".to_owned()),
+    );
+    profiles.insert(
+        SNAPSHOT_FULL_PROFILE.to_owned(),
+        Value::String("full".to_owned()),
+    );
+
+    let manifest = json!({
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "llama_revision": revision,
+        "llama_ref": llama_ref,
+        "tested_llama_tag": TESTED_LLAMA_TAG,
+        "tested_llama_revision": TESTED_LLAMA_REVISION,
+        "tested_revision": revision == TESTED_LLAMA_REVISION,
+        "base_build_json_sha256": digest(&base.join(MANIFEST_NAME))?,
+        "patches": Value::Object(patches),
+        "cuda": cuda,
+        "cuda_architectures": cuda_architectures,
+        "cuda_redistributables": cuda_redistributables,
+        "executable": SNAPSHOT_EXECUTABLE_RELATIVE,
+        "runtime_dir": RUNTIME_RELATIVE,
+        "runtime_sha256": runtime_checksums,
+        "runtime_bundle_sha256": bundle_digest(&runtime_checksums),
+        "source_sha256": Value::Object(source_sha256),
+        "helper_sha256": {
+            "sha256.c": digest(&sha_source)?,
+            "sha256.h": digest(&sha_header)?,
+        },
+        "executable_sha256": digest(&executable)?,
+        "runtime_config": {
+            "context": 2048,
+            "batch": 256,
+            "ubatch": 256,
+            "threads": 8,
+            "attention": "causal",
+            "swa_full": true,
+            "cuda_fusion": true,
+            "cuda_graphs": true,
+            "layer_ranges": {
+                "lower": [0, 18],
+                "upper": [18, 30],
+            },
+            "profile_layer_ranges": Value::Object(profile_layer_ranges),
+        },
+        "protocol": SNAPSHOT_PROTOCOL,
+        "profile": SNAPSHOT_PROFILE,
+        "profiles": Value::Object(profiles),
+        "callbacks_enabled": false,
+        "generated_tokens": 0,
+        "execution_mode": "split18-30",
+    });
+
+    let rendered = serde_json::to_string_pretty(&manifest)
+        .map_err(|err| BuildError::invalid(format!("JSON error: {err}")))?;
+    fs::write(output.join(MANIFEST_NAME), format!("{rendered}\n"))?;
+    Ok(manifest)
+}
+
+/// Build the state-snapshot worker using the default native C++ source directory
+/// (`unridden/api/native`).
+pub fn build_snapshot(base: &Path, output: &Path) -> Result<Value> {
+    let native_dir = default_source_dir()?;
+    build_snapshot_from_source(base, output, &native_dir, &SystemCommandRunner)
 }

@@ -20,7 +20,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | v2 snapshot engine (`split18-30-v1`, `full-v1`, durable schema 2 store, steering, rider) | Rust (default crate) | `rust/src/snapshots/` | Baseline |
 | Standalone HTTP/UDS server (`sidepull-server`, `unridden-server`) & embedded gateway | Rust (`--features server`) | `rust/src/http.rs`, `gateway.rs`, `server.rs`, `main.rs`, `legacy.rs` | Baseline |
 | Native bundle tools (`pack`, `unpack`, `verify`) & worker fetch installer | Rust (merged via PR #88; `--features fetch`, `--features cli` -> `sidepull`) | `rust/src/bundle.rs`, `rust/src/fetch.rs`, `rust/src/cli.rs`, `rust/tests/bundle_fetch.rs` | [#80](https://github.com/OttoOps/sidepull/issues/80) (Phase 1) |
-| Operational CLI (`run`, `serve`), SemIf interchange, native worker & base builders, page-cache eviction | Rust (implemented; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
+| Operational CLI (`run`, `serve`), SemIf interchange, native v1/snapshot worker & base builders, page-cache eviction | Rust (implemented; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
 | Standalone HTTP/UDS upstream gateway & Inspan transition checks | Python (planned Rust) | `unridden/harness/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
 | Offline calibration fitting, escalation gate, validation suites | Python (planned Rust) | `unridden/api/gate.py`, `scripts/unridden/` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4) |
 | Snapshot qualification, research tools, benchmarks | Python (planned Rust) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5) |
@@ -35,7 +35,7 @@ Embedded library consumers using `sidepull` with default features do not pull
 - default: core `Engine`, `Snapshots`, and `semif` interchange library only.
 - `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
-- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `worker fetch|build|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum` or `tokio/rt-multi-thread`.
+- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum` or `tokio/rt-multi-thread`.
 - `server,cli`: builds the full `sidepull` binary including `sidepull serve` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
@@ -90,7 +90,7 @@ sidepull bundle verify --directory DIR
 - `verify`: re-hashes the executable, every runtime library in `runtime_sha256`, and the sorted compact JSON `runtime_bundle_sha256`, printing JSON with `directory`, `backend`, `platform`, `llama_revision`, and `runtime_bundle_sha256`.
 - Exit codes: `0` on success, `2` on validation or I/O errors (`error: ...` on stderr).
 
-## Phase 2 CLI: `run`, `serve`, `semif`, `worker build|build-base`, and `evict-cache`
+## Phase 2 CLI: `run`, `serve`, `semif`, `worker build|build-snapshot|build-base`, and `evict-cache`
 
 Build the lean CLI (no `axum` or multi-thread runtime) with `--features cli`, or
 include `sidepull serve` with `--features server,cli`:
@@ -137,7 +137,7 @@ and Sidepull `DecisionRequest` rows, enforcing strict extra-field, nonfinite, an
 control-token checks, reporting 1-indexed JSONL error lines, refusing empty input
 and existing output files, and preserving explicit `null` values.
 
-### `sidepull worker build` and `sidepull worker build-base`
+### `sidepull worker build`, `build-snapshot`, and `build-base`
 
 ```sh
 sidepull worker build-base --out DIR [--revision REF] [--llama-source DIR] \
@@ -146,10 +146,13 @@ sidepull worker build-base --out DIR [--revision REF] [--llama-source DIR] \
   [--patch PATH]...
 
 sidepull worker build --base DIR --output DIR [--check-glimmer] [--source DIR]
+
+sidepull worker build-snapshot --base DIR --output DIR [--source DIR]
 ```
 
 - `worker build-base` enforces `--jobs` in `1..=4`, checks host/backend compatibility before fetching, exports committed headers through safe tar extraction, applies recorded patches in order, builds shared libraries, stages CUDA redistributables or validates macOS dylib install names, and writes `build.json`.
 - `worker build` validates base checksums, runs `cmake` configure/build (`-j 4`) and `ctest --output-on-failure`, stages runtime libraries preserving symlinks with post-copy re-hashing, removes `cmake/` scratch on success, and writes a relocatable schema 2 `build.json` with no machine-local base path.
+- `worker build-snapshot` verifies that `--base` carries only the exact `gemma4-layer-range.patch` digest, builds the `unridden-snapshot-worker` CMake target (`-j 4`, no `ctest`), stages runtime libraries preserving symlinks with post-copy re-hashing, removes `cmake/` scratch on success, and writes a relocatable schema 2 snapshot `build.json` (`protocol: "unridden-snapshot-v1"`, `profiles` covering `split18-30-v1` and `full-v1`) with no machine-local base path.
 
 ### `sidepull evict-cache`
 
