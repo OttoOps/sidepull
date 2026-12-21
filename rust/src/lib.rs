@@ -1,8 +1,12 @@
 #![forbid(unsafe_code)]
 #![recursion_limit = "256"]
+#[cfg(feature = "fetch")]
+pub mod bundle;
 mod calibration;
 mod compiler;
 mod error;
+#[cfg(feature = "fetch")]
+pub mod fetch;
 #[cfg(feature = "server")]
 mod gateway;
 #[cfg(feature = "server")]
