@@ -1,0 +1,80 @@
+name: ai-review gate
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  issue_comment:
+    types: [created, edited, deleted]
+  check_run:
+    types: [created, rerequested, completed]
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  resolve:
+    if: >-
+      ((github.event_name == 'pull_request' || github.event_name == 'pull_request_review') &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'check_run' &&
+        (github.event.check_run.name == 'HeyDeer Review' || github.event.check_run.name == 'CodeRabbit')) ||
+      (github.event_name == 'workflow_run' &&
+        contains(fromJSON('["pull_request","pull_request_review"]'), github.event.workflow_run.event) &&
+        github.event.workflow_run.head_repository.full_name != github.repository) ||
+      (github.event.issue.pull_request && (github.event.comment.user.login == 'chatgpt-codex-connector[bot]' ||
+        github.event.comment.user.login == 'coderabbitai[bot]' ||
+        startsWith(github.event.comment.body, '/ai-review skip')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.resolve.outputs.pr }}
+    steps:
+      - id: resolve
+        name: Find the pull request before joining its queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          HEAD_SHA: ${{ github.event.check_run.head_sha || github.event.workflow_run.head_sha }}
+          FORK: ${{ github.event.workflow_run.head_repository.full_name }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [[ -z $PR ]]; then
+            PR=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" |
+              jq -r 'first(.[][] | select(.head.sha == env.HEAD_SHA) |
+                select(env.GITHUB_EVENT_NAME == "check_run" or
+                  (.head.repo.full_name == env.FORK and .head.ref == env.BRANCH)) | .number) // empty')
+          fi
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: resolve
+    if: needs.resolve.outputs.pr != ''
+    concurrency:
+      group: ai-review-gate-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      statuses: write
+      pull-requests: read
+      issues: read
+    steps:
+      - name: Run the pinned evaluator on the current head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.resolve.outputs.pr }}
+          AI_REVIEWER: ${{ vars.AI_REVIEWER }}
+          SCRIPT_BLOB: ff31a34d5829041e7bb9a9485fe7f3d158298f34
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/ai_review.py"
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$SCRIPT_BLOB" --jq .content | base64 -d > "$script"
+          test "$(git hash-object "$script")" = "$SCRIPT_BLOB"
+          python3 -I "$script"

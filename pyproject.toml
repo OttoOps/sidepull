@@ -58,7 +58,7 @@ exclude = ["unridden/tests"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["unridden/tests"]
-pythonpath = ["."]
+pythonpath = [".", ".github/scripts"]
 
 [tool.ruff]
 line-length = 88
@@ -67,7 +67,15 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
+# Preserve the exact Inspan blob pinned by the status writer (ADR 0020).
+[tool.ruff.lint.per-file-ignores]
+".github/scripts/ai_review.py" = ["E501"]
+
+[tool.ruff.format]
+exclude = [".github/scripts/ai_review.py"]
+
 [tool.mypy]
+mypy_path = ".github/scripts"
 python_version = "3.12"
 strict = true
 explicit_package_bases = true
