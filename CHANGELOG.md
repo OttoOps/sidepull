@@ -11,6 +11,16 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/OttoOps/unridden/compare/v0.6.1...v0.7.0) - 2026-12-21
+
+### Added
+
+- build CUDA workers for compute 10.0
+
+### Fixed
+
+- address review round 1 findings
+
 ## [0.6.1](https://github.com/OttoOps/unridden/compare/v0.6.0...v0.6.1) - 2026-12-20
 
 ### Fixed
