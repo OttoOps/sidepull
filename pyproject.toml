@@ -1,5 +1,5 @@
 [project]
-name = "unridden"
+name = "sidepull"
 dynamic = ["version"]
 description = "A local, non-generative decision API: typed questions answered from final-position logits, with zero generated tokens."
 readme = "README.md"
@@ -32,6 +32,9 @@ dev = [
 ]
 
 [project.scripts]
+sidepull-api = "unridden.api.cli:main"
+sidepull-semif = "unridden.api.semif:main"
+sidepull-gateway = "unridden.harness.__main__:main"
 unridden-api = "unridden.api.cli:main"
 unridden-semif = "unridden.api.semif:main"
 
@@ -47,7 +50,7 @@ path = "Cargo.toml"
 pattern = '(?m)^version = "(?P<version>[^"]+)"'
 
 [tool.hatch.build.targets.wheel]
-packages = ["unridden"]
+packages = ["sidepull", "unridden"]
 # The tests import the harness under scripts/, which is not packaged, so they
 # would be unimportable in an installed distribution.
 exclude = ["unridden/tests"]

@@ -1,4 +1,4 @@
-"""Serve the experimental context harness without loading a model."""
+"""Serve the Sidepull context gateway without loading a model."""
 
 from __future__ import annotations
 

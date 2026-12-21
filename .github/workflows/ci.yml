@@ -33,7 +33,7 @@ jobs:
       - name: ruff check
         run: uv run --no-sync ruff check .
       - name: mypy
-        run: uv run --no-sync mypy --strict --explicit-package-bases unridden scripts
+        run: uv run --no-sync mypy --strict --explicit-package-bases sidepull unridden scripts
       - name: pytest
         run: uv run --no-sync pytest
 

@@ -1,11 +1,11 @@
 [package]
-name = "unridden"
+name = "sidepull"
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
 description = "Local non-generative decisions over a supervised llama.cpp worker"
-repository = "https://github.com/OttoOps/unridden"
+repository = "https://github.com/OttoOps/sidepull"
 publish = false
 autobins = false
 autoexamples = false
@@ -19,8 +19,13 @@ server = ["dep:axum", "dep:clap", "tokio/net", "tokio/signal", "tokio/rt-multi-t
 path = "rust/src/lib.rs"
 
 [[bin]]
-name = "unridden-server"
+name = "sidepull-server"
 path = "rust/src/main.rs"
+required-features = ["server"]
+
+[[bin]]
+name = "unridden-server"
+path = "rust/src/legacy.rs"
 required-features = ["server"]
 
 [[example]]

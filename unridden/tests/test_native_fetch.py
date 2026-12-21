@@ -356,10 +356,10 @@ def test_the_default_outputs_are_where_apiconfig_looks() -> None:
 
 
 def test_the_default_release_repository_points_at_ottoops() -> None:
-    assert RELEASE_REPOSITORY == "OttoOps/unridden"
+    assert RELEASE_REPOSITORY == "OttoOps/sidepull"
     parser = argparse.ArgumentParser()
     add_arguments(parser)
-    assert parser.parse_args([]).repository == "OttoOps/unridden"
+    assert parser.parse_args([]).repository == "OttoOps/sidepull"
 
 
 def test_apple_silicon_installs_the_metal_bundle(
