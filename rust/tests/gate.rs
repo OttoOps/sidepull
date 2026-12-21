@@ -1088,6 +1088,108 @@ fn two_stage_escalation_gate_routes_borderline_and_catches_flips() {
     assert_eq!(roundtrip, stage2_stable);
 }
 
+#[test]
+fn gate_exact_softmax_boundary_matches_python_neumaier() {
+    let choice_q = GateQuestion::Choice(ChoiceQuestion {
+        instructions: Some(json!("pick")),
+        criteria: OrderedMap::from_iter([
+            ("a", json!("first")),
+            ("b", json!("second")),
+            ("c", json!("third")),
+        ]),
+    });
+    let mut table = TemperatureCalibrationTable::default();
+    table.type_fallbacks.insert(QuestionKind::Choice, 1.25);
+
+    // Logits [2.0, 1.0, 3.0], T = 1.25, coverage = 0.75:
+    // exact Python Neumaier margin is 0.3334923315127644 (naive Rust sum gives 1 ULP less).
+    let logits_a = [2.0, 1.0, 3.0];
+    let thr_a = 0.333_492_331_512_764_4_f64;
+
+    let high_cfg_a = EscalationGateConfig {
+        high_margin_threshold: thr_a,
+        low_margin_threshold: 0.0,
+        ..EscalationGateConfig::default()
+    };
+    let dec_high_a = evaluate_question_gate(
+        "q_a_high",
+        &choice_q,
+        &logits_a,
+        0.75,
+        Some(&high_cfg_a),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dec_high_a.uncertainty.calibrated_probability_margin, thr_a);
+    assert_eq!(dec_high_a.action, GateAction::AcceptPrimary);
+    assert_eq!(dec_high_a.reason, GateReason::HighCalibratedMargin);
+
+    let low_cfg_a = EscalationGateConfig {
+        high_margin_threshold: 1.0,
+        low_margin_threshold: thr_a,
+        ..EscalationGateConfig::default()
+    };
+    let dec_low_a = evaluate_question_gate(
+        "q_a_low",
+        &choice_q,
+        &logits_a,
+        0.75,
+        Some(&low_cfg_a),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dec_low_a.uncertainty.calibrated_probability_margin, thr_a);
+    assert_eq!(dec_low_a.action, GateAction::RunPermutationProbe);
+    assert_eq!(dec_low_a.reason, GateReason::BorderlineMargin);
+
+    // Opposite ULP direction: logits [3.0, 0.0, 2.0], T = 1.25, coverage = 0.75:
+    // exact Python Neumaier margin is 0.35756770112567876 (naive Rust sum gives 0.3575677011256788).
+    let logits_b = [3.0, 0.0, 2.0];
+    let thr_b = 0.357_567_701_125_678_8_f64;
+
+    let high_cfg_b = EscalationGateConfig {
+        high_margin_threshold: thr_b,
+        low_margin_threshold: 0.0,
+        ..EscalationGateConfig::default()
+    };
+    let dec_high_b = evaluate_question_gate(
+        "q_b_high",
+        &choice_q,
+        &logits_b,
+        0.75,
+        Some(&high_cfg_b),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        dec_high_b.uncertainty.calibrated_probability_margin,
+        0.357_567_701_125_678_76_f64
+    );
+    assert_eq!(dec_high_b.action, GateAction::RunPermutationProbe);
+    assert_eq!(dec_high_b.reason, GateReason::BorderlineMargin);
+
+    let low_cfg_b = EscalationGateConfig {
+        high_margin_threshold: 1.0,
+        low_margin_threshold: thr_b,
+        ..EscalationGateConfig::default()
+    };
+    let dec_low_b = evaluate_question_gate(
+        "q_b_low",
+        &choice_q,
+        &logits_b,
+        0.75,
+        Some(&low_cfg_b),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dec_low_b.action, GateAction::Escalate);
+    assert_eq!(dec_low_b.reason, GateReason::LowCalibratedMargin);
+}
+
 // ---------------------------------------------------------------------------
 // Selective-prediction & paired-escalation metrics
 // ---------------------------------------------------------------------------
@@ -2182,5 +2284,151 @@ mod cli_tests {
         assert_eq!(bad_run.status.code(), Some(2));
         assert!(!no_report.exists());
         assert!(!no_cal.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_run_exact_softmax_threshold_boundaries_match_python() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let worker = root.join("worker");
+        fs::write(&worker, WORKER_SCRIPT).unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let model = root.join("model");
+        fs::write(&model, GEMMA).unwrap();
+        let model_sha = sha256_bytes(GEMMA.as_bytes());
+
+        let runtime = root.join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::write(runtime.join("lib"), b"fixture").unwrap();
+        let inventory = json!({"lib": sha256_bytes(b"fixture")});
+        let runtime_sha = sha256_bytes(inventory.to_string().as_bytes());
+        let manifest_path = root.join("build.json");
+        fs::write(
+            &manifest_path,
+            json!({
+                "schema_version": 2,
+                "executable": "worker",
+                "executable_sha256": sha256_bytes(WORKER_SCRIPT),
+                "runtime_dir": "runtime",
+                "runtime_sha256": inventory,
+                "runtime_bundle_sha256": runtime_sha,
+                "execution_mode": "full",
+                "generated_tokens": 0,
+                "callbacks_enabled": false,
+                "llama_revision": "fixture"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let table_path = root.join("table.json");
+        fs::write(
+            &table_path,
+            json!({
+                "model_sha256": model_sha,
+                "runtime_sha256": runtime_sha,
+                "prompt_version": PROMPT_VERSION,
+                "type_fallbacks": {"choice": 1.25}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Synthetic states whose SHA-256 fixture logits in worker.py are exact:
+        // "boundary-60" -> [2.0, 1.0, 3.0], coverage 0.75
+        // "boundary-10" -> [3.0, 0.0, 2.0], coverage 0.75
+        let cases = [
+            (
+                "a-high",
+                "boundary-60",
+                [2.0, 1.0, 3.0],
+                json!({"high_margin_threshold": 0.333_492_331_512_764_4_f64, "low_margin_threshold": 0.0}),
+                "accept_primary",
+                "high_calibrated_margin",
+            ),
+            (
+                "a-low",
+                "boundary-60",
+                [2.0, 1.0, 3.0],
+                json!({"high_margin_threshold": 1.0, "low_margin_threshold": 0.333_492_331_512_764_4_f64}),
+                "run_permutation_probe",
+                "borderline_margin",
+            ),
+            (
+                "b-high",
+                "boundary-10",
+                [3.0, 0.0, 2.0],
+                json!({"high_margin_threshold": 0.357_567_701_125_678_8_f64, "low_margin_threshold": 0.0}),
+                "run_permutation_probe",
+                "borderline_margin",
+            ),
+            (
+                "b-low",
+                "boundary-10",
+                [3.0, 0.0, 2.0],
+                json!({"high_margin_threshold": 1.0, "low_margin_threshold": 0.357_567_701_125_678_8_f64}),
+                "escalate",
+                "low_calibrated_margin",
+            ),
+        ];
+
+        for (label, state, expected_logits, gate_cfg, expected_action, expected_reason) in cases {
+            let input_path = root.join(format!("{label}-in.jsonl"));
+            let gate_path = root.join(format!("{label}-gate.json"));
+            let output_path = root.join(format!("{label}-out.jsonl"));
+            fs::write(
+                &input_path,
+                format!(
+                    "{}\n",
+                    json!({
+                        "state": state,
+                        "questions": {
+                            "q": {
+                                "type": "choice",
+                                "instructions": "pick",
+                                "criteria": {"a": "first", "b": "second", "c": "third"}
+                            }
+                        }
+                    })
+                ),
+            )
+            .unwrap();
+            fs::write(&gate_path, gate_cfg.to_string()).unwrap();
+
+            let out = Command::new(sidepull_bin())
+                .args(["run", "--diagnostics", "--input"])
+                .arg(&input_path)
+                .arg("--output")
+                .arg(&output_path)
+                .arg("--model-path")
+                .arg(&model)
+                .arg("--manifest")
+                .arg(&manifest_path)
+                .arg("--worker")
+                .arg(&worker)
+                .arg("--model-sha256")
+                .arg(&model_sha)
+                .arg("--calibration-table")
+                .arg(&table_path)
+                .arg("--gate-config")
+                .arg(&gate_path)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{label} stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let row: Value =
+                serde_json::from_str(fs::read_to_string(&output_path).unwrap().trim()).unwrap();
+            let diag = &row["diagnostics"]["q"];
+            assert_eq!(diag["raw_label_logits"], json!(expected_logits), "{label}");
+            assert_eq!(diag["gate"]["action"], expected_action, "{label}");
+            assert_eq!(diag["gate"]["reason"], expected_reason, "{label}");
+        }
     }
 }

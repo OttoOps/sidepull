@@ -17,7 +17,7 @@
 //! - Option-permutation consistency checks verify that the semantic option set
 //!   and descriptions are unchanged before realigning probabilities.
 
-use crate::semif::parse_strict_json;
+use crate::{mapping::neumaier_sum, semif::parse_strict_json};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{MapAccess, Visitor},
@@ -396,12 +396,12 @@ pub fn stable_softmax(logits: &[f64]) -> Result<Vec<f64>> {
     }
     let maximum = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let weights: Vec<f64> = logits.iter().map(|item| (item - maximum).exp()).collect();
-    let total: f64 = weights.iter().sum();
+    let total = neumaier_sum(weights.iter().copied());
     if !total.is_finite() || total <= 0.0 {
         return Err(GateError::invalid("label logits cannot be normalized"));
     }
     let probabilities: Vec<f64> = weights.into_iter().map(|w| w / total).collect();
-    let sum: f64 = probabilities.iter().sum();
+    let sum = neumaier_sum(probabilities.iter().copied());
     if probabilities
         .iter()
         .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
@@ -835,12 +835,7 @@ pub fn nll_for_logits<L: AsRef<[f64]>>(samples: &[(L, usize)], temperature: f64)
         }
         let scaled: Vec<f64> = logits.iter().map(|&item| item / temperature).collect();
         let top = scaled.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let log_denom = top
-            + scaled
-                .iter()
-                .map(|&item| (item - top).exp())
-                .sum::<f64>()
-                .ln();
+        let log_denom = top + neumaier_sum(scaled.iter().map(|&item| (item - top).exp())).ln();
         total += clamp_nonneg(log_denom - scaled[*gold_index]);
     }
     Ok(total / samples.len() as f64)
