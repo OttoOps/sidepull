@@ -31,6 +31,12 @@ LIMIT = re.compile(
     r"quota (?:exceeded|exhausted)|rate[- ]?limit(?:ed| exceeded| reached| hit)|too many requests|throttled",
     re.IGNORECASE,
 )
+COPILOT_LIMIT = re.compile(
+    r"(?:(?:usage limit|credit limit|rate[- ]?limit|quota) (?:exceeded|reached|exhausted|hit)|"
+    r"(?:not enough|out of|insufficient) credits|insufficient (?:remaining )?quota|"
+    r"(?:429 )?too many requests|rate[- ]?limited|throttled)[.!]?",
+    re.IGNORECASE,
+)
 
 
 def api(path: str, *args: str) -> Any:
@@ -109,6 +115,20 @@ def provenance(pr: Record) -> str:
     return ""
 
 
+def copilot_comment(body: str) -> str:
+    text = body.strip()
+    if COPILOT_LIMIT.fullmatch(text):
+        return "THROTTLED"
+    if re.match(
+        r"Copilot (?:was unable to|could not|couldn't) review this pull request\b", text, re.IGNORECASE
+    ):
+        reason = text.splitlines()[0]
+        if LIMIT.search(reason) or re.search(r"insufficient (?:remaining )?quota", reason, re.IGNORECASE):
+            return "THROTTLED"
+        return "PENDING"
+    return "COMMENTED"
+
+
 def review_states(head: str, reviews: list[Record]) -> dict[str, str]:
     states = {}
     for review in reviews:
@@ -118,8 +138,12 @@ def review_states(head: str, reviews: list[Record]) -> dict[str, str]:
         state = review["state"]
         if state in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
             states[bot] = state
-        elif bot == "Copilot" and state == "COMMENTED" and states.get(bot) != "CHANGES_REQUESTED":
-            states[bot] = "THROTTLED" if LIMIT.search(review.get("body") or "") else state
+        elif (
+            bot == "Copilot"
+            and state == "COMMENTED"
+            and states.get(bot) not in {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}
+        ):
+            states[bot] = copilot_comment(review.get("body") or "")
     return states
 
 
