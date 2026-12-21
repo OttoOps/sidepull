@@ -2,19 +2,104 @@
 
 ![Sidepull. Local decisions. Zero generated tokens. A horse turns toward a gold rein.](docs/assets/brand/sidepull.png)
 
-Sidepull reads a local model's final-position logits to answer structured
-questions. Send a state and a set of questions. Get a choice, an expected
-score, or a true/false probability for each one, with zero generated tokens.
+**Sidepull turns a local model into a decision API.** Give it a state and a
+set of questions. It returns choices, scores and probabilities by reading
+label logits, with zero generated tokens.
 
-Previously **Unridden**. [Migrate an existing installation](docs/migration.md)
-or [make your first decision](#quick-start).
+[Run Muse Glimmer 1.5](#quick-start) · [Embed in Rust](docs/rust.md) · [HTTP API](unridden/api/README.md) · [Gemma 4](#gemma-4-setup) · [Upgrading from Unridden](docs/migration.md)
 
-[Embed the Rust library](docs/rust.md) · [Use the HTTP API](unridden/api/README.md) · [Explore twelve recorded games](https://ottoops.com/sidepull/) · [Watch the demo](https://youtu.be/2_xU7iGI7xI)
+## Muse Glimmer 1.5 in Inspan
 
-In the corrected 26B Tetris simulation, single-move controller decisions had
-46 to 49 ms median compute time across four games on an RTX 5090. That
-includes controller work. See the [measured results](#measured-results)
-for the scope and limits of the test.
+[Inspan](https://github.com/OttoOps/inspan) can use **Muse Glimmer 1.5 30B**
+to label activity. Each update brings new text, but the choices stay the same.
+With Sidepull's [prepared questions](docs/rust.md#opt-in-to-a-prepared-question),
+the Rust application compiles the rubric once. The native worker can reuse
+the fixed prefix on later decisions and prefill only the remaining tokens.
+
+On seven hand-written suites, Glimmer NVFP4 answered **1,211 of 1,286**
+questions correctly in sequential mode (94.17%) and **1,217** in batched
+mode (94.63%).
+Median request times were **198.8 ms** and **167.4 ms** on one RTX 5090.
+Each run used 241 ordinary requests without a prepared rubric.
+[See the measurements and their limits](docs/results/muse-glimmer.md).
+
+## Quick start
+
+Run **Muse Glimmer 1.5 30B** through the standalone Rust server. The setup
+uses Git, Rust 1.95+, Python 3.12+ and uv. Python handles the worker download.
+Serving uses Rust and the native llama.cpp worker. Check the
+[platform requirements](#requirements) first.
+
+### Choose a Glimmer file
+
+| Hardware | [Unsloth GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/tree/2dd5a0f81302c37277e463196ef0f0fe71d331ee) | Download |
+| --- | --- | ---: |
+| Blackwell CUDA, tested on RTX 5090 | `Muse-Glimmer-1.5-30B-NVFP4.gguf` | 16.36 GB |
+| Other supported NVIDIA GPUs, Apple Silicon or CPU | `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` | 15.69 GB |
+
+Allow extra memory for the context and compute buffers. For a smaller
+download, jump to [Gemma 4 E4B](#gemma-4-setup).
+
+### Start the server
+
+The commands below use NVFP4. For the other file, set `file` to the
+UD-Q4_K_XL filename before downloading. For CPU use, fetch with
+`--flavor cpu` on Linux and omit `--gpu` from the server command.
+Use a fresh checkout or skip the fetch if the matching worker is installed.
+See [worker verification](#worker-verification) for integrity checks.
+
+```bash
+git clone https://github.com/OttoOps/sidepull.git
+cd sidepull
+uv run sidepull-api worker fetch --version 0.7.0 --output build/api-worker
+
+file=Muse-Glimmer-1.5-30B-NVFP4.gguf
+uv run --with huggingface_hub hf download unsloth/Muse-Glimmer-1.5-30B-GGUF \
+  "$file" --revision 2dd5a0f81302c37277e463196ef0f0fe71d331ee --local-dir models
+
+cargo build --locked --release --features server --bin sidepull-server
+target/release/sidepull-server --model-path "models/$file" --gpu
+```
+
+The worker must support Glimmer's `inkling2` tokenizer. If an older worker
+rejects the GGUF, [update the worker](#build-details). Passing
+`--model-path` selects the weights. The default path still points to
+Gemma 4 26B-A4B for existing installations.
+
+### Ask a question
+
+From another terminal, check the advertised ID and send one request.
+
+```bash
+curl -fsS http://127.0.0.1:8090/v1/models
+curl -fsS http://127.0.0.1:8090/v1/decisions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "local-muse-glimmer-unridden-v1",
+    "state": "Running the integration tests now. Review starts tomorrow.",
+    "questions": {
+      "activity": {
+        "type": "choice",
+        "instructions": "Which activity is happening now?",
+        "criteria": {"testing": "Running tests", "review": "Reviewing changes"}
+      }
+    }
+  }'
+```
+
+Read `answers.activity.choice` for the selected key and
+`answers.activity.probabilities` for both weights. Check that
+`usage.output_tokens` is zero. The original `unridden` string in the model
+ID is intentional. Keep that string in existing clients.
+
+### Reuse a rubric in Rust
+
+For repeated decisions like Inspan's, check `engine.prepared_capability()`,
+call `engine.prepare` once, then call `engine.decide_prepared` with each
+new state. This requires a sequential Glimmer worker advertising
+`rubric-prefix-v1`. The [embedded example](rust/examples/embedded.rs)
+falls back to ordinary decisions when preparation is unavailable. The
+HTTP request above runs an ordinary decision.
 
 ## Why Sidepull?
 
@@ -25,13 +110,13 @@ The Rust library and standalone server share the same decision engine.
 
 ## The three question types
 
-A request names the model, one state (a string or any JSON value), and up to 32
-questions. Question ids are yours; they are correlation metadata and never reach
-the prompt.
+Each request contains one state (a string or any JSON value) and up to 32
+questions. Question IDs never reach the prompt. Omit `model` to use the
+loaded model, or specify its ID from `GET /v1/models`.
 
 ```json
 {
-  "model": "local-gemma-unridden-v1",
+  "model": "local-muse-glimmer-unridden-v1",
   "state": {"message": "The card was charged twice"},
   "questions": {
     "route": {
@@ -55,11 +140,11 @@ the prompt.
 The response carries one answer per question id. Choice returns the argmax
 option and the full distribution. Score returns the zero-based expected value
 `sum(i * p_i)`, so label probabilities `[0.2, 0.3, 0.5]` give `1.3`. Noul returns
-only `P(true)`.
+only `P(true)`. The example below uses illustrative probabilities and token counts.
 
 ```json
 {
-  "model": "local-gemma-unridden-v1",
+  "model": "local-muse-glimmer-unridden-v1",
   "answers": {
     "route": {
       "type": "choice",
@@ -103,8 +188,9 @@ the first question prefills its whole prompt, and each later question trims the
 context back to the shared prefix and prefills only its own remainder. The split
 point is computed from the question's own prompt alone and the prefix is reused
 only on exact token equality, so a question is computed identically alone,
-reordered, or beside any siblings. The ordinary worker does not cache between
-requests; the experimental application gateway manages cross-request snapshots.
+reordered, or beside any siblings. Ordinary requests start fresh. A Rust caller can also [prepare a repeated
+Glimmer question](docs/rust.md#opt-in-to-a-prepared-question). The
+[Gemma gateway](docs/context-harness.md) uses separate snapshot machinery.
 
 Questions are still evaluated one at a time by default; the request is not a
 single combined forward pass. See
@@ -125,11 +211,9 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
 
 ## Requirements
 
-- An NVIDIA GPU, an Apple Silicon Mac, or CPU if you are patient. The quick
-  start uses the smaller **Gemma 4 E4B** (5.13 GB download). GPU memory also
-  needs room for KV and compute buffers; a minimum E4B GPU size has not been
-  qualified. The larger **26B-A4B** needs about 18 GiB free at the default
-  2048-token context.
+- For Glimmer, use the [hardware and file guide](#choose-a-glimmer-file).
+  Gemma 4 E4B has a 5.13 GB download. Gemma 4 26B-A4B needs about 18 GiB
+  free at the default 2048-token context.
 - Linux on x86_64, glibc 2.39 or newer (Ubuntu 24.04 and later), or macOS 14.0
   or newer on Apple Silicon. WSL2 counts; native Windows, Intel Macs and
   Rosetta do not. The Linux bundles are built on Ubuntu 24.04, so glibc 2.39 is
@@ -162,10 +246,10 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   further ~744 MB for `cuda13`, ~901 MB for `cuda12`, and under 6 MB for `cpu`
   or `metal`. Leave additional room for the unpacked runtime.
 
-## Quick start
+## Gemma 4 setup
 
-Start with **Gemma 4 E4B**: a 5.13 GB download and the released v0.7.0 worker,
-with no compiler needed. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
+For **Gemma 4 E4B**, use the 5.13 GB GGUF and the released v0.7.0 worker.
+These Python CLI commands need no compiler. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
 for the measured speed and accuracy tradeoff. These commands run from the
 repository root:
 
@@ -231,6 +315,9 @@ for macOS.** The `run` command evaluates `/v1` requests only.
 
 ### Automatic snapshots for applications
 
+The following snapshot profiles and gateway examples use Gemma 4. See
+[reusing a rubric in Rust](#reuse-a-rubric-in-rust) for Glimmer.
+
 The experimental [application gateway](docs/context-harness.md) lets a client
 send state and questions while it handles capture, reuse, expiry and safe
 recovery. Use a persistent HTTP client with its normal cookie jar; no snapshot
@@ -286,7 +373,10 @@ array, or JSONL, and `--diagnostics` adds the per-question readout described
 below. The request's `model` field stays `local-gemma-unridden-v1` on either
 GGUF; it names the API contract, not a model-selection switch.
 
-A downloaded worker is verified exactly as a compiled one is. Startup re-hashes
+## Worker verification
+
+Downloaded and locally built workers use the same integrity checks.
+Startup re-hashes
 the executable and each runtime file listed in its manifest, and refuses to
 start on any mismatch. It also hashes the model, and refuses a different model
 when you pin the hash with `--model-sha256` or load a `--calibration-table`,
@@ -294,11 +384,12 @@ which records the model it was fitted on. The download adds the `SHA256SUMS` che
 attestation check when `gh` is installed; a failed attestation is a warning
 unless you pass `--require-attestation`. The download removes the compiler,
 not a check. See
-[ADR 0005](docs/adr/0005-relocatable-prebuilt-worker-bundles.md).
+[ADR 0005](docs/adr/0005-relocatable-prebuilt-worker-bundles.md) and
+[verification after the rename](docs/migration.md#runtime-compatibility).
 
-One caveat on the published binaries: apart from the
+The historical Gemma results used several builds. Apart from the
 [macOS measurements](docs/results/macos-arm64-metal.md), which used the v0.5.0
-`metal` and `cuda13` bundles, every Sidepull GPU number in `docs/results/` was
+`metal` and `cuda13` bundles, the earlier Gemma GPU results were
 measured on a native build for one GPU architecture; other systems' numbers
 come from their own servers. The release workflow sets `GGML_NATIVE=OFF` for
 all bundles and `CMAKE_CUDA_ARCHITECTURES=80;86;89;90;100;120` for CUDA builds,
@@ -310,9 +401,9 @@ llama.cpp-revision controls already showed. Answers stay deterministic per
 configuration; they are not identical across configurations. Build from source
 if you need the exact configuration the results pages describe.
 
-### Build details
+## Build details
 
-Building from source replaces step 2 and takes about ten minutes. It needs
+Building from source replaces the prebuilt worker download. It needs
 Git, CMake, a C++ toolchain and, for `--cuda`, the CUDA toolkit.
 
 ```bash
@@ -327,9 +418,9 @@ uv run python -m unridden.api.native.build \
 `build_base_runtime.py` resolves the requested revision, exports that exact
 commit and records the library hashes in `build.json`. Both workers default
 to the official [llama.cpp v1.2.0 release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)
-at `7b923e60af99`. Unridden's `v0.6.0` release bundles predate the
-`inkling2` tokenizer in Muse Glimmer 1.5 GGUFs. Rebuild both stages above
-for these files. Add `--check-glimmer` to the second command to test the
+at `7b923e60af99`. The old v0.6.0 bundles cannot read
+Glimmer's `inkling2` vocabulary. Fetch the v0.7.0 worker into a fresh
+directory or rebuild both stages above. Add `--check-glimmer` to the second command to test the
 linked tokenizer without weights on a machine with the runtime dependencies.
 
 The `tested_revision` field identifies the historical Gemma benchmark
@@ -367,8 +458,10 @@ and that is what the release workflow publishes. A worker directory built
 before 0.2.0 recorded absolute paths (manifest schema 1); it still starts, but
 it cannot be moved or packed, so rebuild it if you want either.
 
-Routes: `POST /v1/decisions`, `GET /v1/models`, `GET /health`, plus FastAPI's
-`/openapi.json`. Add `?diagnostics=true` to a request for a per-question readout
+## API routes
+
+Both servers expose `POST /v1/decisions`, `GET /v1/models` and `GET /health`.
+The Python server also exposes `/openapi.json`. Add `?diagnostics=true` to a request for a per-question readout
 (raw label logits, token mapping, allowed-label coverage, full-vocabulary
 argmax, prompt hash and version, prompt/processed/reused token counts, timing,
 model and runtime hashes, and the `generated_tokens: 0` and
@@ -393,7 +486,7 @@ stderr is never copied into an HTTP body.
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 400 | `malformed_json`, `invalid_content_length` | The body is not valid JSON, or the length header is unusable. |
-| 404 | `unknown_model` | `model` is not `local-gemma-unridden-v1`. |
+| 404 | `unknown_model` | The requested ID does not match the active model. Check `GET /v1/models`. |
 | 408 | `timeout` | The request exceeded the configured timeout. Retryable. The child is reaped. |
 | 413 | `request_too_large` | Body over the configured limit (1 MiB by default). |
 | 415 | `unsupported_media_type` | Content type is not `application/json`. |
@@ -410,7 +503,9 @@ until it is restarted.
 
 ## Limitations
 
-Read these before trusting an answer.
+The confidence, isolation and prefix timing examples below come from the
+earlier Gemma evaluation. Measure these properties on your own model and
+workload before using them as thresholds.
 
 - **Confidence is not calibrated.** It is `max_probability_v1`, the winning
   label's conditional probability. Across the 1,286 use-case questions of the
@@ -446,6 +541,18 @@ Read these before trusting an answer.
 
 ## Measured results
 
+### Muse Glimmer 1.5 30B
+
+On the seven suites, batching cut median request time by 31.4 ms for
+Glimmer NVFP4. Glimmer got more questions right than the earlier Gemma
+26B-A4B runs in both modes. Gemma had lower median latency, while Glimmer
+had lower p95 latency. The runs used different workers and llama.cpp
+revisions. [Review the counts, timing and setup](docs/results/muse-glimmer.md).
+
+### Gemma 4 experiments
+
+[Explore all twelve corrected games](https://ottoops.com/sidepull/) · [Watch the Tetris demo](https://youtu.be/2_xU7iGI7xI)
+
 **Corrected Tetris simulation (26B gateway):** in four single-move Choice games
 on an RTX 5090, median controller compute time was **46.1–49.2 ms per move**.
 Both level-18 seeds reached the 300-piece cap; the level-29 seeds reached 171
@@ -470,8 +577,8 @@ Earlier E4B snapshot request timings remain in the
 Its pipelined gameplay outcomes require a rerun under the corrected
 information rules.
 
-**Current seven-suite comparison (`/v1`):** a separate workload, with both
-models using the same current decision worker and RTX 5090 on 1,286 authored
+**Gemma seven-suite comparison (`/v1`):** a separate workload, with both
+models using the same decision worker and RTX 5090 on 1,286 authored
 questions:
 
 | Model | Median request latency | Question accuracy |
@@ -492,7 +599,7 @@ Detailed validation reports and earlier benchmark records remain in
 Further reading: [docs/whitepaper.md](docs/whitepaper.md) for the whole
 story in one place, [docs/architecture.md](docs/architecture.md) for the process
 model and protocol, [docs/usecase-suites.md](docs/usecase-suites.md) for the
-suites and how to run them, and [docs/adr/](docs/adr/) for the five
+suites and how to run them, and [docs/adr/](docs/adr/) for the
 decision records that shape v1.
 
 ## Licence and attribution
@@ -506,4 +613,4 @@ No parity with any hosted service is claimed or measured here.
 
 llama.cpp is MIT licensed and is built by you; no
 llama.cpp source is vendored in this repository. Model weights are not included:
-you download Gemma 4 yourself and use it under its own terms.
+download Muse Glimmer or Gemma separately and follow the model licence.
