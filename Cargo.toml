@@ -76,6 +76,11 @@ name = "harness"
 path = "rust/tests/harness.rs"
 required-features = ["server"]
 
+[[test]]
+name = "validate"
+path = "rust/tests/validate.rs"
+required-features = ["server"]
+
 [dependencies]
 base64 = "0.22"
 axum = {version = "0.8", optional = true}

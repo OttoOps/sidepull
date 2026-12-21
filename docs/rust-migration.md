@@ -22,8 +22,8 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Native bundle tools (`pack`, `unpack`, `verify`) & worker fetch installer | Rust (merged via PR #88; `--features fetch`, `--features cli` -> `sidepull`) | `rust/src/bundle.rs`, `rust/src/fetch.rs`, `rust/src/cli.rs`, `rust/tests/bundle_fetch.rs` | [#80](https://github.com/OttoOps/sidepull/issues/80) (Phase 1) |
 | Operational CLI (`run`, `serve`), SemIf interchange, native v1/snapshot worker & base builders, page-cache eviction | Rust (merged via PR #89; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
 | Standalone HTTP/UDS upstream gateway, sample systemd units & Inspan transition checks | Rust (merged via PR #90; behind `server`, `sidepull gateway` behind `server,cli`) | `rust/src/harness.rs`, `rust/src/cli.rs`, `rust/tests/harness.rs`, `scripts/unridden/systemd/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
-| Offline calibration fitting, escalation gate & metrics (`fit-calibration`, `evaluate-gate`, `sidepull::gate`) | Rust (Phase 4a implemented; `gate` in default crate, CLI subcommands behind `cli`) | `rust/src/gate.rs`, `rust/src/calibration.rs`, `rust/src/cli.rs`, `rust/tests/gate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4a) |
-| Validation suites & parity runner (`validate_*`, `rust_parity`) | Python (Phase 4b next) | `scripts/unridden/validate_*.py`, `scripts/unridden/rust_parity.py` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b) |
+| Offline calibration fitting, escalation gate & metrics (`fit-calibration`, `evaluate-gate`, `sidepull::gate`) | Rust (merged via PR #91; `gate` in default crate, CLI subcommands behind `cli`) | `rust/src/gate.rs`, `rust/src/calibration.rs`, `rust/src/cli.rs`, `rust/tests/gate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4a) |
+| Validation suites & parity runner (`validate_*`, `rust_parity`) | Rust (Phase 4b implemented; `validate` behind `server`, `sidepull validate` behind `server,cli`) | `rust/src/validate.rs`, `rust/src/cli.rs`, `rust/tests/validate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b) |
 | Snapshot qualification, research tools, benchmarks | Python (planned Rust) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5) |
 | Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
@@ -34,10 +34,10 @@ Embedded library consumers using `sidepull` with default features do not pull
 `clap`, `ureq`, `rustls`, `tar`, `flate2`, `rustix`, or `axum`:
 
 - default: core `Engine`, `Snapshots`, `semif` interchange, and `gate` calibration/escalation library only.
-- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
+- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
 - `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
-- `server,cli`: builds the full `sidepull` binary including `sidepull serve` and `sidepull gateway` alongside `sidepull-server` and `unridden-server`.
+- `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, and `sidepull validate` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
 
@@ -261,10 +261,50 @@ sidepull evaluate-gate \
 - `fit-calibration` skips non-`ok` rows, requires uniform `model_sha256`/`runtime_sha256`/`prompt_version` provenance and `--diagnostics` fields, refuses an existing `--out` file, writes pretty JSON, prints the bucket summary JSON to stdout, and exits with code `2` (`error: ...` on stderr) on invalid input.
 - `evaluate-gate` aligns paired primary and secondary observation cases, runs leave-one-suite-out calibration, computes selective-prediction metrics and matched-budget escalation curves across all 9 signals (including `composite_calibrated_gate`), writes optional `--out` and `--calibration-out` JSON files, prints the summary JSON to stdout, and exits with code `2` on error.
 
-Phase 4b under [#83](https://github.com/OttoOps/sidepull/issues/83) remains next
-and covers porting the validation scripts (`validate_api_v1.py`,
-`validate_api_v2.py`, `validate_api_failures.py`, `validate_harness.py`,
-`validate_harness_automatic.py`) and `rust_parity.py`.
+## Phase 4b CLI & Library: `sidepull::validate` and `sidepull validate`
+
+`sidepull::validate` (gated behind `#[cfg(feature = "server")]`, reusing locked
+`axum`, `hyper`, `hyper-util`, `http-body-util`, and `ureq` with zero new
+external crates) ports all six validation and parity drivers from
+`scripts/unridden/` while keeping the Python scripts intact as the cross-language
+oracle. The `sidepull validate` subcommand group is built into `--features
+server,cli` (leaving lean `--features cli` free of `axum` and `hyper`):
+
+```sh
+# /v1 API conformance, isolation, contamination, fallback, overlap, and scaling
+# (in-process router, no port bound; requires explicit --allow-gpu)
+sidepull validate api-v1 \
+  --model PATH --worker PATH --manifest PATH --out DIR --allow-gpu \
+  [--cases unridden/examples/api-v1-cases.json] [--extra-log PATH] \
+  [--batched] [--batched-context 8192]
+
+# /v2 snapshot validation against a running server (dynamic block counts from /v2/models;
+# covers both split18-30-v1 and full-v1 without hardcoding block 30)
+sidepull validate api-v2 [--url http://127.0.0.1:18090] [--uds PATH]
+
+# /v1 timeout (408) and worker SIGKILL (500 -> reaped + 529) checks (requires --allow-gpu)
+sidepull validate api-failures \
+  --model PATH --worker PATH --manifest PATH --out DIR --allow-gpu \
+  [--extra-log PATH]
+
+# Explicit gateway lifecycle and paired HTTP/UDS hop timing
+sidepull validate harness \
+  [--front http://127.0.0.1:8092] [--backend http://127.0.0.1:8091] \
+  [--backend-uds PATH] [--pairs 12] [--output PATH] [--hello PATH]
+
+# Cookie-scoped automatic capture, reuse, isolation, backend_lost recovery, and 34-question batching
+sidepull validate harness-automatic \
+  [--front http://127.0.0.1:8092] [--backend http://127.0.0.1:8091] \
+  [--backend-uds PATH] [--output outputs/harness-check/automatic-live-check.json] [--hello PATH]
+
+# Muse Glimmer ordinary + cold/warm/reversed prepared parity checks
+sidepull validate parity [--fixture | --allow-gpu --manifest PATH --model PATH] \
+  [--binary PATH]
+```
+
+- **GPU & worker safety guards**: `api-v1`, `api-failures`, and live `parity` require explicit `--allow-gpu` (exiting with code `2` when omitted), run preflight `systemctl --user list-units --state=running unridden-*.service` and `nvidia-smi --query-gpu=memory.free` checks, and route real worker stderr to `/tmp/llama-server.log` (copying newly written lines into `<out>/native-worker.log` and optional `--extra-log`).
+- **Exit codes**: `0` when all checks pass, `1` when any validation assertion or check fails, and `2` on invalid flags, missing guards, out-of-range parameters (`--pairs` outside `1..=100`), or unreadable config/fixture paths.
+- **Offline tests (`rust/tests/validate.rs`)**: cover pure `/v1` audit/distribution/tolerance/diagnostics helpers, in-process `/v1` and failure-path scenarios against CPU `worker.py`, `/v2` validation on both `split18-30-v1` (30 blocks) and `full-v1` (42 blocks), `harness` (TCP and UDS) and `harness-automatic` end-to-end against real `harness_router`, parity comparison/prepared verification, and CLI help/exit-code smoke tests with zero GPU or network access.
 
 ## Inspan transition path
 

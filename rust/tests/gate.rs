@@ -4,7 +4,7 @@
 //! Mirrors `unridden/tests/test_gate.py` and `unridden/tests/test_calibration.py`.
 //! CPU-only, deterministic, zero network calls, zero real model workers.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sidepull::{
     Engine, GEMMA, NativeConfig, Options, PROMPT_VERSION,
@@ -19,9 +19,10 @@ use sidepull::{
         entropy_concentration, evaluate_escalation_budget, evaluate_paired_runs,
         evaluate_question_gate, expected_calibration_error, fit_from_observations, fit_temperature,
         fit_temperature_table, fit_temperature_with_options, gold_nll, is_permutable,
-        load_calibration_table, load_gate_config, logit_margin, multiclass_brier, nll_for_logits,
-        normalized_entropy, permute_choice_question, permute_question, permute_score_question,
-        probability_margin, realign_probabilities, risk_coverage_curve, stable_softmax,
+        load_calibration_table, load_gate_config, load_paired_questions, logit_margin,
+        multiclass_brier, nll_for_logits, normalized_entropy, permute_choice_question,
+        permute_question, permute_score_question, probability_margin, realign_probabilities,
+        risk_coverage_curve, stable_softmax,
     },
 };
 use std::fs;
@@ -1087,6 +1088,108 @@ fn two_stage_escalation_gate_routes_borderline_and_catches_flips() {
     assert_eq!(roundtrip, stage2_stable);
 }
 
+#[test]
+fn gate_exact_softmax_boundary_matches_python_neumaier() {
+    let choice_q = GateQuestion::Choice(ChoiceQuestion {
+        instructions: Some(json!("pick")),
+        criteria: OrderedMap::from_iter([
+            ("a", json!("first")),
+            ("b", json!("second")),
+            ("c", json!("third")),
+        ]),
+    });
+    let mut table = TemperatureCalibrationTable::default();
+    table.type_fallbacks.insert(QuestionKind::Choice, 1.25);
+
+    // Logits [2.0, 1.0, 3.0], T = 1.25, coverage = 0.75:
+    // exact Python Neumaier margin is 0.3334923315127644 (naive Rust sum gives 1 ULP less).
+    let logits_a = [2.0, 1.0, 3.0];
+    let thr_a = 0.333_492_331_512_764_4_f64;
+
+    let high_cfg_a = EscalationGateConfig {
+        high_margin_threshold: thr_a,
+        low_margin_threshold: 0.0,
+        ..EscalationGateConfig::default()
+    };
+    let dec_high_a = evaluate_question_gate(
+        "q_a_high",
+        &choice_q,
+        &logits_a,
+        0.75,
+        Some(&high_cfg_a),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dec_high_a.uncertainty.calibrated_probability_margin, thr_a);
+    assert_eq!(dec_high_a.action, GateAction::AcceptPrimary);
+    assert_eq!(dec_high_a.reason, GateReason::HighCalibratedMargin);
+
+    let low_cfg_a = EscalationGateConfig {
+        high_margin_threshold: 1.0,
+        low_margin_threshold: thr_a,
+        ..EscalationGateConfig::default()
+    };
+    let dec_low_a = evaluate_question_gate(
+        "q_a_low",
+        &choice_q,
+        &logits_a,
+        0.75,
+        Some(&low_cfg_a),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dec_low_a.uncertainty.calibrated_probability_margin, thr_a);
+    assert_eq!(dec_low_a.action, GateAction::RunPermutationProbe);
+    assert_eq!(dec_low_a.reason, GateReason::BorderlineMargin);
+
+    // Opposite ULP direction: logits [3.0, 0.0, 2.0], T = 1.25, coverage = 0.75:
+    // exact Python Neumaier margin is 0.35756770112567876 (naive Rust sum gives 0.3575677011256788).
+    let logits_b = [3.0, 0.0, 2.0];
+    let thr_b = 0.357_567_701_125_678_8_f64;
+
+    let high_cfg_b = EscalationGateConfig {
+        high_margin_threshold: thr_b,
+        low_margin_threshold: 0.0,
+        ..EscalationGateConfig::default()
+    };
+    let dec_high_b = evaluate_question_gate(
+        "q_b_high",
+        &choice_q,
+        &logits_b,
+        0.75,
+        Some(&high_cfg_b),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        dec_high_b.uncertainty.calibrated_probability_margin,
+        0.357_567_701_125_678_76_f64
+    );
+    assert_eq!(dec_high_b.action, GateAction::RunPermutationProbe);
+    assert_eq!(dec_high_b.reason, GateReason::BorderlineMargin);
+
+    let low_cfg_b = EscalationGateConfig {
+        high_margin_threshold: 1.0,
+        low_margin_threshold: thr_b,
+        ..EscalationGateConfig::default()
+    };
+    let dec_low_b = evaluate_question_gate(
+        "q_b_low",
+        &choice_q,
+        &logits_b,
+        0.75,
+        Some(&low_cfg_b),
+        Some(&table),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dec_low_b.action, GateAction::Escalate);
+    assert_eq!(dec_low_b.reason, GateReason::LowCalibratedMargin);
+}
+
 // ---------------------------------------------------------------------------
 // Selective-prediction & paired-escalation metrics
 // ---------------------------------------------------------------------------
@@ -1324,6 +1427,353 @@ fn offline_evaluate_paired_runs_end_to_end() {
     assert_eq!(budget2.rescues, 2);
     assert_eq!(budget2.reversals, 0);
     approx(budget2.routed_accuracy, 1.0, 1e-12);
+}
+
+fn make_multi_question_observation(
+    suite: &str,
+    case: &str,
+    choice_logits: &[f64; 3],
+    noul_logits: &[f64; 2],
+    score_logits: &[f64; 3],
+    prov: ObsProvenance<'_>,
+) -> Value {
+    let c_probs = calibrated_probabilities(choice_logits, 1.0).unwrap();
+    let n_probs = calibrated_probabilities(noul_logits, 1.0).unwrap();
+    let s_probs = calibrated_probabilities(score_logits, 1.0).unwrap();
+    let c_got = ["a", "b", "c"][c_probs
+        .iter()
+        .enumerate()
+        .max_by(|(_, x), (_, y)| x.total_cmp(y))
+        .unwrap()
+        .0];
+    let n_got = n_probs[0] >= 0.5;
+    let s_got = s_probs
+        .iter()
+        .enumerate()
+        .max_by(|(_, x), (_, y)| x.total_cmp(y))
+        .unwrap()
+        .0;
+    let s_score: f64 = s_probs.iter().enumerate().map(|(i, p)| i as f64 * p).sum();
+    json!({
+        "suite": suite,
+        "case": case,
+        "difficulty": "medium",
+        "status": "ok",
+        "request": {
+            "model": GEMMA,
+            "state": format!("state for {suite}/{case}"),
+            "questions": {
+                "q_choice": {
+                    "type": "choice",
+                    "instructions": "pick option",
+                    "criteria": {"a": "opt a", "b": "opt b", "c": "opt c"}
+                },
+                "q_noul": {
+                    "type": "noul",
+                    "instructions": "is valid"
+                },
+                "q_score": {
+                    "type": "score",
+                    "instructions": "rate severity",
+                    "criteria": ["low", "medium", "high"]
+                }
+            }
+        },
+        "response": {
+            "model": GEMMA,
+            "answers": {
+                "q_choice": {
+                    "type": "choice",
+                    "choice": c_got,
+                    "probabilities": {"a": c_probs[0], "b": c_probs[1], "c": c_probs[2]},
+                    "confidence": c_probs.iter().copied().fold(0.0_f64, f64::max)
+                },
+                "q_noul": {
+                    "type": "noul",
+                    "noul": n_probs[0]
+                },
+                "q_score": {
+                    "type": "score",
+                    "score": s_score,
+                    "legend": {"0": "low", "1": "medium", "2": "high"},
+                    "probabilities": {"0": s_probs[0], "1": s_probs[1], "2": s_probs[2]},
+                    "confidence": s_probs.iter().copied().fold(0.0_f64, f64::max)
+                }
+            },
+            "diagnostics": {
+                "q_choice": {
+                    "raw_label_logits": choice_logits,
+                    "coverage": 0.95,
+                    "model_sha256": prov.model_sha,
+                    "runtime_sha256": prov.runtime_sha,
+                    "prompt_version": prov.prompt_version
+                },
+                "q_noul": {
+                    "raw_label_logits": noul_logits,
+                    "coverage": 0.95,
+                    "model_sha256": prov.model_sha,
+                    "runtime_sha256": prov.runtime_sha,
+                    "prompt_version": prov.prompt_version
+                },
+                "q_score": {
+                    "raw_label_logits": score_logits,
+                    "coverage": 0.95,
+                    "model_sha256": prov.model_sha,
+                    "runtime_sha256": prov.runtime_sha,
+                    "prompt_version": prov.prompt_version
+                }
+            }
+        },
+        "outcomes": [
+            {
+                "qid": "q_choice",
+                "type": "choice",
+                "expected": "a",
+                "got": c_got,
+                "correct": c_got == "a"
+            },
+            {
+                "qid": "q_noul",
+                "type": "noul",
+                "expected": true,
+                "got": n_got,
+                "correct": n_got
+            },
+            {
+                "qid": "q_score",
+                "type": "score",
+                "expected": 2,
+                "got": s_got,
+                "correct": s_got == 2
+            }
+        ]
+    })
+}
+
+fn write_jsonl(path: &std::path::Path, rows: &[Value]) {
+    let body = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(path, body).unwrap();
+}
+
+fn reverse_object_keys(value: &mut Value) {
+    let obj = value.as_object_mut().unwrap();
+    let entries: Vec<(String, Value)> = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut reversed = Map::with_capacity(entries.len());
+    for (k, v) in entries.into_iter().rev() {
+        reversed.insert(k, v);
+    }
+    *obj = reversed;
+}
+
+#[test]
+fn paired_validation_accepts_distinct_models_and_reordering_and_rejects_mismatches() {
+    let dir = tempdir().unwrap();
+    let p_model = "1".repeat(64);
+    let p_runtime = "2".repeat(64);
+    let s_model = "3".repeat(64);
+    let s_runtime = "4".repeat(64);
+    let p_prov = ObsProvenance {
+        model_sha: &p_model,
+        runtime_sha: &p_runtime,
+        prompt_version: PROMPT_VERSION,
+    };
+    let s_prov = ObsProvenance {
+        model_sha: &s_model,
+        runtime_sha: &s_runtime,
+        prompt_version: PROMPT_VERSION,
+    };
+
+    let base_primary = vec![
+        make_multi_question_observation(
+            "s1",
+            "c1",
+            &[3.0, 0.0, -1.0],
+            &[2.0, 0.0],
+            &[-1.0, 0.0, 3.0],
+            p_prov,
+        ),
+        make_multi_question_observation(
+            "s2",
+            "c2",
+            &[0.1, 0.4, 0.0],
+            &[0.0, 1.5],
+            &[0.0, 1.0, 0.5],
+            p_prov,
+        ),
+    ];
+    let base_secondary = vec![
+        make_multi_question_observation(
+            "s1",
+            "c1",
+            &[4.0, 0.0, -1.0],
+            &[3.0, 0.0],
+            &[-1.0, 0.0, 4.0],
+            s_prov,
+        ),
+        make_multi_question_observation(
+            "s2",
+            "c2",
+            &[3.5, 0.0, -1.0],
+            &[2.5, 0.0],
+            &[-1.0, 0.0, 3.5],
+            s_prov,
+        ),
+    ];
+
+    let p0 = dir.path().join("base-p.jsonl");
+    let s0 = dir.path().join("base-s.jsonl");
+    write_jsonl(&p0, &base_primary);
+    write_jsonl(&s0, &base_secondary);
+    let (base_report, base_table) = evaluate_paired_runs(&p0, &s0, &[1, 3], 2).unwrap();
+    assert_eq!(base_report.questions, 6);
+    assert_eq!(base_report.baseline.primary_correct, 3);
+    assert_eq!(base_report.baseline.secondary_correct, 6);
+    base_table
+        .validate_provenance(&p_model, &p_runtime, PROMPT_VERSION)
+        .unwrap();
+
+    // Positive: reordering cases, request.questions keys, and outcomes on either side.
+    for side in ["primary", "secondary"] {
+        for kind in ["case-order", "question-key-order", "outcome-order"] {
+            let mut p_rows = base_primary.clone();
+            let mut s_rows = base_secondary.clone();
+            let target = if side == "primary" {
+                &mut p_rows
+            } else {
+                &mut s_rows
+            };
+            match kind {
+                "case-order" => target.reverse(),
+                "question-key-order" => reverse_object_keys(&mut target[0]["request"]["questions"]),
+                "outcome-order" => target[0]["outcomes"].as_array_mut().unwrap().reverse(),
+                _ => unreachable!(),
+            }
+            let pp = dir.path().join(format!("pos-{side}-{kind}-p.jsonl"));
+            let sp = dir.path().join(format!("pos-{side}-{kind}-s.jsonl"));
+            write_jsonl(&pp, &p_rows);
+            write_jsonl(&sp, &s_rows);
+            let (report, table) = evaluate_paired_runs(&pp, &sp, &[1, 3], 2).unwrap();
+            assert_eq!(report.questions, base_report.questions, "{side} {kind}");
+            assert_eq!(report.baseline, base_report.baseline, "{side} {kind}");
+            assert_eq!(table, base_table, "{side} {kind}");
+        }
+    }
+
+    // Negative: provenance mixing, duplicates, missing fields, and semantic/order mismatches
+    // must be rejected on BOTH primary and secondary sides.
+    let neg_cases = [
+        "mixed-model-sha",
+        "mixed-runtime-sha",
+        "mixed-prompt-version",
+        "duplicate-case",
+        "duplicate-outcome",
+        "missing-questions",
+        "empty-questions",
+        "missing-question-key",
+        "missing-outcome",
+        "missing-diagnostic",
+        "state-mismatch",
+        "rubric-mismatch",
+        "choice-criterion-order",
+        "score-criterion-order",
+        "gold-noul-mismatch",
+        "gold-choice-mismatch",
+    ];
+    for side in ["primary", "secondary"] {
+        for case_name in neg_cases {
+            let mut p_rows = base_primary.clone();
+            let mut s_rows = base_secondary.clone();
+            let target = if side == "primary" {
+                &mut p_rows
+            } else {
+                &mut s_rows
+            };
+            match case_name {
+                "mixed-model-sha" => {
+                    target[0]["response"]["diagnostics"]["q_choice"]["model_sha256"] =
+                        json!("9".repeat(64));
+                }
+                "mixed-runtime-sha" => {
+                    target[0]["response"]["diagnostics"]["q_choice"]["runtime_sha256"] =
+                        json!("8".repeat(64));
+                }
+                "mixed-prompt-version" => {
+                    target[0]["response"]["diagnostics"]["q_choice"]["prompt_version"] =
+                        json!("unridden-rubric-first-v1");
+                }
+                "duplicate-case" => {
+                    let dup = target[0].clone();
+                    target.push(dup);
+                }
+                "duplicate-outcome" => {
+                    let dup = target[0]["outcomes"][0].clone();
+                    target[0]["outcomes"].as_array_mut().unwrap().push(dup);
+                }
+                "missing-questions" => {
+                    target[0]["request"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("questions");
+                }
+                "empty-questions" => {
+                    target[0]["request"]["questions"] = json!({});
+                }
+                "missing-question-key" => {
+                    target[0]["request"]["questions"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("q_choice");
+                }
+                "missing-outcome" => {
+                    target[0]["outcomes"].as_array_mut().unwrap().pop();
+                }
+                "missing-diagnostic" => {
+                    target[0]["response"]["diagnostics"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("q_choice");
+                }
+                "state-mismatch" => {
+                    target[0]["request"]["state"] = json!("different state");
+                }
+                "rubric-mismatch" => {
+                    target[0]["request"]["questions"]["q_choice"]["instructions"] =
+                        json!("different rubric");
+                }
+                "choice-criterion-order" => {
+                    reverse_object_keys(
+                        &mut target[0]["request"]["questions"]["q_choice"]["criteria"],
+                    );
+                }
+                "score-criterion-order" => {
+                    target[0]["request"]["questions"]["q_score"]["criteria"]
+                        .as_array_mut()
+                        .unwrap()
+                        .reverse();
+                }
+                "gold-noul-mismatch" => {
+                    target[0]["outcomes"][1]["expected"] = json!(false);
+                }
+                "gold-choice-mismatch" => {
+                    target[0]["outcomes"][0]["expected"] = json!("b");
+                }
+                _ => unreachable!(),
+            }
+            let pp = dir.path().join(format!("neg-{side}-{case_name}-p.jsonl"));
+            let sp = dir.path().join(format!("neg-{side}-{case_name}-s.jsonl"));
+            write_jsonl(&pp, &p_rows);
+            write_jsonl(&sp, &s_rows);
+            assert!(
+                load_paired_questions(&pp, &sp).is_err(),
+                "expected rejection for {side} {case_name}"
+            );
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1763,5 +2213,222 @@ mod cli_tests {
             stderr.starts_with("error:") && stderr.contains("do not cover the same cases"),
             "stderr={stderr}"
         );
+
+        // Distinct primary/secondary models + invalid input leaves neither --out nor --calibration-out written.
+        let p_prov = ObsProvenance {
+            model_sha: &"1".repeat(64),
+            runtime_sha: &"2".repeat(64),
+            prompt_version: PROMPT_VERSION,
+        };
+        let s_prov = ObsProvenance {
+            model_sha: &"3".repeat(64),
+            runtime_sha: &"4".repeat(64),
+            prompt_version: PROMPT_VERSION,
+        };
+        let mut p_multi = vec![
+            make_multi_question_observation(
+                "s1",
+                "c1",
+                &[3.0, 0.0, -1.0],
+                &[2.0, 0.0],
+                &[-1.0, 0.0, 3.0],
+                p_prov,
+            ),
+            make_multi_question_observation(
+                "s2",
+                "c2",
+                &[0.1, 0.4, 0.0],
+                &[0.0, 1.5],
+                &[0.0, 1.0, 0.5],
+                p_prov,
+            ),
+        ];
+        let s_multi = vec![
+            make_multi_question_observation(
+                "s1",
+                "c1",
+                &[4.0, 0.0, -1.0],
+                &[3.0, 0.0],
+                &[-1.0, 0.0, 4.0],
+                s_prov,
+            ),
+            make_multi_question_observation(
+                "s2",
+                "c2",
+                &[3.5, 0.0, -1.0],
+                &[2.5, 0.0],
+                &[-1.0, 0.0, 3.5],
+                s_prov,
+            ),
+        ];
+        // Reversed criterion order on primary must fail before writing any output artifact.
+        reverse_object_keys(&mut p_multi[0]["request"]["questions"]["q_choice"]["criteria"]);
+        let bad_p = dir.path().join("bad-order-p.jsonl");
+        let good_s = dir.path().join("good-s.jsonl");
+        write_jsonl(&bad_p, &p_multi);
+        write_jsonl(&good_s, &s_multi);
+
+        let no_report = dir.path().join("no-write/report.json");
+        let no_cal = dir.path().join("no-write/table.json");
+        let bad_run = Command::new(sidepull_bin())
+            .args(["evaluate-gate", "--primary"])
+            .arg(&bad_p)
+            .arg("--secondary")
+            .arg(&good_s)
+            .arg("--out")
+            .arg(&no_report)
+            .arg("--calibration-out")
+            .arg(&no_cal)
+            .output()
+            .unwrap();
+        assert_eq!(bad_run.status.code(), Some(2));
+        assert!(!no_report.exists());
+        assert!(!no_cal.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_run_exact_softmax_threshold_boundaries_match_python() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let worker = root.join("worker");
+        fs::write(&worker, WORKER_SCRIPT).unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let model = root.join("model");
+        fs::write(&model, GEMMA).unwrap();
+        let model_sha = sha256_bytes(GEMMA.as_bytes());
+
+        let runtime = root.join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::write(runtime.join("lib"), b"fixture").unwrap();
+        let inventory = json!({"lib": sha256_bytes(b"fixture")});
+        let runtime_sha = sha256_bytes(inventory.to_string().as_bytes());
+        let manifest_path = root.join("build.json");
+        fs::write(
+            &manifest_path,
+            json!({
+                "schema_version": 2,
+                "executable": "worker",
+                "executable_sha256": sha256_bytes(WORKER_SCRIPT),
+                "runtime_dir": "runtime",
+                "runtime_sha256": inventory,
+                "runtime_bundle_sha256": runtime_sha,
+                "execution_mode": "full",
+                "generated_tokens": 0,
+                "callbacks_enabled": false,
+                "llama_revision": "fixture"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let table_path = root.join("table.json");
+        fs::write(
+            &table_path,
+            json!({
+                "model_sha256": model_sha,
+                "runtime_sha256": runtime_sha,
+                "prompt_version": PROMPT_VERSION,
+                "type_fallbacks": {"choice": 1.25}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Synthetic states whose SHA-256 fixture logits in worker.py are exact:
+        // "boundary-60" -> [2.0, 1.0, 3.0], coverage 0.75
+        // "boundary-10" -> [3.0, 0.0, 2.0], coverage 0.75
+        let cases = [
+            (
+                "a-high",
+                "boundary-60",
+                [2.0, 1.0, 3.0],
+                json!({"high_margin_threshold": 0.333_492_331_512_764_4_f64, "low_margin_threshold": 0.0}),
+                "accept_primary",
+                "high_calibrated_margin",
+            ),
+            (
+                "a-low",
+                "boundary-60",
+                [2.0, 1.0, 3.0],
+                json!({"high_margin_threshold": 1.0, "low_margin_threshold": 0.333_492_331_512_764_4_f64}),
+                "run_permutation_probe",
+                "borderline_margin",
+            ),
+            (
+                "b-high",
+                "boundary-10",
+                [3.0, 0.0, 2.0],
+                json!({"high_margin_threshold": 0.357_567_701_125_678_8_f64, "low_margin_threshold": 0.0}),
+                "run_permutation_probe",
+                "borderline_margin",
+            ),
+            (
+                "b-low",
+                "boundary-10",
+                [3.0, 0.0, 2.0],
+                json!({"high_margin_threshold": 1.0, "low_margin_threshold": 0.357_567_701_125_678_8_f64}),
+                "escalate",
+                "low_calibrated_margin",
+            ),
+        ];
+
+        for (label, state, expected_logits, gate_cfg, expected_action, expected_reason) in cases {
+            let input_path = root.join(format!("{label}-in.jsonl"));
+            let gate_path = root.join(format!("{label}-gate.json"));
+            let output_path = root.join(format!("{label}-out.jsonl"));
+            fs::write(
+                &input_path,
+                format!(
+                    "{}\n",
+                    json!({
+                        "state": state,
+                        "questions": {
+                            "q": {
+                                "type": "choice",
+                                "instructions": "pick",
+                                "criteria": {"a": "first", "b": "second", "c": "third"}
+                            }
+                        }
+                    })
+                ),
+            )
+            .unwrap();
+            fs::write(&gate_path, gate_cfg.to_string()).unwrap();
+
+            let out = Command::new(sidepull_bin())
+                .args(["run", "--diagnostics", "--input"])
+                .arg(&input_path)
+                .arg("--output")
+                .arg(&output_path)
+                .arg("--model-path")
+                .arg(&model)
+                .arg("--manifest")
+                .arg(&manifest_path)
+                .arg("--worker")
+                .arg(&worker)
+                .arg("--model-sha256")
+                .arg(&model_sha)
+                .arg("--calibration-table")
+                .arg(&table_path)
+                .arg("--gate-config")
+                .arg(&gate_path)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{label} stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let row: Value =
+                serde_json::from_str(fs::read_to_string(&output_path).unwrap().trim()).unwrap();
+            let diag = &row["diagnostics"]["q"];
+            assert_eq!(diag["raw_label_logits"], json!(expected_logits), "{label}");
+            assert_eq!(diag["gate"]["action"], expected_action, "{label}");
+            assert_eq!(diag["gate"]["reason"], expected_reason, "{label}");
+        }
     }
 }

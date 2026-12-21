@@ -40,10 +40,30 @@ pub(crate) fn best(p: &[f64]) -> usize {
     (1..p.len()).fold(0, |i, j| if p[j] > p[i] { j } else { i })
 }
 
+/// Neumaier compensated summation matching CPython 3.12+ float `sum()`.
+pub(crate) fn neumaier_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut c = 0.0_f64;
+    for x in values {
+        let t = sum + x;
+        if t.is_finite() {
+            if sum.abs() >= x.abs() {
+                c += (sum - t) + x;
+            } else {
+                c += (x - t) + sum;
+            }
+        } else if !sum.is_finite() || !x.is_finite() {
+            c = 0.0;
+        }
+        sum = t;
+    }
+    sum + c
+}
+
 pub(crate) fn softmax(logits: &[f64], temp: f64) -> Vec<f64> {
     let max = logits[best(logits)] / temp;
     let mut probs: Vec<_> = logits.iter().map(|x| (x / temp - max).exp()).collect();
-    let sum: f64 = probs.iter().sum();
+    let sum = neumaier_sum(probs.iter().copied());
     for p in &mut probs {
         *p /= sum
     }
@@ -162,5 +182,37 @@ impl Raw {
             "generated_tokens": 0,
             "callbacks_enabled": false
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neumaier_sum_compensates_and_preserves_nonfinite_semantics() {
+        assert_eq!(neumaier_sum(std::iter::empty()), 0.0);
+        assert_eq!(neumaier_sum([1.0, 1e-16, -1.0]), 1e-16);
+        assert_eq!(neumaier_sum([1e-16, 1.0, -1.0]), 1e-16);
+        assert_eq!(neumaier_sum([1.0, f64::INFINITY]), f64::INFINITY);
+        assert_eq!(neumaier_sum([f64::NEG_INFINITY, 1.0]), f64::NEG_INFINITY);
+        assert_eq!(neumaier_sum([1e308, 1e308]), f64::INFINITY);
+        assert!(neumaier_sum([f64::INFINITY, f64::NEG_INFINITY]).is_nan());
+        assert!(neumaier_sum([1.0, f64::NAN, 2.0]).is_nan());
+    }
+
+    #[test]
+    fn softmax_boundary_margins_match_python_neumaier_exact() {
+        let p_low = softmax(&[2.0, 1.0, 3.0], 1.25);
+        assert_eq!(margin(&p_low), 0.333_492_331_512_764_4);
+
+        let p_high = softmax(&[3.0, 0.0, 2.0], 1.25);
+        assert_eq!(margin(&p_high), 0.357_567_701_125_678_76);
+
+        let p_inc = softmax(&[0.0, 1.0, 2.0], 1.25);
+        assert_eq!(margin(&p_inc), 0.333_492_331_512_764_5);
+
+        let p_sym = softmax(&[0.0, 2.0, 0.0], 1.25);
+        assert_eq!(margin(&p_sym), 0.568_533_581_193_390_3);
     }
 }

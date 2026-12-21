@@ -26,6 +26,8 @@ pub mod semif;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod snapshots;
+#[cfg(feature = "server")]
+pub mod validate;
 
 pub use compiler::{PREPARED_VERSION, PROMPT_VERSION};
 pub use error::{Error, Result};
@@ -143,6 +145,14 @@ impl Engine {
 
     pub fn profile(&self) -> &Value {
         &self.profile
+    }
+
+    pub async fn worker_pid(&self) -> Option<u32> {
+        self.session
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|s| s.worker.pid())
     }
 
     pub fn health(&self) -> Result<Value> {
