@@ -1386,6 +1386,227 @@ fn compare_competitor_outcomes_rejects_integrity_violations_and_preserves_valid_
     assert!(err.contains("outcome type differs"), "err={err}");
 }
 
+#[test]
+fn compare_competitor_outcomes_verifies_correct_flag_consistency() {
+    let dir = tempdir().unwrap();
+
+    // Base fixture with both correct=true and correct=false across all three question types,
+    // including score boundary/tolerance rows and continuous score values.
+    let base = vec![
+        make_full_compare_row("s1", "c_true", GEMMA, "Invoice #1", (0.85, 0.15), 0.9),
+        json!({
+            "suite": "s1",
+            "case": "c_false",
+            "status": "ok",
+            "outcomes": [
+                {
+                    "qid": "q_choice_wrong",
+                    "type": "choice",
+                    "expected": "a",
+                    "got": "b",
+                    "correct": false,
+                    "confidence": 0.75,
+                    "probabilities": {"a": 0.25, "b": 0.75}
+                },
+                {
+                    "qid": "q_noul_wrong",
+                    "type": "noul",
+                    "expected": false,
+                    "got": true,
+                    "correct": false,
+                    "confidence": 0.70,
+                    "probabilities": {"true": 0.70, "false": 0.30}
+                },
+                {
+                    "qid": "q_score_tol_wrong",
+                    "type": "score",
+                    "expected": 2,
+                    "got": 1,
+                    "correct": false,
+                    "confidence": 0.55,
+                    "probabilities": {"0": 0.05, "1": 0.55, "2": 0.40},
+                    "score": 1.60,
+                    "within_tolerance": true
+                }
+            ]
+        }),
+    ];
+    let left_path = dir.path().join("left.jsonl");
+    write_jsonl_rows(&left_path, &base);
+
+    // 1. Valid self-comparison succeeds (including request-less c_false row and score within_tolerance=true with correct=false)
+    let ok_report = compare_competitor_outcomes(&left_path, &left_path, "left", "right").unwrap();
+    assert_eq!(ok_report["scored_questions"], 6);
+    assert_eq!(ok_report["both_correct"], 3);
+    assert_eq!(ok_report["both_incorrect"], 3);
+
+    // 2. Reject flipped correct: true -> false on choice, noul, score (right, left, and both sides)
+    for (tag, idx) in [("choice", 0usize), ("noul", 1usize), ("score", 2usize)] {
+        let mut flipped = base.clone();
+        flipped[0]["outcomes"][idx]["correct"] = json!(false);
+        let p = dir.path().join(format!("flip-t2f-{tag}.jsonl"));
+        write_jsonl_rows(&p, &flipped);
+
+        let err_r = compare_competitor_outcomes(&left_path, &p, "left", "right")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_r.contains("contradicts") && err_r.contains(tag),
+            "right t2f {tag}: err={err_r}"
+        );
+        let err_l = compare_competitor_outcomes(&p, &left_path, "left", "right")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_l.contains("contradicts") && err_l.contains(tag),
+            "left t2f {tag}: err={err_l}"
+        );
+        let err_both = compare_competitor_outcomes(&p, &p, "left", "right")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_both.contains("contradicts"),
+            "both t2f {tag}: err={err_both}"
+        );
+    }
+
+    // 3. Reject flipped correct: false -> true on choice, noul, score (including score with within_tolerance=true)
+    for (tag, idx) in [("choice", 0usize), ("noul", 1usize), ("score", 2usize)] {
+        let mut flipped = base.clone();
+        flipped[1]["outcomes"][idx]["correct"] = json!(true);
+        let p = dir.path().join(format!("flip-f2t-{tag}.jsonl"));
+        write_jsonl_rows(&p, &flipped);
+
+        let err_r = compare_competitor_outcomes(&left_path, &p, "left", "right")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_r.contains("contradicts") && err_r.contains(tag),
+            "right f2t {tag}: err={err_r}"
+        );
+        let err_l = compare_competitor_outcomes(&p, &left_path, "left", "right")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_l.contains("contradicts") && err_l.contains(tag),
+            "left f2t {tag}: err={err_l}"
+        );
+    }
+
+    // 4. Reject invalid got types when got is present (null, wrong scalar, float/negative score)
+    for (tag, idx, bad_got) in [
+        ("choice-null", 0usize, Value::Null),
+        ("choice-int", 0usize, json!(1)),
+        ("noul-str", 1usize, json!("true")),
+        ("score-float", 2usize, json!(2.0)),
+        ("score-neg", 2usize, json!(-1)),
+        ("score-str", 2usize, json!("2")),
+    ] {
+        let mut bad = base.clone();
+        bad[0]["outcomes"][idx]["got"] = bad_got;
+        let p = dir.path().join(format!("bad-got-{tag}.jsonl"));
+        write_jsonl_rows(&p, &bad);
+        assert!(
+            compare_competitor_outcomes(&left_path, &p, "left", "right").is_err(),
+            "expected rejection for {tag}"
+        );
+    }
+
+    // 5. Reject contradictory correct on an unshared outcome when got/expected/correct are all present
+    let mut unshared_bad = base.clone();
+    unshared_bad.push(json!({
+        "suite": "s_extra",
+        "case": "c_unshared",
+        "status": "ok",
+        "outcomes": [
+            {
+                "qid": "q_extra",
+                "type": "noul",
+                "expected": true,
+                "got": true,
+                "correct": false,
+                "confidence": 0.9,
+                "probabilities": {"true": 0.9, "false": 0.1}
+            }
+        ]
+    }));
+    let unshared_bad_path = dir.path().join("unshared-bad.jsonl");
+    write_jsonl_rows(&unshared_bad_path, &unshared_bad);
+    let err = compare_competitor_outcomes(&left_path, &unshared_bad_path, "left", "right")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("contradicts"), "unshared bad: err={err}");
+
+    // 6. Preserve valid request-less fixtures, score boundary/tolerance records, and missing got entries
+    let valid_edge_rows = vec![
+        json!({
+            "suite": "s_edge",
+            "case": "c_boundaries",
+            "status": "ok",
+            "outcomes": [
+                {
+                    "qid": "q_score_zero",
+                    "type": "score",
+                    "expected": 0,
+                    "got": 0,
+                    "correct": true,
+                    "confidence": 0.85,
+                    "probabilities": {"0": 0.85, "1": 0.10, "2": 0.05},
+                    "score": 0.20,
+                    "within_tolerance": true
+                },
+                {
+                    "qid": "q_score_continuous_rounds_away",
+                    "type": "score",
+                    "expected": 2,
+                    "got": 2,
+                    "correct": true,
+                    "confidence": 0.67,
+                    "probabilities": {"0": 0.22, "1": 0.11, "2": 0.67},
+                    "score": 1.44,
+                    "within_tolerance": true
+                },
+                {
+                    "qid": "q_score_off_by_one_within_tol",
+                    "type": "score",
+                    "expected": 1,
+                    "got": 2,
+                    "correct": false,
+                    "confidence": 0.51,
+                    "probabilities": {"0": 0.11, "1": 0.11, "2": 0.51, "3": 0.27},
+                    "score": 1.95,
+                    "within_tolerance": true
+                },
+                {
+                    "qid": "q_missing_got",
+                    "type": "choice",
+                    "expected": "approve",
+                    "correct": true,
+                    "confidence": 0.90,
+                    "probabilities": {"approve": 0.90, "reject": 0.10}
+                }
+            ]
+        }),
+        json!({
+            "suite": "s_edge",
+            "case": "c_unshared_minimal",
+            "status": "ok",
+            "outcomes": [
+                {"qid": "q_stub", "correct": true}
+            ]
+        }),
+    ];
+    let edge_left = dir.path().join("edge-left.jsonl");
+    let edge_right = dir.path().join("edge-right.jsonl");
+    write_jsonl_rows(&edge_left, &valid_edge_rows);
+    write_jsonl_rows(&edge_right, &valid_edge_rows[..1]);
+    let edge_report =
+        compare_competitor_outcomes(&edge_left, &edge_right, "left", "right").unwrap();
+    assert_eq!(edge_report["scored_questions"], 4);
+    assert_eq!(edge_report["both_correct"], 3);
+    assert_eq!(edge_report["both_incorrect"], 1);
+}
+
 // ---------------------------------------------------------------------------
 // 3. train_tuned_lens offline end-to-end tests with synthetic GGUF fixture
 // ---------------------------------------------------------------------------
@@ -4086,6 +4307,108 @@ mod cli_smoke_tests {
                 String::from_utf8_lossy(&res.stderr).starts_with("error:"),
                 "{tag}: stderr={}",
                 String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(!out.exists(), "{tag}: --out must not be written on error");
+        }
+    }
+
+    #[test]
+    fn cli_compare_competitor_outcomes_rejects_stale_correct_without_writing_output() {
+        let dir = tempdir().unwrap();
+        let rows = vec![
+            make_full_compare_row("s1", "c_true", GEMMA, "Invoice #1", (0.85, 0.15), 0.9),
+            json!({
+                "suite": "s1",
+                "case": "c_false",
+                "status": "ok",
+                "outcomes": [
+                    {
+                        "qid": "q_choice_false",
+                        "type": "choice",
+                        "expected": "a",
+                        "got": "b",
+                        "correct": false,
+                        "confidence": 0.70,
+                        "probabilities": {"a": 0.30, "b": 0.70}
+                    },
+                    {
+                        "qid": "q_noul_false",
+                        "type": "noul",
+                        "expected": true,
+                        "got": false,
+                        "correct": false,
+                        "confidence": 0.80,
+                        "probabilities": {"true": 0.20, "false": 0.80}
+                    },
+                    {
+                        "qid": "q_score_false",
+                        "type": "score",
+                        "expected": 2,
+                        "got": 1,
+                        "correct": false,
+                        "confidence": 0.60,
+                        "probabilities": {"0": 0.10, "1": 0.60, "2": 0.30},
+                        "score": 1.20,
+                        "within_tolerance": true
+                    }
+                ]
+            }),
+        ];
+        let orig_path = dir.path().join("orig.jsonl");
+        write_jsonl_rows(&orig_path, &rows);
+
+        // Positive: matching orig vs orig succeeds and writes --out
+        let ok_out = dir.path().join("ok-orig.json");
+        let ok_res = Command::new(sidepull_bin())
+            .args(["compare", "competitor-outcomes", "--left"])
+            .arg(&orig_path)
+            .arg("--right")
+            .arg(&orig_path)
+            .arg("--out")
+            .arg(&ok_out)
+            .output()
+            .unwrap();
+        assert!(
+            ok_res.status.success(),
+            "orig vs orig failed: {}",
+            String::from_utf8_lossy(&ok_res.stderr)
+        );
+        assert!(ok_out.is_file());
+
+        // Negative: flipped correct true->false and false->true across choice, noul, score
+        for (tag, row_idx, out_idx, flipped_val) in [
+            ("choice-t2f", 0usize, 0usize, false),
+            ("noul-t2f", 0usize, 1usize, false),
+            ("score-t2f", 0usize, 2usize, false),
+            ("choice-f2t", 1usize, 0usize, true),
+            ("noul-f2t", 1usize, 1usize, true),
+            ("score-f2t", 1usize, 2usize, true),
+        ] {
+            let mut flipped = rows.clone();
+            flipped[row_idx]["outcomes"][out_idx]["correct"] = json!(flipped_val);
+            let flipped_path = dir.path().join(format!("flipped-{tag}.jsonl"));
+            write_jsonl_rows(&flipped_path, &flipped);
+
+            let out = dir.path().join(format!("fail-{tag}.json"));
+            let res = Command::new(sidepull_bin())
+                .args(["compare", "competitor-outcomes", "--left"])
+                .arg(&orig_path)
+                .arg("--right")
+                .arg(&flipped_path)
+                .arg("--out")
+                .arg(&out)
+                .output()
+                .unwrap();
+            assert_eq!(
+                res.status.code(),
+                Some(2),
+                "{tag}: expected exit 2, stderr={}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            assert!(
+                stderr.starts_with("error:") && stderr.contains("contradicts"),
+                "{tag}: stderr={stderr}"
             );
             assert!(!out.exists(), "{tag}: --out must not be written on error");
         }

@@ -1008,21 +1008,76 @@ fn load_outcomes(path: &Path) -> Result<OutcomeMap> {
 }
 
 fn expected_target_key(kind: &str, expected: &Value, context: &str) -> Result<String> {
-    if kind == "noul" {
-        let flag = expected.as_bool().ok_or_else(|| {
-            CompareError::invalid(format!("{context}: noul expected must be a boolean"))
-        })?;
-        Ok(if flag { "true" } else { "false" }.to_owned())
-    } else {
-        match expected {
-            Value::String(s) => Ok(s.clone()),
-            Value::Number(n) => Ok(n.to_string()),
-            Value::Bool(b) => Ok(if *b { "True" } else { "False" }.to_owned()),
-            _ => Err(CompareError::invalid(format!(
-                "{context}: unsupported expected value {expected}"
-            ))),
+    match kind {
+        "noul" => {
+            let flag = expected.as_bool().ok_or_else(|| {
+                CompareError::invalid(format!("{context}: noul expected must be a boolean"))
+            })?;
+            Ok(if flag { "true" } else { "false" }.to_owned())
         }
+        "choice" => expected.as_str().map(str::to_owned).ok_or_else(|| {
+            CompareError::invalid(format!("{context}: choice expected must be a string"))
+        }),
+        "score" => Ok(require_u64(expected, &format!("{context}.expected"))?.to_string()),
+        other => Err(CompareError::invalid(format!(
+            "{context}: unsupported outcome type {other:?}"
+        ))),
     }
+}
+
+/// Verify that an outcome's `correct` boolean agrees with `(got, expected)` whenever
+/// `got` and `expected` are present, matching `research::score_answer` /
+/// `run_usecase_suites.py::score_answer` exact equality semantics across `choice`,
+/// `noul`, and `score` (where `score` stores argmax integer levels in `got`/`expected`,
+/// continuous expected value in `score`, and separate tolerance in `within_tolerance`).
+fn validate_outcome_correct(
+    outcome: &Map<String, Value>,
+    reported_correct: bool,
+    context: &str,
+) -> Result<()> {
+    let Some(got) = outcome.get("got") else {
+        return Ok(());
+    };
+    let Some(expected) = outcome.get("expected") else {
+        return Ok(());
+    };
+    let kind = require_str(outcome, "type", context)?;
+    let computed_correct = match kind {
+        "choice" => {
+            let exp = expected.as_str().ok_or_else(|| {
+                CompareError::invalid(format!("{context}: choice expected must be a string"))
+            })?;
+            let actual = got.as_str().ok_or_else(|| {
+                CompareError::invalid(format!("{context}: choice got must be a string"))
+            })?;
+            actual == exp
+        }
+        "noul" => {
+            let exp = expected.as_bool().ok_or_else(|| {
+                CompareError::invalid(format!("{context}: noul expected must be a boolean"))
+            })?;
+            let actual = got.as_bool().ok_or_else(|| {
+                CompareError::invalid(format!("{context}: noul got must be a boolean"))
+            })?;
+            actual == exp
+        }
+        "score" => {
+            let exp = require_u64(expected, &format!("{context}.expected"))?;
+            let actual = require_u64(got, &format!("{context}.got"))?;
+            actual == exp
+        }
+        other => {
+            return Err(CompareError::invalid(format!(
+                "{context}: unsupported outcome type {other:?}"
+            )));
+        }
+    };
+    if reported_correct != computed_correct {
+        return Err(CompareError::invalid(format!(
+            "{context}: outcome correct={reported_correct} contradicts got={got} and expected={expected} for type {kind:?}"
+        )));
+    }
+    Ok(())
 }
 
 fn side_metrics(outcomes: &[&Map<String, Value>]) -> Result<Value> {
@@ -1143,6 +1198,8 @@ pub fn compare_competitor_outcomes(
         validate_matching_outcome_gold(lhs, rhs, &ctx)?;
         let lhs_ok = require_bool(lhs, "correct", &format!("left {ctx}"))?;
         let rhs_ok = require_bool(rhs, "correct", &format!("right {ctx}"))?;
+        validate_outcome_correct(lhs, lhs_ok, &format!("left {ctx}"))?;
+        validate_outcome_correct(rhs, rhs_ok, &format!("right {ctx}"))?;
         if lhs_ok && rhs_ok {
             both_right += 1;
         } else if lhs_ok {
@@ -1191,6 +1248,20 @@ pub fn compare_competitor_outcomes(
             only_right.push(Value::Object(row));
         } else {
             both_wrong += 1;
+        }
+    }
+
+    for (side, primary, other) in [("left", &left, &right), ("right", &right, &left)] {
+        for (key, outcome) in primary {
+            if !other.contains_key(key)
+                && outcome.contains_key("got")
+                && outcome.contains_key("expected")
+                && outcome.contains_key("correct")
+            {
+                let ctx = format!("{side} ({}, {}, {})", key.0, key.1, key.2);
+                let ok = require_bool(outcome, "correct", &ctx)?;
+                validate_outcome_correct(outcome, ok, &ctx)?;
+            }
         }
     }
 
