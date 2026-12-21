@@ -191,6 +191,17 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def attestation_repository(repository: str, tag: str) -> str:
+    """Historical releases carry the GitHub identity used at signing time."""
+    if repository.casefold() == RELEASE_REPOSITORY.casefold() and tag in {
+        "v0.6.0",
+        "v0.6.1",
+        "v0.7.0",
+    }:
+        return "OttoOps/unridden"
+    return repository
+
+
 def verify_attestation(archive: Path, repository: str, *, required: bool) -> bool:
     """Ask GitHub whether it built this file. Absent `gh` is a warning."""
     if shutil.which("gh") is None:
@@ -373,7 +384,11 @@ def fetch(
             raise FetchError(
                 f"{name} hashes to {actual}, not the {expected} {CHECKSUM_FILE} records"
             )
-        attested = verify_attestation(archive, repository, required=require_attestation)
+        attested = verify_attestation(
+            archive,
+            attestation_repository(repository, tag),
+            required=require_attestation,
+        )
         install(archive, output, name=name, kind=kind, flavor=flavor)
 
     manifest = read_manifest(output / MANIFEST_NAME)
