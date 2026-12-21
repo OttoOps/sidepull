@@ -21,8 +21,9 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Standalone HTTP/UDS server (`sidepull-server`, `unridden-server`) & embedded gateway | Rust (`--features server`) | `rust/src/http.rs`, `gateway.rs`, `server.rs`, `main.rs`, `legacy.rs` | Baseline |
 | Native bundle tools (`pack`, `unpack`, `verify`) & worker fetch installer | Rust (merged via PR #88; `--features fetch`, `--features cli` -> `sidepull`) | `rust/src/bundle.rs`, `rust/src/fetch.rs`, `rust/src/cli.rs`, `rust/tests/bundle_fetch.rs` | [#80](https://github.com/OttoOps/sidepull/issues/80) (Phase 1) |
 | Operational CLI (`run`, `serve`), SemIf interchange, native v1/snapshot worker & base builders, page-cache eviction | Rust (merged via PR #89; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
-| Standalone HTTP/UDS upstream gateway, sample systemd units & Inspan transition checks | Rust (implemented; behind `server`, `sidepull gateway` behind `server,cli`) | `rust/src/harness.rs`, `rust/src/cli.rs`, `rust/tests/harness.rs`, `scripts/unridden/systemd/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
-| Offline calibration fitting, escalation gate, validation suites | Python (planned Rust) | `unridden/api/gate.py`, `scripts/unridden/` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4) |
+| Standalone HTTP/UDS upstream gateway, sample systemd units & Inspan transition checks | Rust (merged via PR #90; behind `server`, `sidepull gateway` behind `server,cli`) | `rust/src/harness.rs`, `rust/src/cli.rs`, `rust/tests/harness.rs`, `scripts/unridden/systemd/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
+| Offline calibration fitting, escalation gate & metrics (`fit-calibration`, `evaluate-gate`, `sidepull::gate`) | Rust (Phase 4a implemented; `gate` in default crate, CLI subcommands behind `cli`) | `rust/src/gate.rs`, `rust/src/calibration.rs`, `rust/src/cli.rs`, `rust/tests/gate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4a) |
+| Validation suites & parity runner (`validate_*`, `rust_parity`) | Python (Phase 4b next) | `scripts/unridden/validate_*.py`, `scripts/unridden/rust_parity.py` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b) |
 | Snapshot qualification, research tools, benchmarks | Python (planned Rust) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5) |
 | Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
@@ -32,10 +33,10 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 Embedded library consumers using `sidepull` with default features do not pull
 `clap`, `ureq`, `rustls`, `tar`, `flate2`, `rustix`, or `axum`:
 
-- default: core `Engine`, `Snapshots`, and `semif` interchange library only.
+- default: core `Engine`, `Snapshots`, `semif` interchange, and `gate` calibration/escalation library only.
 - `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
-- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
+- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
 - `server,cli`: builds the full `sidepull` binary including `sidepull serve` and `sidepull gateway` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
@@ -137,6 +138,23 @@ and Sidepull `DecisionRequest` rows, enforcing strict extra-field, nonfinite, an
 control-token checks, reporting 1-indexed JSONL error lines, refusing empty input
 and existing output files, and preserving explicit `null` values.
 
+#### SemIf-to-Glimmer
+
+`sidepull semif to-api` emits `"model": "local-gemma-unridden-v1"` by default so
+existing Gemma and Inspan paths stay undisturbed. When sending converted rows to
+a Muse Glimmer v1 server (`local-muse-glimmer-unridden-v1`), either omit `model`
+so the active server model is selected, or set `model` explicitly to
+`local-muse-glimmer-unridden-v1` (both yield identical answers, logits, and
+prompt hashes with `output_tokens: 0`):
+
+```sh
+# Option 1: omit `model` to target whichever v1 model the server is running
+jq -c 'del(.model)' API.jsonl > GLIMMER.jsonl
+
+# Option 2: pin the Muse Glimmer model id explicitly
+jq -c '.model = "local-muse-glimmer-unridden-v1"' API.jsonl > GLIMMER.jsonl
+```
+
 ### `sidepull worker build`, `build-snapshot`, and `build-base`
 
 ```sh
@@ -210,6 +228,43 @@ one-line Python rollback directly above each `ExecStart`:
 - `scripts/unridden/systemd/90-private-backend.conf`: drop-in override running `%h/.cargo/bin/sidepull serve --gpu --snapshots --no-v1 --uds %t/unridden-backend/api.sock` (rollback: `.venv/bin/python -m unridden.api.cli serve ...`), preserving `RuntimeDirectory=unridden-backend`, `RuntimeDirectoryMode=0700`, and `UMask=0077` (when paired with the drop-in, pass `--backend-uds %t/unridden-backend/api.sock` to `sidepull gateway`).
 
 Live host services under `~/.config/systemd/user/` are NOT modified automatically; operators install the compiled `--features server,cli` binary and cut over units explicitly.
+
+## Phase 4a CLI & Library: `sidepull::gate`, `fit-calibration`, and `evaluate-gate`
+
+`sidepull::gate` (exposed in the default library crate with zero new external
+dependencies) ports `unridden/api/gate.py` and the offline calibration/gate
+pipelines to Rust, sharing `TemperatureCalibrationTable`, `EscalationGateConfig`,
+and provenance checks directly with served v1 calibration (`rust/src/calibration.rs`):
+
+- **Per-bucket temperature scaling (`fit_temperature_table`)**: fits one temperature per `(question_type, option_count)` bucket via log-spaced grid + 24-iteration golden-section NLL minimization (never a single global scalar), clamps into `[1.0, 5.0]` by default with warnings on clamped or sparse (`< min_bucket_samples`) buckets, and binds provenance (`model_sha256`, `runtime_sha256`, `prompt_version`).
+- **Leave-one-suite-out cross-fitting (`cross_fit_calibrated_uncertainties`)**: calibrates each suite strictly from out-of-fold suites (falling back to 5-fold index splitting for a single suite) so held-out metrics are never circular.
+- **Metrics & permutation gate**: provides `stable_softmax`, `logit_margin`, `probability_margin`, `normalized_entropy`, `entropy_concentration`, ECE and equal-mass ECE, top-label and multi-class Brier, gold NLL, tie-group-aware `risk_coverage_curve` / AURC / `coverage_at_risk`, `evaluate_escalation_budget`, `permute_question`, `realign_probabilities`, `compare_permutation_answers`, and two-stage `evaluate_question_gate`.
+
+Both offline CLI subcommands are built into the lean `--features cli` binary
+(no `axum` or `hyper` dependencies):
+
+```sh
+# Fit a provenance-bound TemperatureCalibrationTable from observations.jsonl
+sidepull fit-calibration \
+  --observations OBSERVATIONS.jsonl \
+  --out TABLE.json \
+  [--min-bucket-samples 10]
+
+# Run leave-one-suite-out calibration and paired primary/secondary gate evaluation
+sidepull evaluate-gate \
+  --primary PRIMARY_OBSERVATIONS.jsonl \
+  --secondary SECONDARY_OBSERVATIONS.jsonl \
+  [--out REPORT.json] \
+  [--calibration-out TABLE.json]
+```
+
+- `fit-calibration` skips non-`ok` rows, requires uniform `model_sha256`/`runtime_sha256`/`prompt_version` provenance and `--diagnostics` fields, refuses an existing `--out` file, writes pretty JSON, prints the bucket summary JSON to stdout, and exits with code `2` (`error: ...` on stderr) on invalid input.
+- `evaluate-gate` aligns paired primary and secondary observation cases, runs leave-one-suite-out calibration, computes selective-prediction metrics and matched-budget escalation curves across all 9 signals (including `composite_calibrated_gate`), writes optional `--out` and `--calibration-out` JSON files, prints the summary JSON to stdout, and exits with code `2` on error.
+
+Phase 4b under [#83](https://github.com/OttoOps/sidepull/issues/83) remains next
+and covers porting the validation scripts (`validate_api_v1.py`,
+`validate_api_v2.py`, `validate_api_failures.py`, `validate_harness.py`,
+`validate_harness_automatic.py`) and `rust_parity.py`.
 
 ## Inspan transition path
 

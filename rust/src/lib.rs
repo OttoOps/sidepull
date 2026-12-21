@@ -13,6 +13,7 @@ mod compiler;
 mod error;
 #[cfg(feature = "fetch")]
 pub mod fetch;
+pub mod gate;
 #[cfg(feature = "server")]
 mod gateway;
 #[cfg(feature = "server")]

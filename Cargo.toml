@@ -58,6 +58,10 @@ name = "decisions"
 path = "rust/tests/decisions.rs"
 
 [[test]]
+name = "gate"
+path = "rust/tests/gate.rs"
+
+[[test]]
 name = "bundle_fetch"
 path = "rust/tests/bundle_fetch.rs"
 required-features = ["cli"]

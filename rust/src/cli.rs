@@ -11,6 +11,7 @@ use sidepull::{
         self, FetchOptions, RELEASE_REPOSITORY, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG,
         default_output,
     },
+    gate,
     semif::{self, SemIfDirection},
 };
 use std::{
@@ -56,6 +57,10 @@ enum Command {
     },
     /// Evict files from the Linux page cache via posix_fadvise.
     EvictCache(EvictCacheArgs),
+    /// Fit a servable per-bucket TemperatureCalibrationTable from suite observations.
+    FitCalibration(FitCalibrationArgs),
+    /// Offline leave-one-suite-out calibration and paired escalation gate evaluation.
+    EvaluateGate(EvaluateGateArgs),
 }
 
 #[derive(Args)]
@@ -339,6 +344,35 @@ struct EvictCacheArgs {
     paths: Vec<PathBuf>,
 }
 
+#[derive(Args)]
+struct FitCalibrationArgs {
+    /// observations.jsonl from run_usecase_suites.py --diagnostics.
+    #[arg(long)]
+    observations: PathBuf,
+    /// Where to write the TemperatureCalibrationTable JSON (must not exist).
+    #[arg(long)]
+    out: PathBuf,
+    /// Buckets below this fall back to the per-type temperature.
+    #[arg(long, default_value_t = 10)]
+    min_bucket_samples: usize,
+}
+
+#[derive(Args)]
+struct EvaluateGateArgs {
+    /// Primary model observations.jsonl (e.g. Gemma 4 E4B).
+    #[arg(long)]
+    primary: PathBuf,
+    /// Secondary model observations.jsonl (e.g. Gemma 4 26B-A4B).
+    #[arg(long)]
+    secondary: PathBuf,
+    /// Optional path to write full JSON evaluation report.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Optional path to write fitted TemperatureCalibrationTable JSON.
+    #[arg(long)]
+    calibration_out: Option<PathBuf>,
+}
+
 fn load_requests(path: &Path) -> Result<Vec<Value>, String> {
     let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
     let is_jsonl = path
@@ -615,6 +649,75 @@ fn run_evict_cache(args: EvictCacheArgs) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_json_pretty_exclusive<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    let rendered =
+        serde_json::to_string_pretty(value).map_err(|err| format!("JSON error: {err}"))?;
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Err("output exists; choose a new file".to_owned());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+    let outcome = (|| -> io::Result<()> {
+        file.write_all(rendered.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.flush()
+    })();
+    if let Err(err) = outcome {
+        let _ = fs::remove_file(path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+fn write_json_pretty<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    let rendered =
+        serde_json::to_string_pretty(value).map_err(|err| format!("JSON error: {err}"))?;
+    fs::write(path, format!("{rendered}\n")).map_err(|err| err.to_string())
+}
+
+fn run_fit_calibration(args: FitCalibrationArgs) -> Result<(), String> {
+    if fs::symlink_metadata(&args.out).is_ok() {
+        return Err("output exists; choose a new file".to_owned());
+    }
+    let table = gate::fit_from_observations(&args.observations, args.min_bucket_samples)
+        .map_err(|err| err.to_string())?;
+    write_json_pretty_exclusive(&args.out, &table)?;
+    let summary = gate::fit_calibration_summary(&table, &args.out);
+    let rendered =
+        serde_json::to_string_pretty(&summary).map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+fn run_evaluate_gate(args: EvaluateGateArgs) -> Result<(), String> {
+    let (report, table) =
+        gate::evaluate_paired_runs(&args.primary, &args.secondary, gate::DEFAULT_BUDGETS, 10)
+            .map_err(|err| err.to_string())?;
+    if let Some(out) = &args.out {
+        write_json_pretty(out, &report)?;
+    }
+    if let Some(calibration_out) = &args.calibration_out {
+        write_json_pretty(calibration_out, &table)?;
+    }
+    let rendered = serde_json::to_string_pretty(&report.summary())
+        .map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let outcome = match cli.command {
@@ -632,6 +735,8 @@ fn main() -> ExitCode {
         },
         Command::Bundle { command } => run_bundle(command),
         Command::EvictCache(args) => run_evict_cache(args),
+        Command::FitCalibration(args) => run_fit_calibration(args),
+        Command::EvaluateGate(args) => run_evaluate_gate(args),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
