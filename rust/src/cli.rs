@@ -39,6 +39,9 @@ enum Command {
     /// Serve the Sidepull HTTP/UDS API.
     #[cfg(feature = "server")]
     Serve(Box<sidepull::server::ServerArgs>),
+    /// Serve the standalone HTTP/UDS context gateway without loading a model.
+    #[cfg(feature = "server")]
+    Gateway(Box<sidepull::harness::GatewayArgs>),
     /// Convert JSONL between SemIf rows and Sidepull DecisionRequest rows.
     Semif(SemifArgs),
     /// Fetch or build the native worker and its llama.cpp base runtime.
@@ -463,6 +466,17 @@ fn run_serve(args: sidepull::server::ServerArgs) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+#[cfg(feature = "server")]
+fn run_gateway(args: sidepull::harness::GatewayArgs) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    runtime
+        .block_on(sidepull::harness::run_gateway(args))
+        .map_err(|err| err.to_string())
+}
+
 fn run_semif(args: SemifArgs) -> Result<(), String> {
     semif::convert_jsonl(args.direction.into(), &args.input, &args.output)
         .map(|_| ())
@@ -607,6 +621,8 @@ fn main() -> ExitCode {
         Command::Run(args) => run_decisions(args),
         #[cfg(feature = "server")]
         Command::Serve(args) => run_serve(*args),
+        #[cfg(feature = "server")]
+        Command::Gateway(args) => run_gateway(*args),
         Command::Semif(args) => run_semif(args),
         Command::Worker { command } => match command {
             WorkerCommand::Fetch(args) => run_worker_fetch(args),

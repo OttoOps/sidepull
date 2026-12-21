@@ -13,7 +13,17 @@ autotests = false
 autobenches = false
 
 [features]
-server = ["dep:axum", "dep:clap", "tokio/net", "tokio/signal", "tokio/rt-multi-thread"]
+server = [
+    "dep:axum",
+    "dep:clap",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:ureq",
+    "tokio/net",
+    "tokio/signal",
+    "tokio/rt-multi-thread",
+]
 fetch = ["dep:flate2", "dep:rustix", "dep:tar", "dep:tempfile", "dep:ureq"]
 cli = ["fetch", "dep:clap"]
 
@@ -57,11 +67,19 @@ name = "cli_builder"
 path = "rust/tests/cli_builder.rs"
 required-features = ["cli"]
 
+[[test]]
+name = "harness"
+path = "rust/tests/harness.rs"
+required-features = ["server"]
+
 [dependencies]
 base64 = "0.22"
 axum = {version = "0.8", optional = true}
 clap = {version = "4", features = ["derive"], optional = true}
 flate2 = {version = "1", optional = true}
+http-body-util = {version = "0.1", optional = true}
+hyper = {version = "1", features = ["client", "http1"], optional = true}
+hyper-util = {version = "0.1", features = ["tokio"], optional = true}
 rustix = {version = "1", features = ["fs"], optional = true}
 serde = {version = "1", features = ["derive"]}
 serde_json = {version = "1", features = ["preserve_order","float_roundtrip"]}
