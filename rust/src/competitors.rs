@@ -35,7 +35,7 @@
 use crate::{
     compare::{CompareError, auroc},
     compiler::render,
-    gate::GateError,
+    gate::{GateError, observation_questions_match, parse_observation_question},
     mapping::{best, neumaier_sum},
     research::{
         Gold, ResearchError, Suite, SuiteCase, SuiteOutcome, SuiteRankOutcome, build_suite_summary,
@@ -598,6 +598,60 @@ fn require_case_questions(case: &SuiteCase) -> Result<&Map<String, Value>> {
         })
 }
 
+fn validate_archived_request(case: &SuiteCase, archived_request: &Value) -> Result<()> {
+    let archived_obj = archived_request
+        .as_object()
+        .ok_or_else(|| CompetitorError::request_failed("recorded request must be a JSON object"))?;
+    let expected_state = case.request.get("state").ok_or_else(|| {
+        CompetitorError::config(format!("case {:?} missing request.state", case.name))
+    })?;
+    let Some(archived_state) = archived_obj.get("state") else {
+        return Err(CompetitorError::request_failed(
+            "recorded request missing state",
+        ));
+    };
+    if archived_state != expected_state {
+        return Err(CompetitorError::request_failed(
+            "recorded request.state does not match suite case",
+        ));
+    }
+    let expected_questions = require_case_questions(case)?;
+    let archived_questions = archived_obj
+        .get("questions")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            CompetitorError::request_failed("recorded request missing questions object")
+        })?;
+    if archived_questions.len() != expected_questions.len()
+        || !expected_questions
+            .keys()
+            .all(|qid| archived_questions.contains_key(qid))
+    {
+        return Err(CompetitorError::request_failed(
+            "recorded request.questions keys do not match suite case",
+        ));
+    }
+    for (qid, expected_q) in expected_questions {
+        let archived_q = &archived_questions[qid];
+        let expected_ctx = format!("suite case {:?} qid {qid:?}", case.name);
+        let archived_ctx = format!("recorded case {:?} qid {qid:?}", case.name);
+        let (expected_parsed, expected_keys) =
+            parse_observation_question(expected_q, &expected_ctx)
+                .map_err(|err| CompetitorError::config(err.to_string()))?;
+        let (archived_parsed, archived_keys) =
+            parse_observation_question(archived_q, &archived_ctx)
+                .map_err(|err| CompetitorError::request_failed(err.to_string()))?;
+        if !observation_questions_match(&expected_parsed, &archived_parsed)
+            || expected_keys != archived_keys
+        {
+            return Err(CompetitorError::request_failed(format!(
+                "recorded request question {qid:?} does not match suite case"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn require_finite_prob_in_unit_interval(value: Option<&Value>, context: &str) -> Result<f64> {
     let num = value
         .and_then(Value::as_f64)
@@ -718,6 +772,16 @@ pub fn map_kev_answers(
         .get("answers")
         .and_then(Value::as_object)
         .ok_or_else(|| CompetitorError::request_failed("response has no answers object"))?;
+    let extra_qids: Vec<&str> = served
+        .keys()
+        .map(String::as_str)
+        .filter(|qid| !questions.contains_key(*qid))
+        .collect();
+    if !extra_qids.is_empty() {
+        return Err(CompetitorError::request_failed(format!(
+            "response contains unexpected answer keys {extra_qids:?}"
+        )));
+    }
 
     let mut answers = Map::with_capacity(questions.len());
     let mut diagnostics = Map::with_capacity(questions.len());
@@ -788,18 +852,24 @@ pub fn map_kev_answers(
                     "{qid:?}: probabilities missing {missing:?}"
                 )));
             }
+            let expected_keys: HashSet<&str> = keys.iter().map(String::as_str).collect();
+            let extra: Vec<&str> = reported
+                .keys()
+                .map(String::as_str)
+                .filter(|k| !expected_keys.contains(*k))
+                .collect();
+            if !extra.is_empty() {
+                return Err(CompetitorError::request_failed(format!(
+                    "{qid:?}: probabilities contain unexpected keys {extra:?}"
+                )));
+            }
             let mut raw_values = Vec::with_capacity(keys.len());
             let mut reported_map = Map::with_capacity(keys.len());
             for key in &keys {
-                let val = reported
-                    .get(key)
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| {
-                        CompetitorError::request_failed(format!(
-                            "{qid:?}: non-finite probability for {key:?}"
-                        ))
-                    })?;
+                let val = require_finite_prob_in_unit_interval(
+                    reported.get(key),
+                    &format!("{qid:?}: probability {key:?}"),
+                )?;
                 raw_values.push(val);
                 reported_map.insert(key.clone(), json!(val));
             }
@@ -1307,23 +1377,34 @@ pub fn run_competitor_kev_offline(options: &CompetitorKevOptions) -> Result<Valu
                     .to_owned();
                 Err((err_msg, row.get("raw_response").cloned()))
             } else {
-                let raw_body_res = if let Some(body) = row.get("body") {
-                    Ok(body.clone())
-                } else if let Some(raw_resp) = row.get("raw_response") {
-                    Ok(raw_resp.clone())
-                } else if let Some(resp_obj) = row.get("response").and_then(Value::as_object) {
-                    reconstruct_raw_kev_body_from_observation(resp_obj)
-                } else {
-                    Err(CompetitorError::request_failed(
-                        "recorded Kev row missing body or response",
-                    ))
+                let req_check = match row.get("request") {
+                    Some(archived_req) => validate_archived_request(case, archived_req),
+                    None => Ok(()),
                 };
-                match raw_body_res {
+                match req_check {
                     Err(err) => Err((format!("RequestFailed: {err}"), None)),
-                    Ok(body) => match map_kev_answers(case, &body) {
-                        Ok((answers, diagnostics)) => Ok((body, answers, diagnostics)),
-                        Err(err) => Err((format!("RequestFailed: {err}"), Some(body))),
-                    },
+                    Ok(()) => {
+                        let raw_body_res = if let Some(body) = row.get("body") {
+                            Ok(body.clone())
+                        } else if let Some(raw_resp) = row.get("raw_response") {
+                            Ok(raw_resp.clone())
+                        } else if let Some(resp_obj) =
+                            row.get("response").and_then(Value::as_object)
+                        {
+                            reconstruct_raw_kev_body_from_observation(resp_obj)
+                        } else {
+                            Err(CompetitorError::request_failed(
+                                "recorded Kev row missing body or response",
+                            ))
+                        };
+                        match raw_body_res {
+                            Err(err) => Err((format!("RequestFailed: {err}"), None)),
+                            Ok(body) => match map_kev_answers(case, &body) {
+                                Ok((answers, diagnostics)) => Ok((body, answers, diagnostics)),
+                                Err(err) => Err((format!("RequestFailed: {err}"), Some(body))),
+                            },
+                        }
+                    }
                 }
             };
             acc.record_case(
@@ -1620,6 +1701,16 @@ pub fn map_laya_answers(
         .get("answers")
         .and_then(Value::as_object)
         .ok_or_else(|| CompetitorError::request_failed("response has no answers object"))?;
+    let extra_qids: Vec<&str> = served
+        .keys()
+        .map(String::as_str)
+        .filter(|qid| !questions.contains_key(*qid))
+        .collect();
+    if !extra_qids.is_empty() {
+        return Err(CompetitorError::request_failed(format!(
+            "response contains unexpected answer keys {extra_qids:?}"
+        )));
+    }
 
     let mut answers = Map::with_capacity(questions.len());
     let mut diagnostics = Map::with_capacity(questions.len());
@@ -1686,18 +1777,24 @@ pub fn map_laya_answers(
                     "{qid:?}: probabilities missing {missing:?}"
                 )));
             }
+            let expected_keys: HashSet<&str> = keys.iter().map(String::as_str).collect();
+            let extra: Vec<&str> = distribution
+                .keys()
+                .map(String::as_str)
+                .filter(|k| !expected_keys.contains(*k))
+                .collect();
+            if !extra.is_empty() {
+                return Err(CompetitorError::request_failed(format!(
+                    "{qid:?}: probabilities contain unexpected keys {extra:?}"
+                )));
+            }
             let mut probs = Vec::with_capacity(keys.len());
             let mut reported_map = Map::with_capacity(keys.len());
             for key in &keys {
-                let val = distribution
-                    .get(key)
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .ok_or_else(|| {
-                        CompetitorError::request_failed(format!(
-                            "{qid:?}: invalid probability for {key:?}"
-                        ))
-                    })?;
+                let val = require_finite_prob_in_unit_interval(
+                    distribution.get(key),
+                    &format!("{qid:?}: probability {key:?}"),
+                )?;
                 probs.push(val);
                 reported_map.insert(key.clone(), json!(val));
             }
@@ -2042,23 +2139,34 @@ pub fn run_competitor_laya_import(options: &CompetitorLayaImportOptions) -> Resu
                     .to_owned();
                 Err((err_msg, row.get("raw_response").cloned()))
             } else {
-                let raw_body_res = if let Some(body) = row.get("body") {
-                    Ok(body.clone())
-                } else if let Some(raw_resp) = row.get("raw_response") {
-                    Ok(raw_resp.clone())
-                } else if let Some(resp_obj) = row.get("response").and_then(Value::as_object) {
-                    reconstruct_raw_laya_body_from_observation(resp_obj)
-                } else {
-                    Err(CompetitorError::request_failed(
-                        "recorded Laya row missing body or response",
-                    ))
+                let req_check = match row.get("request") {
+                    Some(archived_req) => validate_archived_request(case, archived_req),
+                    None => Ok(()),
                 };
-                match raw_body_res {
+                match req_check {
                     Err(err) => Err((format!("RequestFailed: {err}"), None)),
-                    Ok(body) => match map_laya_answers(case, &body) {
-                        Ok((answers, diagnostics)) => Ok((body, answers, diagnostics)),
-                        Err(err) => Err((format!("RequestFailed: {err}"), Some(body))),
-                    },
+                    Ok(()) => {
+                        let raw_body_res = if let Some(body) = row.get("body") {
+                            Ok(body.clone())
+                        } else if let Some(raw_resp) = row.get("raw_response") {
+                            Ok(raw_resp.clone())
+                        } else if let Some(resp_obj) =
+                            row.get("response").and_then(Value::as_object)
+                        {
+                            reconstruct_raw_laya_body_from_observation(resp_obj)
+                        } else {
+                            Err(CompetitorError::request_failed(
+                                "recorded Laya row missing body or response",
+                            ))
+                        };
+                        match raw_body_res {
+                            Err(err) => Err((format!("RequestFailed: {err}"), None)),
+                            Ok(body) => match map_laya_answers(case, &body) {
+                                Ok((answers, diagnostics)) => Ok((body, answers, diagnostics)),
+                                Err(err) => Err((format!("RequestFailed: {err}"), Some(body))),
+                            },
+                        }
+                    }
                 }
             };
 
@@ -2454,6 +2562,12 @@ pub fn map_so1_answers(
     mode: So1Mode,
 ) -> Result<So1MappedAnswers> {
     let questions = require_case_questions(case)?;
+    if questions.is_empty() {
+        return Err(CompetitorError::config(format!(
+            "case {:?} has no questions",
+            case.name
+        )));
+    }
     if decisions.len() != questions.len() {
         return Err(CompetitorError::request_failed(format!(
             "so1 returned {} decisions for {} questions",
@@ -2509,6 +2623,21 @@ pub fn map_so1_answers(
                 "so1 {mode} call sequence {seq} readout count mismatch (expected {expected_per_seq})"
             )));
         }
+        let prompt_len = call.prompt_tokens[seq];
+        let mut previous = 0u64;
+        for (order, &position) in call.positions[seq].iter().enumerate() {
+            if position >= prompt_len {
+                return Err(CompetitorError::request_failed(format!(
+                    "so1 {mode} call sequence {seq} readout position {position} is not < prompt_tokens {prompt_len}"
+                )));
+            }
+            if order > 0 && position <= previous {
+                return Err(CompetitorError::request_failed(format!(
+                    "so1 {mode} call sequence {seq} readout positions must be strictly ascending ({position} <= {previous})"
+                )));
+            }
+            previous = position;
+        }
     }
 
     let letters: Vec<char> = SO1_LETTERS.chars().collect();
@@ -2543,10 +2672,10 @@ pub fn map_so1_answers(
         if !decision
             .probabilities
             .iter()
-            .all(|v| v.is_finite() && *v >= 0.0)
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
         {
             return Err(CompetitorError::request_failed(format!(
-                "{qid:?}: probabilities must be finite and nonnegative"
+                "{qid:?}: probabilities must be finite and in [0, 1]"
             )));
         }
         let total = neumaier_sum(decision.probabilities.iter().copied());
@@ -2681,6 +2810,62 @@ pub fn map_so1_answers(
     Ok((answers, diagnostics, input_tokens))
 }
 
+fn validate_so1_recorded_questions(
+    recorded_questions: &Value,
+    expected: &[So1Choice],
+) -> Result<()> {
+    let items = recorded_questions.as_array().ok_or_else(|| {
+        CompetitorError::request_failed("recorded SO1 questions must be an array")
+    })?;
+    if items.len() != expected.len() {
+        return Err(CompetitorError::request_failed(format!(
+            "recorded SO1 questions length {} != expected {}",
+            items.len(),
+            expected.len()
+        )));
+    }
+    for (idx, (item, exp)) in items.iter().zip(expected.iter()).enumerate() {
+        let obj = item.as_object().ok_or_else(|| {
+            CompetitorError::request_failed(format!(
+                "recorded SO1 questions[{idx}] must be a JSON object"
+            ))
+        })?;
+        if obj.len() != 2 {
+            return Err(CompetitorError::request_failed(format!(
+                "recorded SO1 questions[{idx}] must contain only question and options"
+            )));
+        }
+        let q_text = obj.get("question").and_then(Value::as_str).ok_or_else(|| {
+            CompetitorError::request_failed(format!(
+                "recorded SO1 questions[{idx}] missing string question"
+            ))
+        })?;
+        let opts_arr = obj
+            .get("options")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                CompetitorError::request_failed(format!(
+                    "recorded SO1 questions[{idx}] missing options array"
+                ))
+            })?;
+        let mut opts = Vec::with_capacity(opts_arr.len());
+        for (opt_idx, opt) in opts_arr.iter().enumerate() {
+            let s = opt.as_str().ok_or_else(|| {
+                CompetitorError::request_failed(format!(
+                    "recorded SO1 questions[{idx}].options[{opt_idx}] must be a string"
+                ))
+            })?;
+            opts.push(s.to_owned());
+        }
+        if q_text != exp.question || opts != exp.options {
+            return Err(CompetitorError::request_failed(format!(
+                "recorded SO1 questions[{idx}] does not match mapped suite question"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Options for `sidepull bench competitor-so1-import`.
 #[derive(Clone, Debug)]
 pub struct CompetitorSo1ImportOptions {
@@ -2813,6 +2998,9 @@ pub fn run_competitor_so1_import(options: &CompetitorSo1ImportOptions) -> Result
                 Err(err_msg)
             } else {
                 let parsed: Result<(Vec<So1Decision>, So1Call)> = (|| {
+                    if let Some(recorded_qs) = row.get("questions") {
+                        validate_so1_recorded_questions(recorded_qs, &so1_questions)?;
+                    }
                     let dec_val = row.get("decisions").ok_or_else(|| {
                         CompetitorError::request_failed("recorded SO1 row missing decisions")
                     })?;

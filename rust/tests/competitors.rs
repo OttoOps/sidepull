@@ -1166,6 +1166,414 @@ fn so1_import_end_to_end_both_layouts_and_mode_mismatch_guard() {
     assert_eq!(extras_list[1]["input_tokens"], 134 + 59);
 }
 
+#[test]
+fn kev_and_laya_import_validate_archived_requests_qids_labels_and_probability_bounds() {
+    let tmp = tempdir().unwrap();
+    let suite_path = write_synthetic_suite(tmp.path());
+    let suites = load_suites(std::slice::from_ref(&suite_path)).unwrap();
+    let case_alpha = &suites[0].cases[0];
+    let case_beta = &suites[0].cases[1];
+
+    // Direct map_* checks: extra qid, extra label, and out-of-range probabilities (> 1.0 or < 0.0)
+    // must be rejected BEFORE Kev renormalization.
+    let mut kev_extra_qid = kev_body_alpha();
+    kev_extra_qid["answers"]["unknown"] = kev_body_alpha()["answers"]["has_tax"].clone();
+    assert!(map_kev_answers(case_alpha, &kev_extra_qid).is_err());
+
+    let mut kev_extra_label = kev_body_alpha();
+    kev_extra_label["answers"]["amount"]["probabilities"]["unknown"] = json!(0.1);
+    assert!(map_kev_answers(case_alpha, &kev_extra_label).is_err());
+
+    let mut kev_large_prob = kev_body_alpha();
+    kev_large_prob["answers"]["amount"]["probabilities"]["none"] = json!(2.0);
+    assert!(map_kev_answers(case_alpha, &kev_large_prob).is_err());
+
+    let mut kev_neg_prob = kev_body_alpha();
+    kev_neg_prob["answers"]["amount"]["probabilities"]["none"] = json!(-0.2);
+    assert!(map_kev_answers(case_alpha, &kev_neg_prob).is_err());
+
+    // Kev two-decimal rounding summing to 1.01 with each entry in [0.0, 1.0] remains valid
+    let mut kev_rounded_up = kev_body_alpha();
+    kev_rounded_up["answers"]["amount"]["probabilities"] =
+        json!({"100": 0.51, "10": 0.0, "110": 0.50, "none": 0.0});
+    let (rounded_ans, rounded_diag) = map_kev_answers(case_alpha, &kev_rounded_up).unwrap();
+    approx(
+        rounded_ans["amount"]["probabilities"]["100"]
+            .as_f64()
+            .unwrap(),
+        0.51 / 1.01,
+        1e-15,
+    );
+    approx(
+        rounded_diag["amount"]["reported_probabilities"]["100"]
+            .as_f64()
+            .unwrap(),
+        0.51,
+        1e-15,
+    );
+
+    let mut laya_extra_qid = laya_body_alpha();
+    laya_extra_qid["answers"]["unknown"] = laya_body_alpha()["answers"]["has_tax"].clone();
+    assert!(map_laya_answers(case_alpha, &laya_extra_qid).is_err());
+
+    let mut laya_extra_label = laya_body_alpha();
+    laya_extra_label["answers"]["amount"]["probabilities"]["unknown"] = json!(0.0);
+    assert!(map_laya_answers(case_alpha, &laya_extra_label).is_err());
+
+    let mut laya_above_one = laya_body_alpha();
+    laya_above_one["answers"]["amount"]["probabilities"] =
+        json!({"100": 0.0, "10": 0.0, "110": 1.005, "none": 0.0});
+    assert!(map_laya_answers(case_alpha, &laya_above_one).is_err());
+
+    // Helper to build a single-case suite so every bad variant can be checked for zero scored outcomes
+    let one_case_suite_path = tmp.path().join("one-case-suite.json");
+    let mut full_suite: Value =
+        serde_json::from_str(&fs::read_to_string(&suite_path).unwrap()).unwrap();
+    full_suite["cases"] = json!([full_suite["cases"][0]]);
+    fs::write(
+        &one_case_suite_path,
+        serde_json::to_string_pretty(&full_suite).unwrap(),
+    )
+    .unwrap();
+
+    // Valid archived request: different model name + explicit null criteria on noul where suite omitted it
+    let mut valid_archived_req = case_alpha.request.clone();
+    valid_archived_req["model"] = json!("archived-different-model-v9");
+    valid_archived_req["questions"]["is_overdue"]["criteria"] = Value::Null;
+
+    let mut valid_archived_req_beta = case_beta.request.clone();
+    valid_archived_req_beta["model"] = json!("archived-different-model-v9");
+    valid_archived_req_beta["questions"]["carrier_known"]["criteria"] =
+        json!({"true": null, "false": null});
+
+    for (kind, body_a, body_b) in [
+        ("kev", kev_body_alpha(), kev_body_beta()),
+        ("laya", laya_body_alpha(), laya_body_beta()),
+    ] {
+        // 1. Valid archived requests (with different model and null optional criteria) succeed
+        let valid_path = tmp.path().join(format!("{kind}-valid-archived.jsonl"));
+        fs::write(
+            &valid_path,
+            format!(
+                "{}\n{}\n",
+                json!({
+                    "suite": "synthetic-competitor-suite",
+                    "case": "case-alpha",
+                    "request": valid_archived_req,
+                    "body": body_a,
+                }),
+                json!({
+                    "suite": "synthetic-competitor-suite",
+                    "case": "case-beta",
+                    "request": valid_archived_req_beta,
+                    "body": body_b,
+                }),
+            ),
+        )
+        .unwrap();
+        let valid_out = tmp.path().join(format!("{kind}-valid-archived-out"));
+        let ok_res = if kind == "kev" {
+            run_competitor_kev_offline(&CompetitorKevOptions {
+                suites: vec![suite_path.clone()],
+                out: Some(valid_out),
+                responses: Some(valid_path),
+                ..CompetitorKevOptions::default()
+            })
+            .unwrap()
+        } else {
+            run_competitor_laya_import(&CompetitorLayaImportOptions {
+                suites: vec![suite_path.clone()],
+                responses: valid_path,
+                out: valid_out,
+                checkpoint: "typed-decisions".to_owned(),
+                reference: None,
+                provenance: None,
+            })
+            .unwrap()
+        };
+        assert_eq!(ok_res["summary"]["totals"]["scored_questions"], 6);
+        assert_eq!(ok_res["summary"]["totals"]["errored_cases"], 0);
+
+        // 2. Corrupted archived requests and malformed bodies record error with ZERO scored outcomes
+        let base_row = json!({
+            "suite": "synthetic-competitor-suite",
+            "case": "case-alpha",
+            "request": valid_archived_req,
+            "body": body_a,
+        });
+        let mutations: Vec<(&str, Value)> = vec![
+            ("wrong-state", {
+                let mut r = base_row.clone();
+                r["request"]["state"] = json!("completely different invoice state");
+                r
+            }),
+            ("wrong-instruction", {
+                let mut r = base_row.clone();
+                r["request"]["questions"]["amount"]["instructions"] =
+                    json!("choose a different field");
+                r
+            }),
+            ("wrong-qid", {
+                let mut r = base_row.clone();
+                r["request"]["questions"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("clarity");
+                r
+            }),
+            ("extra-archived-qid", {
+                let mut r = base_row.clone();
+                r["request"]["questions"]["extra"] =
+                    r["request"]["questions"]["is_overdue"].clone();
+                r
+            }),
+            ("wrong-criteria", {
+                let mut r = base_row.clone();
+                r["request"]["questions"]["amount"]["criteria"]["none"] =
+                    json!("changed label meaning");
+                r
+            }),
+            ("non-object-request", {
+                let mut r = base_row.clone();
+                r["request"] = Value::Null;
+                r
+            }),
+            ("large-prob", {
+                let mut r = base_row.clone();
+                r["body"]["answers"]["amount"]["probabilities"]["none"] = json!(2.0);
+                r
+            }),
+            ("negative-prob", {
+                let mut r = base_row.clone();
+                r["body"]["answers"]["amount"]["probabilities"]["none"] = json!(-0.2);
+                r
+            }),
+            ("extra-label", {
+                let mut r = base_row.clone();
+                r["body"]["answers"]["amount"]["probabilities"]["unknown"] = json!(0.5);
+                r
+            }),
+            ("extra-qid", {
+                let mut r = base_row.clone();
+                r["body"]["answers"]["unknown"] = r["body"]["answers"]["has_tax"].clone();
+                r
+            }),
+        ];
+
+        for (tag, bad_row) in mutations {
+            let bad_path = tmp.path().join(format!("{kind}-{tag}.jsonl"));
+            fs::write(
+                &bad_path,
+                format!("{}\n", serde_json::to_string(&bad_row).unwrap()),
+            )
+            .unwrap();
+            let bad_out = tmp.path().join(format!("{kind}-{tag}-out"));
+            let res = if kind == "kev" {
+                run_competitor_kev_offline(&CompetitorKevOptions {
+                    suites: vec![one_case_suite_path.clone()],
+                    out: Some(bad_out.clone()),
+                    responses: Some(bad_path),
+                    ..CompetitorKevOptions::default()
+                })
+            } else {
+                run_competitor_laya_import(&CompetitorLayaImportOptions {
+                    suites: vec![one_case_suite_path.clone()],
+                    responses: bad_path,
+                    out: bad_out.clone(),
+                    checkpoint: "typed-decisions".to_owned(),
+                    reference: None,
+                    provenance: None,
+                })
+            };
+            let report = res.unwrap_or_else(|err| {
+                panic!("expected per-case error record for {kind}/{tag}, got Err({err})")
+            });
+            assert_eq!(
+                report["summary"]["totals"]["scored_questions"], 0,
+                "{kind}/{tag} scored nonzero outcomes"
+            );
+            assert_eq!(
+                report["summary"]["totals"]["errored_cases"], 1,
+                "{kind}/{tag} did not record errored case"
+            );
+            let obs_line = fs::read_to_string(bad_out.join("observations.jsonl")).unwrap();
+            let obs: Value = serde_json::from_str(obs_line.trim()).unwrap();
+            assert_eq!(obs["status"], "error", "{kind}/{tag} status must be error");
+            assert!(
+                obs.get("outcomes").is_none(),
+                "{kind}/{tag} must not emit outcomes"
+            );
+        }
+    }
+}
+
+#[test]
+fn so1_import_validates_recorded_questions_and_readout_positions() {
+    let tmp = tempdir().unwrap();
+    let suite_path = write_synthetic_suite(tmp.path());
+    let suites = load_suites(std::slice::from_ref(&suite_path)).unwrap();
+    let case_alpha = &suites[0].cases[0];
+
+    let one_case_suite_path = tmp.path().join("so1-one-case.json");
+    let mut full_suite: Value =
+        serde_json::from_str(&fs::read_to_string(&suite_path).unwrap()).unwrap();
+    full_suite["cases"] = json!([full_suite["cases"][0]]);
+    fs::write(
+        &one_case_suite_path,
+        serde_json::to_string_pretty(&full_suite).unwrap(),
+    )
+    .unwrap();
+
+    let expected_so1_qs: Vec<Value> = case_alpha.request["questions"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|q| serde_json::to_value(so1_question(q).unwrap()).unwrap())
+        .collect();
+
+    for mode in [So1Mode::Separate, So1Mode::Packed] {
+        let (a_dec, a_call, _, _) = make_so1_case_data(mode);
+
+        // Direct map_so1_answers position boundary checks: position == prompt_tokens and > prompt_tokens
+        let mut eq_call = a_call.clone();
+        eq_call.positions[0][0] = eq_call.prompt_tokens[0];
+        assert!(map_so1_answers(case_alpha, &a_dec, &eq_call, mode).is_err());
+
+        let mut far_call = a_call.clone();
+        far_call.positions[0][0] = 1_000_000;
+        assert!(map_so1_answers(case_alpha, &a_dec, &far_call, mode).is_err());
+
+        if mode == So1Mode::Packed {
+            let mut dup_call = a_call.clone();
+            dup_call.positions[0][0] = dup_call.positions[0][1];
+            assert!(map_so1_answers(case_alpha, &a_dec, &dup_call, mode).is_err());
+
+            let mut desc_call = a_call.clone();
+            desc_call.positions[0].swap(0, 1);
+            assert!(map_so1_answers(case_alpha, &a_dec, &desc_call, mode).is_err());
+        }
+
+        // Valid row with matching ordered row.questions succeeds
+        let base_row = json!({
+            "suite": "synthetic-competitor-suite",
+            "case": "case-alpha",
+            "mode": mode.as_str(),
+            "questions": expected_so1_qs,
+            "decisions": a_dec,
+            "call": a_call,
+        });
+        let valid_path = tmp
+            .path()
+            .join(format!("so1-{}-valid.jsonl", mode.as_str()));
+        fs::write(
+            &valid_path,
+            format!("{}\n", serde_json::to_string(&base_row).unwrap()),
+        )
+        .unwrap();
+        let valid_out = tmp.path().join(format!("so1-{}-valid-out", mode.as_str()));
+        let ok = run_competitor_so1_import(&CompetitorSo1ImportOptions {
+            suites: vec![one_case_suite_path.clone()],
+            responses: valid_path,
+            mode,
+            out: valid_out,
+            reference: None,
+            provenance: None,
+        })
+        .unwrap();
+        assert_eq!(ok["summary"]["totals"]["scored_questions"], 4);
+        assert_eq!(ok["summary"]["totals"]["errored_cases"], 0);
+
+        let mut mutations: Vec<(&str, Value)> = vec![
+            ("stale-question", {
+                let mut r = base_row.clone();
+                r["questions"][0]["question"] = json!("different prompt");
+                r
+            }),
+            ("changed-option", {
+                let mut r = base_row.clone();
+                r["questions"][0]["options"][0] = json!("100 - Mutated option");
+                r
+            }),
+            ("reordered-questions", {
+                let mut r = base_row.clone();
+                r["questions"].as_array_mut().unwrap().reverse();
+                r
+            }),
+            ("impossible-position", {
+                let mut r = base_row.clone();
+                r["call"]["positions"][0][0] = json!(1_000_000);
+                r
+            }),
+            ("boundary-position", {
+                let mut r = base_row.clone();
+                let ptok = r["call"]["prompt_tokens"][0].clone();
+                r["call"]["positions"][0][0] = ptok;
+                r
+            }),
+        ];
+        if mode == So1Mode::Packed {
+            mutations.push(("duplicate-position", {
+                let mut r = base_row.clone();
+                let second = r["call"]["positions"][0][1].clone();
+                r["call"]["positions"][0][0] = second;
+                r
+            }));
+            mutations.push(("descending-position", {
+                let mut r = base_row.clone();
+                let arr = r["call"]["positions"][0].as_array_mut().unwrap();
+                arr.swap(0, 1);
+                r
+            }));
+        }
+
+        for (tag, bad_row) in mutations {
+            let bad_path = tmp
+                .path()
+                .join(format!("so1-{}-{tag}.jsonl", mode.as_str()));
+            fs::write(
+                &bad_path,
+                format!("{}\n", serde_json::to_string(&bad_row).unwrap()),
+            )
+            .unwrap();
+            let bad_out = tmp.path().join(format!("so1-{}-{tag}-out", mode.as_str()));
+            let report = run_competitor_so1_import(&CompetitorSo1ImportOptions {
+                suites: vec![one_case_suite_path.clone()],
+                responses: bad_path,
+                mode,
+                out: bad_out.clone(),
+                reference: None,
+                provenance: None,
+            })
+            .unwrap();
+            assert_eq!(
+                report["summary"]["totals"]["scored_questions"],
+                0,
+                "so1/{}/{tag} scored nonzero outcomes",
+                mode.as_str()
+            );
+            assert_eq!(
+                report["summary"]["totals"]["errored_cases"],
+                1,
+                "so1/{}/{tag} did not record errored case",
+                mode.as_str()
+            );
+            let obs_line = fs::read_to_string(bad_out.join("observations.jsonl")).unwrap();
+            let obs: Value = serde_json::from_str(obs_line.trim()).unwrap();
+            assert_eq!(
+                obs["status"],
+                "error",
+                "so1/{}/{tag} status must be error",
+                mode.as_str()
+            );
+            assert!(
+                obs.get("outcomes").is_none(),
+                "so1/{}/{tag} must not emit outcomes",
+                mode.as_str()
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 5. CLI `--help` and offline execution smoke tests
 // ---------------------------------------------------------------------------
