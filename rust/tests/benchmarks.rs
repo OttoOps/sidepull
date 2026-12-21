@@ -1156,6 +1156,80 @@ async fn micro_deliberation_five_arm_loop_tracks_rescues_reversals_and_cleanup()
     assert_eq!(created, deleted);
 }
 
+#[tokio::test]
+async fn micro_deliberation_uses_single_pass_baseline_regardless_of_arm_order() {
+    let suite = Suite {
+        slug: "synthetic-date".to_owned(),
+        family: "date_span".to_owned(),
+        source: vec!["unit-test".to_owned()],
+        description: "synthetic deliberation arm ordering check".to_owned(),
+        path: PathBuf::from("synthetic.json"),
+        sha256: "c".repeat(64),
+        cases: vec![SuiteCase {
+            name: "ambiguous-date".to_owned(),
+            difficulty: "hard".to_owned(),
+            rationale: "tests baseline selection when single_pass is not first".to_owned(),
+            request: json!({
+                "state": "Shipped on 04/05/2026.",
+                "questions": {
+                    "mode": {
+                        "type": "choice",
+                        "instructions": "Classify the date expression.",
+                        "criteria": {
+                            "absolute_full": "Full unambiguous date",
+                            "ambiguous_review": "Ambiguous numeric format",
+                            "relative": "Relative date"
+                        }
+                    },
+                    "convention_recoverable": {
+                        "type": "noul",
+                        "instructions": "Is DD/MM vs MM/DD recoverable from the state?"
+                    }
+                }
+            }),
+            targets: vec![
+                SuiteTarget {
+                    qid: "mode".to_owned(),
+                    kind: "choice".to_owned(),
+                    expected: Gold::Choice("ambiguous_review".to_owned()),
+                    tolerance: 0,
+                },
+                SuiteTarget {
+                    qid: "convention_recoverable".to_owned(),
+                    kind: "noul".to_owned(),
+                    expected: Gold::Noul(false),
+                    tolerance: 0,
+                },
+            ],
+            rankings: Vec::new(),
+        }],
+    };
+    let custom_arms = [
+        DEFAULT_DELIBERATION_ARMS[1], // discrete_state_eval before single_pass
+        DEFAULT_DELIBERATION_ARMS[0], // single_pass second
+        DEFAULT_DELIBERATION_ARMS[3], // micro_rider_8 third
+    ];
+    let service = FakeDeliberationService::new(42);
+    let report = run_micro_deliberation_with_service(
+        &service,
+        Path::new("fake-e4b.gguf"),
+        &[suite],
+        &custom_arms,
+    )
+    .await
+    .unwrap();
+    let overall = &report["overall"];
+    assert_eq!(overall["single_pass"]["rescues_vs_single"], 0);
+    assert_eq!(overall["single_pass"]["reversals_vs_single"], 0);
+    assert_eq!(overall["single_pass"]["net_gain_vs_single"], 0);
+    assert_eq!(overall["discrete_state_eval"]["rescues_vs_single"], 1);
+    assert_eq!(overall["discrete_state_eval"]["reversals_vs_single"], 0);
+    assert_eq!(overall["discrete_state_eval"]["net_gain_vs_single"], 1);
+    assert_eq!(overall["micro_rider_8"]["rescues_vs_single"], 0);
+    assert_eq!(overall["micro_rider_8"]["reversals_vs_single"], 1);
+    assert_eq!(overall["micro_rider_8"]["net_gain_vs_single"], -1);
+}
+
 // ---------------------------------------------------------------------------
 // 4. Tetris core mechanics, real-time physics, and ADR 0010 boundary
 // ---------------------------------------------------------------------------
