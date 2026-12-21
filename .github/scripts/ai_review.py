@@ -77,6 +77,8 @@ def writer(user: Record) -> bool:
 def skip_reason(pr: Record, event: Record) -> str:
     if pr["user"]["login"] == "ottoops-release-bot[bot]":
         return "Release PR: no AI review needed"
+    if pr["user"]["login"] == "dependabot[bot]":
+        return "Dependabot PR: no AI review needed"
     if any(label["name"] == "ai-review-skip" for label in pr["labels"]):
         events = pages(f"issues/{pr['number']}/events")
         last = max(

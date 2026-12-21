@@ -235,7 +235,7 @@ review or a maintainer skip.
 A human with write access can apply the `ai-review-skip` label for as long
 as it remains in place, or comment `/ai-review skip` for one evaluation.
 The workflow verifies the actor and ignores skips made through apps or bots.
-PRs opened by `ottoops-release-bot[bot]` are exempt.
+PRs opened by `ottoops-release-bot[bot]` or `dependabot[bot]` are exempt.
 
 When changing the [evaluator](scripts/ai_review.py), update `SCRIPT_BLOB`
 in the [gate workflow](workflows/ai-review-gate.yml) with the output of
