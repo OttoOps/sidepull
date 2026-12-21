@@ -9,10 +9,12 @@ pub mod bundle;
 #[cfg(feature = "fetch")]
 pub mod cache;
 mod calibration;
+pub mod compare;
 mod compiler;
 mod error;
 #[cfg(feature = "fetch")]
 pub mod fetch;
+pub mod gate;
 #[cfg(feature = "server")]
 mod gateway;
 #[cfg(feature = "server")]
@@ -21,10 +23,13 @@ pub mod harness;
 mod http;
 mod mapping;
 mod native;
+pub mod research;
 pub mod semif;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod snapshots;
+#[cfg(feature = "server")]
+pub mod validate;
 
 pub use compiler::{PREPARED_VERSION, PROMPT_VERSION};
 pub use error::{Error, Result};
@@ -142,6 +147,14 @@ impl Engine {
 
     pub fn profile(&self) -> &Value {
         &self.profile
+    }
+
+    pub async fn worker_pid(&self) -> Option<u32> {
+        self.session
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|s| s.worker.pid())
     }
 
     pub fn health(&self) -> Result<Value> {

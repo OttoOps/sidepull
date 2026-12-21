@@ -58,6 +58,18 @@ name = "decisions"
 path = "rust/tests/decisions.rs"
 
 [[test]]
+name = "gate"
+path = "rust/tests/gate.rs"
+
+[[test]]
+name = "snapshots_research"
+path = "rust/tests/snapshots_research.rs"
+
+[[test]]
+name = "research_tools"
+path = "rust/tests/research_tools.rs"
+
+[[test]]
 name = "bundle_fetch"
 path = "rust/tests/bundle_fetch.rs"
 required-features = ["cli"]
@@ -70,6 +82,11 @@ required-features = ["cli"]
 [[test]]
 name = "harness"
 path = "rust/tests/harness.rs"
+required-features = ["server"]
+
+[[test]]
+name = "validate"
+path = "rust/tests/validate.rs"
 required-features = ["server"]
 
 [dependencies]

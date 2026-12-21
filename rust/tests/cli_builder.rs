@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sidepull::{
-    CAPABILITY, GEMMA,
+    CAPABILITY, Engine, GEMMA, GLIMMER, NativeConfig, Options,
     build_base::{
         self, BaseBuildEnv, BaseBuildOptions, CommandOutput, ConfigureOptions, MAX_JOBS,
         UPSTREAM_REPOSITORY, backend_libraries, check_backend_host, check_tested_ref,
@@ -397,6 +397,122 @@ fn semif_convert_jsonl_handles_errors_exclusive_output_and_preserves_nulls() {
     assert!(rt_text.contains("\"description\":null"), "rt={rt_text}");
     let rt_val: Value = serde_json::from_str(rt_text.trim()).unwrap();
     assert_eq!(rt_val, row);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn semif_to_api_output_works_identically_on_glimmer_when_model_omitted_or_set() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let worker = root.join("worker");
+    fs::write(&worker, WORKER_SCRIPT).unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let model = root.join("model");
+    fs::write(&model, GLIMMER).unwrap();
+    let model_hash = sha256_bytes(GLIMMER.as_bytes());
+
+    let runtime = root.join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    fs::write(runtime.join("lib"), b"fixture").unwrap();
+    let inventory = json!({"lib": sha256_bytes(b"fixture")});
+    let manifest_path = root.join("build.json");
+    fs::write(
+        &manifest_path,
+        json!({
+            "schema_version": 2,
+            "executable": "worker",
+            "executable_sha256": sha256_bytes(WORKER_SCRIPT),
+            "runtime_dir": "runtime",
+            "runtime_sha256": inventory,
+            "runtime_bundle_sha256": sha256_bytes(inventory.to_string().as_bytes()),
+            "execution_mode": "full",
+            "generated_tokens": 0,
+            "callbacks_enabled": false,
+            "llama_revision": "fixture",
+            "prepared_capability": CAPABILITY
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let semif_in = root.join("semif.jsonl");
+    let api_out = root.join("api.jsonl");
+    let semif_row = json!({
+        "id": "topic",
+        "state": "Planted two rows of squash.",
+        "question": "Select the closest subject.",
+        "options": [
+            {"id": "gardening", "description": "Growing plants and tending a garden."},
+            {"id": "cooking", "description": "Preparing a meal in a kitchen."},
+            {"id": "music", "description": "Playing or listening to music."}
+        ]
+    });
+    fs::write(&semif_in, format!("{semif_row}\n")).unwrap();
+
+    let to_api = Command::new(sidepull_bin())
+        .args(["semif", "to-api", "--input"])
+        .arg(&semif_in)
+        .arg("--output")
+        .arg(&api_out)
+        .output()
+        .unwrap();
+    assert!(
+        to_api.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&to_api.stderr)
+    );
+
+    let default_request: Value =
+        serde_json::from_str(fs::read_to_string(&api_out).unwrap().trim()).unwrap();
+    assert_eq!(default_request["model"], GEMMA);
+
+    let mut omitted_model = default_request.clone();
+    omitted_model.as_object_mut().unwrap().remove("model");
+
+    let mut glimmer_model = default_request.clone();
+    glimmer_model["model"] = json!(GLIMMER);
+
+    let engine = Engine::start(NativeConfig {
+        manifest: manifest_path,
+        model,
+        log: root.join("glimmer.log"),
+        model_sha256: Some(model_hash),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let diag = Options {
+        diagnostics: true,
+        probe: false,
+    };
+
+    // Default GEMMA model ID is rejected on a Glimmer server (404 unknown_model).
+    let mismatch = engine.decide(default_request, diag).await.unwrap_err();
+    assert_eq!(mismatch.status, 404);
+    assert_eq!(mismatch.code, "unknown_model");
+
+    // Omitting `model` or setting `model` to `local-muse-glimmer-unridden-v1`
+    // both succeed with identical answers, raw logits, prompt hashes, and 0 output tokens.
+    let resp_omitted = engine.decide(omitted_model, diag).await.unwrap();
+    let resp_explicit = engine.decide(glimmer_model, diag).await.unwrap();
+    engine.close().await;
+
+    assert_eq!(resp_omitted["model"], GLIMMER);
+    assert_eq!(resp_explicit["model"], GLIMMER);
+    assert_eq!(resp_omitted["usage"]["output_tokens"], 0);
+    assert_eq!(resp_explicit["usage"]["output_tokens"], 0);
+    assert_eq!(resp_omitted["answers"], resp_explicit["answers"]);
+    assert_eq!(
+        resp_omitted["diagnostics"]["topic"]["raw_label_logits"],
+        resp_explicit["diagnostics"]["topic"]["raw_label_logits"]
+    );
+    assert_eq!(
+        resp_omitted["diagnostics"]["topic"]["prompt_sha256"],
+        resp_explicit["diagnostics"]["topic"]["prompt_sha256"]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2066,8 +2182,26 @@ fn sidepull_cli_help_smoke_all_subcommands() {
         &["bundle", "unpack", "--help"],
         &["bundle", "verify", "--help"],
         &["evict-cache", "--help"],
+        &["fit-calibration", "--help"],
+        &["evaluate-gate", "--help"],
         #[cfg(feature = "server")]
         &["serve", "--help"],
+        #[cfg(feature = "server")]
+        &["gateway", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "api-v1", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "api-v2", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "api-failures", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "harness", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "harness-automatic", "--help"],
+        #[cfg(feature = "server")]
+        &["validate", "parity", "--help"],
     ];
 
     for &args in subcommands {

@@ -346,12 +346,15 @@ jobs:
       - name: Git safe directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      # A cache saved on a tag is never read again: no other tag can see it.
       - uses: astral-sh/setup-uv@v10.2.0
         with:
-          enable-cache: true
+          enable-cache: false
 
+      # The builders need no dev tools. Left to choose, uv takes the newest
+      # CPython, where pydantic-core has no wheel and compiles for 80 seconds.
       - name: Install dependencies
-        run: uv sync --dev
+        run: uv sync --frozen --no-dev --python 3.12
 
       - name: Resolve version
         id: version

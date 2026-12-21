@@ -1,4 +1,7 @@
+pub mod deliberation;
+pub mod lens;
 mod state;
+pub mod steering;
 mod store;
 use crate::{
     GEMMA, NativeConfig,

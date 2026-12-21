@@ -105,6 +105,30 @@ jobs:
             test "$(dirname "$(realpath -e "$path")")" = "$PWD/runtime"
           done
 
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      # The release builds this image last, after the CUDA bundles. A stub in
+      # place of the bundle proves every other layer without compiling one.
+      - name: Build the image around a stub bundle
+        run: |
+          mkdir -p dist "$RUNNER_TEMP/stub"
+          echo '{}' > "$RUNNER_TEMP/stub/build.json"
+          tar -C "$RUNNER_TEMP/stub" -czf dist/stub.tar.gz build.json
+          docker build -f docker/Dockerfile \
+            --build-arg BUNDLE=dist/stub.tar.gz -t sidepull:ci .
+      - name: The installed CLI starts and the bundle is in place
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          docker run --rm --entrypoint /bin/sh -e WANT="$version" sidepull:ci -ec '
+            sidepull-api serve --help > /dev/null
+            test -f build/api-worker/build.json
+            got=$(python -c "from importlib.metadata import version; print(version(\"sidepull\"))")
+            test "$got" = "$WANT"'
+
   macos-metal:
     name: macos-arm64 metal bundle
     # The arm64 macOS runner is free on a public repository. It builds the

@@ -6,10 +6,14 @@ use sidepull::{
     Engine, NativeConfig, Options,
     build_base::{self, BaseBuildOptions, MAX_JOBS, UPSTREAM_REPOSITORY},
     build_worker::{self, SystemCommandRunner, UPSTREAM_LLAMA_REVISION},
-    bundle, cache,
+    bundle, cache, compare,
     fetch::{
         self, FetchOptions, RELEASE_REPOSITORY, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG,
         default_output,
+    },
+    gate,
+    research::{
+        self, QualifySnapshotsOptions, ResearchError, TrainTunedLensOptions, UseCaseSuitesOptions,
     },
     semif::{self, SemIfDirection},
 };
@@ -42,6 +46,12 @@ enum Command {
     /// Serve the standalone HTTP/UDS context gateway without loading a model.
     #[cfg(feature = "server")]
     Gateway(Box<sidepull::harness::GatewayArgs>),
+    /// Run API, gateway, failure-path, and parity validation suites.
+    #[cfg(feature = "server")]
+    Validate {
+        #[command(subcommand)]
+        command: sidepull::validate::ValidateCommand,
+    },
     /// Convert JSONL between SemIf rows and Sidepull DecisionRequest rows.
     Semif(SemifArgs),
     /// Fetch or build the native worker and its llama.cpp base runtime.
@@ -56,6 +66,20 @@ enum Command {
     },
     /// Evict files from the Linux page cache via posix_fadvise.
     EvictCache(EvictCacheArgs),
+    /// Fit a servable per-bucket TemperatureCalibrationTable from suite observations.
+    FitCalibration(FitCalibrationArgs),
+    /// Offline leave-one-suite-out calibration and paired escalation gate evaluation.
+    EvaluateGate(EvaluateGateArgs),
+    /// Offline JSON/JSONL comparators for fallback, suite observations, and competitor outcomes.
+    Compare {
+        #[command(subcommand)]
+        command: CompareCommand,
+    },
+    /// Research tooling: Tuned Lens training, H18 steering, snapshot qualification, and use-case suites.
+    Research {
+        #[command(subcommand)]
+        command: ResearchCommand,
+    },
 }
 
 #[derive(Args)]
@@ -339,6 +363,295 @@ struct EvictCacheArgs {
     paths: Vec<PathBuf>,
 }
 
+#[derive(Args)]
+struct FitCalibrationArgs {
+    /// observations.jsonl from run_usecase_suites.py --diagnostics.
+    #[arg(long)]
+    observations: PathBuf,
+    /// Where to write the TemperatureCalibrationTable JSON (must not exist).
+    #[arg(long)]
+    out: PathBuf,
+    /// Buckets below this fall back to the per-type temperature.
+    #[arg(long, default_value_t = 10)]
+    min_bucket_samples: usize,
+}
+
+#[derive(Args)]
+struct EvaluateGateArgs {
+    /// Primary model observations.jsonl (e.g. Gemma 4 E4B).
+    #[arg(long)]
+    primary: PathBuf,
+    /// Secondary model observations.jsonl (e.g. Gemma 4 26B-A4B).
+    #[arg(long)]
+    secondary: PathBuf,
+    /// Optional path to write full JSON evaluation report.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Optional path to write fitted TemperatureCalibrationTable JSON.
+    #[arg(long)]
+    calibration_out: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum CompareCommand {
+    /// Compare batched_fallback records across two validation summary.json runs.
+    Fallback(CompareFallbackArgs),
+    /// Compare two use-case suite observations.jsonl runs question by question.
+    Observations(CompareObservationsArgs),
+    /// Compare two use-case suite runs scored by outcome (agreement, AUROC, Brier).
+    #[command(name = "competitor-outcomes")]
+    CompetitorOutcomes(CompareCompetitorOutcomesArgs),
+}
+
+#[derive(Args)]
+struct CompareFallbackArgs {
+    /// Sequential run summary.json path.
+    #[arg(long)]
+    sequential: PathBuf,
+    /// Batched run summary.json path.
+    #[arg(long)]
+    batched: PathBuf,
+    /// Optional path to write full JSON report (including by_question).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CompareObservationsArgs {
+    /// Baseline observations.jsonl path.
+    #[arg(long)]
+    left: PathBuf,
+    /// Candidate observations.jsonl path.
+    #[arg(long)]
+    right: PathBuf,
+    /// Optional path to write full JSON report (including changes).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CompareCompetitorOutcomesArgs {
+    /// Baseline observations.jsonl path.
+    #[arg(long)]
+    left: PathBuf,
+    /// Candidate observations.jsonl path.
+    #[arg(long)]
+    right: PathBuf,
+    /// Label for the left run.
+    #[arg(long, default_value = "left")]
+    left_name: String,
+    /// Label for the right run.
+    #[arg(long, default_value = "right")]
+    right_name: String,
+    /// Optional path to write full JSON report (including per-question diffs).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum ResearchCommand {
+    /// Fit and evaluate a block-18 Tuned Lens artifact from hidden-state JSONL samples.
+    #[command(name = "train-tuned-lens")]
+    TrainTunedLens(TrainTunedLensArgs),
+    /// Evaluate contrastive H18 steering on guardrail policy gates against a /v2 server.
+    #[cfg(feature = "server")]
+    #[command(name = "steer-guardrail")]
+    SteerGuardrail(SteerGuardrailArgs),
+    /// Qualify a native snapshot worker profile (split18-30-v1 or full-v1) against release gates.
+    #[command(name = "qualify-snapshots")]
+    QualifySnapshots(QualifySnapshotsArgs),
+    /// Run use-case evaluation suites against the non-generative v1 engine and score them.
+    #[command(name = "run-usecase-suites")]
+    RunUsecaseSuites(RunUsecaseSuitesArgs),
+}
+
+#[derive(Args)]
+struct TrainTunedLensArgs {
+    /// JSONL file containing h18, h30, last_normalized, and label_logits rows.
+    #[arg(long)]
+    samples: PathBuf,
+    /// Optional GGUF path to extract exact output_norm and label unembed rows.
+    #[arg(long)]
+    model: Option<PathBuf>,
+    /// 64-hex SHA256 of the target model GGUF.
+    #[arg(long)]
+    model_sha256: String,
+    /// Comma-separated validated label token IDs (A..Z, 0..9, true, false).
+    #[arg(long)]
+    label_token_ids: String,
+    /// Path to write the tuned-lens-v1 JSON artifact.
+    #[arg(long)]
+    output: PathBuf,
+    /// Optional path to write compact release-gate summary JSON.
+    #[arg(long)]
+    summary_output: Option<PathBuf>,
+    #[arg(long, default_value_t = 0.25)]
+    val_fraction: f64,
+    #[arg(long, default_value_t = 100.0)]
+    ridge_alpha: f64,
+    #[arg(long, default_value_t = 1e-6)]
+    rms_norm_eps: f64,
+    #[arg(long, default_value_t = 30.0)]
+    softcap: f64,
+    #[arg(long, default_value_t = 1.25)]
+    min_logit_margin: f64,
+    #[arg(long, default_value_t = 0.35)]
+    min_entropy_concentration: f64,
+    #[arg(long, default_value_t = 0.85)]
+    min_top1_agreement: f64,
+    #[arg(long, default_value_t = 0.15)]
+    max_mean_kl: f64,
+    #[arg(long, default_value_t = 0.92)]
+    min_gated_agreement: f64,
+    #[arg(long, default_value_t = 0.30)]
+    min_gated_coverage: f64,
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, ValueEnum)]
+enum SteeringScopeArg {
+    All,
+    Last,
+}
+
+#[cfg(feature = "server")]
+impl From<SteeringScopeArg> for sidepull::snapshots::steering::SteeringScope {
+    fn from(value: SteeringScopeArg) -> Self {
+        match value {
+            SteeringScopeArg::All => Self::All,
+            SteeringScopeArg::Last => Self::Last,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+#[derive(Args)]
+struct SteerGuardrailArgs {
+    /// Base HTTP(S) origin of the running /v2 snapshot service.
+    #[arg(long, default_value = "http://127.0.0.1:18090")]
+    url: String,
+    /// Optional local Unix domain socket serving the /v2 service.
+    #[arg(long)]
+    uds: Option<PathBuf>,
+    /// Guardrail suite JSON path.
+    #[arg(long, default_value = research::DEFAULT_GUARDRAIL_SUITE)]
+    suite: PathBuf,
+    /// Number of leading cases used to extract the contrastive H18 direction.
+    #[arg(long, default_value_t = 12)]
+    extract_cases: usize,
+    /// Alpha steering scales to evaluate.
+    #[arg(
+        long,
+        num_args = 1..,
+        default_values_t = vec![0.5, 1.0, 2.0, 4.0],
+        allow_hyphen_values = true
+    )]
+    alphas: Vec<f64>,
+    /// H18 steering scope (all rows or last row only).
+    #[arg(long, value_enum, default_value_t = SteeringScopeArg::All)]
+    scope: SteeringScopeArg,
+    /// Request timeout in seconds.
+    #[arg(long, default_value_t = 120.0)]
+    timeout: f64,
+    /// Optional path to write JSON results report.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Validate suite and print plan without touching the network or GPU.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicit confirmation required before driving the shared GPU service.
+    #[arg(long)]
+    allow_gpu: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SnapshotProfileArg {
+    #[value(name = "split18-30-v1")]
+    Split18_30V1,
+    #[value(name = "full-v1")]
+    FullV1,
+}
+
+impl SnapshotProfileArg {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Split18_30V1 => research::SPLIT_PROFILE,
+            Self::FullV1 => research::FULL_PROFILE,
+        }
+    }
+}
+
+#[derive(Args)]
+struct QualifySnapshotsArgs {
+    /// Snapshot worker bundle directory containing build.json.
+    #[arg(long)]
+    bundle: PathBuf,
+    /// Model GGUF path.
+    #[arg(long)]
+    model: PathBuf,
+    /// Frozen cases JSON corpus.
+    #[arg(long, default_value = "unridden/examples/api-v1-cases.json")]
+    cases: PathBuf,
+    /// Enable GPU offload on the native snapshot worker.
+    #[arg(long)]
+    gpu: bool,
+    /// Explicit confirmation required before launching a real GPU snapshot worker.
+    #[arg(long)]
+    allow_gpu: bool,
+    /// Snapshot worker profile to qualify.
+    #[arg(long, value_enum, default_value_t = SnapshotProfileArg::Split18_30V1)]
+    profile: SnapshotProfileArg,
+    /// Optional cap on the number of corpus cases (0 = all cases).
+    #[arg(long, default_value_t = 0)]
+    limit: usize,
+    /// Directory where qualification-<timestamp>.json is written.
+    #[arg(long, default_value = "outputs/snapshots")]
+    out: PathBuf,
+}
+
+#[derive(Args)]
+struct RunUsecaseSuitesArgs {
+    /// One or more suite directories or suite JSON files.
+    #[arg(long, num_args = 1.., required = true)]
+    suites: Vec<PathBuf>,
+    /// New directory to write run.json, observations.jsonl, and summary.json into.
+    #[arg(long)]
+    out: PathBuf,
+    /// Optional native API worker executable path override.
+    #[arg(long)]
+    worker: Option<PathBuf>,
+    /// Worker bundle build.json manifest path.
+    #[arg(long, default_value = "build/api-worker/build.json")]
+    manifest: PathBuf,
+    /// Model GGUF path.
+    #[arg(long, default_value = "models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")]
+    model_path: PathBuf,
+    /// Optional secondary GGUF shard (for example Qwen4 CPU engram/PLE shard).
+    #[arg(long)]
+    shard: Option<PathBuf>,
+    /// Batch and ubatch size passed to the worker.
+    #[arg(long, default_value_t = 256)]
+    batch_size: usize,
+    /// Disable shared prefix reuse across sibling questions.
+    #[arg(long)]
+    no_share_prefix: bool,
+    /// Evaluate each request's questions in one batched decode.
+    #[arg(long)]
+    batched: bool,
+    /// KV cells a batched worker reserves.
+    #[arg(long, default_value_t = 8192)]
+    batched_context: usize,
+    /// Optional additional file path to append native worker log lines to.
+    #[arg(long)]
+    extra_log: Option<PathBuf>,
+    /// Enable GPU offload on the native API worker.
+    #[arg(long)]
+    gpu: bool,
+    /// Explicit confirmation required before launching a real GPU worker.
+    #[arg(long)]
+    allow_gpu: bool,
+}
+
 fn load_requests(path: &Path) -> Result<Vec<Value>, String> {
     let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
     let is_jsonl = path
@@ -475,6 +788,17 @@ fn run_gateway(args: sidepull::harness::GatewayArgs) -> Result<(), String> {
     runtime
         .block_on(sidepull::harness::run_gateway(args))
         .map_err(|err| err.to_string())
+}
+
+#[cfg(feature = "server")]
+fn run_validate(
+    command: sidepull::validate::ValidateCommand,
+) -> Result<(), sidepull::validate::ValidateError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| sidepull::validate::ValidateError::config(err.to_string()))?;
+    runtime.block_on(sidepull::validate::run_validate_command(command))
 }
 
 fn run_semif(args: SemifArgs) -> Result<(), String> {
@@ -615,14 +939,247 @@ fn run_evict_cache(args: EvictCacheArgs) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_json_pretty_exclusive<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    let rendered =
+        serde_json::to_string_pretty(value).map_err(|err| format!("JSON error: {err}"))?;
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Err("output exists; choose a new file".to_owned());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+    let outcome = (|| -> io::Result<()> {
+        file.write_all(rendered.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.flush()
+    })();
+    if let Err(err) = outcome {
+        let _ = fs::remove_file(path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+fn write_json_pretty<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    let rendered =
+        serde_json::to_string_pretty(value).map_err(|err| format!("JSON error: {err}"))?;
+    fs::write(path, format!("{rendered}\n")).map_err(|err| err.to_string())
+}
+
+fn run_fit_calibration(args: FitCalibrationArgs) -> Result<(), String> {
+    if fs::symlink_metadata(&args.out).is_ok() {
+        return Err("output exists; choose a new file".to_owned());
+    }
+    let table = gate::fit_from_observations(&args.observations, args.min_bucket_samples)
+        .map_err(|err| err.to_string())?;
+    write_json_pretty_exclusive(&args.out, &table)?;
+    let summary = gate::fit_calibration_summary(&table, &args.out);
+    let rendered =
+        serde_json::to_string_pretty(&summary).map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+fn run_evaluate_gate(args: EvaluateGateArgs) -> Result<(), String> {
+    let (report, table) =
+        gate::evaluate_paired_runs(&args.primary, &args.secondary, gate::DEFAULT_BUDGETS, 10)
+            .map_err(|err| err.to_string())?;
+    if let Some(out) = &args.out {
+        write_json_pretty(out, &report)?;
+    }
+    if let Some(calibration_out) = &args.calibration_out {
+        write_json_pretty(calibration_out, &table)?;
+    }
+    let rendered = serde_json::to_string_pretty(&report.summary())
+        .map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+fn run_compare(command: CompareCommand) -> Result<(), String> {
+    match command {
+        CompareCommand::Fallback(args) => {
+            let report = compare::compare_fallback(&args.sequential, &args.batched)
+                .map_err(|err| err.to_string())?;
+            if let Some(out) = &args.out {
+                write_json_pretty(out, &report)?;
+            }
+            let summary = compare::compare_fallback_summary(&report);
+            let rendered = serde_json::to_string_pretty(&summary)
+                .map_err(|err| format!("JSON error: {err}"))?;
+            println!("{rendered}");
+            Ok(())
+        }
+        CompareCommand::Observations(args) => {
+            let report = compare::compare_observations(&args.left, &args.right)
+                .map_err(|err| err.to_string())?;
+            if let Some(out) = &args.out {
+                write_json_pretty(out, &report)?;
+            }
+            let summary = compare::compare_observations_summary(&report);
+            let rendered = serde_json::to_string_pretty(&summary)
+                .map_err(|err| format!("JSON error: {err}"))?;
+            println!("{rendered}");
+            Ok(())
+        }
+        CompareCommand::CompetitorOutcomes(args) => {
+            let report = compare::compare_competitor_outcomes(
+                &args.left,
+                &args.right,
+                &args.left_name,
+                &args.right_name,
+            )
+            .map_err(|err| err.to_string())?;
+            if let Some(out) = &args.out {
+                write_json_pretty(out, &report)?;
+            }
+            let summary = compare::compare_competitor_outcomes_summary(&report);
+            let rendered = serde_json::to_string_pretty(&summary)
+                .map_err(|err| format!("JSON error: {err}"))?;
+            println!("{rendered}");
+            Ok(())
+        }
+    }
+}
+
+fn run_research(command: ResearchCommand) -> Result<(), ResearchError> {
+    match command {
+        ResearchCommand::TrainTunedLens(args) => {
+            let token_ids = research::parse_label_token_ids(&args.label_token_ids)?;
+            let options = TrainTunedLensOptions {
+                samples: args.samples,
+                model: args.model,
+                model_sha256: args.model_sha256,
+                label_token_ids: token_ids,
+                output: args.output,
+                summary_output: args.summary_output,
+                val_fraction: args.val_fraction,
+                ridge_alpha: args.ridge_alpha,
+                rms_norm_eps: args.rms_norm_eps,
+                softcap: args.softcap,
+                min_logit_margin: args.min_logit_margin,
+                min_entropy_concentration: args.min_entropy_concentration,
+                min_top1_agreement: args.min_top1_agreement,
+                max_mean_kl: args.max_mean_kl,
+                min_gated_agreement: args.min_gated_agreement,
+                min_gated_coverage: args.min_gated_coverage,
+            };
+            let _ = research::run_train_tuned_lens(&options)?;
+            Ok(())
+        }
+        #[cfg(feature = "server")]
+        ResearchCommand::SteerGuardrail(args) => {
+            let options = research::SteerGuardrailOptions {
+                url: args.url,
+                uds: args.uds,
+                suite: args.suite,
+                extract_cases: args.extract_cases,
+                alphas: args.alphas,
+                scope: args.scope.into(),
+                timeout_secs: args.timeout,
+                out: args.out,
+                dry_run: args.dry_run,
+                allow_gpu: args.allow_gpu,
+            };
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| ResearchError::config(err.to_string()))?;
+            let _ = runtime.block_on(research::run_steer_guardrail(&options))?;
+            Ok(())
+        }
+        ResearchCommand::QualifySnapshots(args) => {
+            let options = QualifySnapshotsOptions {
+                bundle: args.bundle,
+                model: args.model,
+                cases: args.cases,
+                gpu: args.gpu,
+                allow_gpu: args.allow_gpu,
+                profile: args.profile.as_str().to_owned(),
+                limit: args.limit,
+                out: args.out,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| ResearchError::config(err.to_string()))?;
+            let _ = runtime.block_on(research::run_qualify_snapshots(&options))?;
+            Ok(())
+        }
+        ResearchCommand::RunUsecaseSuites(args) => {
+            let options = UseCaseSuitesOptions {
+                suites: args.suites,
+                out: args.out,
+                worker: args.worker,
+                manifest: args.manifest,
+                model_path: args.model_path,
+                shard: args.shard,
+                batch_size: args.batch_size,
+                no_share_prefix: args.no_share_prefix,
+                batched: args.batched,
+                batched_context: args.batched_context,
+                extra_log: args.extra_log,
+                gpu: args.gpu,
+                allow_gpu: args.allow_gpu,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| ResearchError::config(err.to_string()))?;
+            let _ = runtime.block_on(research::run_usecase_suites(&options))?;
+            Ok(())
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    #[cfg(feature = "server")]
+    if let Command::Validate { command } = cli.command {
+        return match run_validate(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                if !err.message().is_empty() {
+                    eprintln!("error: {err}");
+                }
+                ExitCode::from(err.exit_code())
+            }
+        };
+    }
+    if let Command::Research { command } = cli.command {
+        return match run_research(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                if let Some(msg) = err.message() {
+                    eprintln!("error: {msg}");
+                } else if matches!(err, ResearchError::Io(_)) {
+                    eprintln!("error: {err}");
+                }
+                ExitCode::from(err.exit_code())
+            }
+        };
+    }
     let outcome = match cli.command {
         Command::Run(args) => run_decisions(args),
         #[cfg(feature = "server")]
         Command::Serve(args) => run_serve(*args),
         #[cfg(feature = "server")]
         Command::Gateway(args) => run_gateway(*args),
+        #[cfg(feature = "server")]
+        Command::Validate { .. } => unreachable!(),
+        Command::Research { .. } => unreachable!(),
         Command::Semif(args) => run_semif(args),
         Command::Worker { command } => match command {
             WorkerCommand::Fetch(args) => run_worker_fetch(args),
@@ -632,6 +1189,9 @@ fn main() -> ExitCode {
         },
         Command::Bundle { command } => run_bundle(command),
         Command::EvictCache(args) => run_evict_cache(args),
+        Command::FitCalibration(args) => run_fit_calibration(args),
+        Command::EvaluateGate(args) => run_evaluate_gate(args),
+        Command::Compare { command } => run_compare(command),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

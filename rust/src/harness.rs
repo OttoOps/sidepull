@@ -188,12 +188,12 @@ impl Default for HarnessConfig {
 }
 
 #[derive(Clone, Debug)]
-struct ParsedOrigin {
-    https: bool,
-    host: String,
-    port: u16,
-    host_header: String,
-    normalized_origin: String,
+pub(crate) struct ParsedOrigin {
+    pub(crate) https: bool,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) host_header: String,
+    pub(crate) normalized_origin: String,
 }
 
 #[derive(Clone, Debug)]
@@ -223,7 +223,7 @@ enum UpstreamEndpoint {
     },
 }
 
-fn parse_origin(raw: &str) -> std::result::Result<ParsedOrigin, ConfigError> {
+pub(crate) fn parse_origin(raw: &str) -> std::result::Result<ParsedOrigin, ConfigError> {
     let bad = || ConfigError::new("backend_url must be an HTTP(S) origin");
     if raw.is_empty()
         || raw
