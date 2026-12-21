@@ -2461,7 +2461,10 @@ fn validate_probabilities(value: Option<&Value>) -> std::result::Result<(), Harn
     Ok(())
 }
 
-fn validate_answer(answer: &Value, expected_kind: &str) -> std::result::Result<(), HarnessError> {
+pub(crate) fn validate_answer(
+    answer: &Value,
+    expected_kind: &str,
+) -> std::result::Result<(), HarnessError> {
     let bad = HarnessError::protocol_error;
     match expected_kind {
         "choice" => {
