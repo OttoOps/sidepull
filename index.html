@@ -1,5 +1,10 @@
 <meta charset="utf-8">
-<title>Unridden Tetris — corrected replay</title>
+<link rel="icon" type="image/svg+xml" href="avatar.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta property="og:image" content="https://ottoops.com/sidepull/social-preview.png">
+<meta property="og:title" content="Sidepull | Tetris replay">
+<meta property="og:description" content="Inspect the decisions behind twelve recorded games, one move at a time.">
+<title>Sidepull Tetris | Corrected replay</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chivo:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
@@ -13,10 +18,10 @@
   --grid: #e3e8ee;
   --well: #1b2531;
   --well-grid: #26323f;
-  --accent: #2f5bd3;
-  --accent-soft: #dce4fa;
-  --heur: #b86a12;
-  --heur-soft: #f6e6d2;
+  --accent: #915508;
+  --accent-soft: #f9e7c9;
+  --heur: #416797;
+  --heur-soft: #dce4fa;
   --bad: #b3261e;
   --good: #1f7a4a;
   --I: #3aa6c9; --O: #d9b22b; --T: #9a5cc6; --S: #4caf62; --Z: #d4574b; --J: #3f6fd1; --L: #e08a31;
@@ -28,7 +33,7 @@
     color-scheme: dark;
     --bg: #10161d; --panel: #161e27; --ink: #e4e9ef; --muted: #93a0ae;
     --faint: #2b3643; --grid: #1f2934; --well: #0b1016; --well-grid: #18212b;
-    --accent: #7d9bf0; --accent-soft: #1f2c4d; --heur: #e0a15a; --heur-soft: #3a2a17;
+    --accent: #e9a845; --accent-soft: #3a2a17; --heur: #98b5eb; --heur-soft: #1f2c4d;
     --bad: #f07a70; --good: #5fcf8f;
   }
 }
@@ -36,14 +41,19 @@
   color-scheme: dark;
   --bg: #10161d; --panel: #161e27; --ink: #e4e9ef; --muted: #93a0ae;
   --faint: #2b3643; --grid: #1f2934; --well: #0b1016; --well-grid: #18212b;
-  --accent: #7d9bf0; --accent-soft: #1f2c4d; --heur: #e0a15a; --heur-soft: #3a2a17;
+  --accent: #e9a845; --accent-soft: #3a2a17; --heur: #98b5eb; --heur-soft: #1f2c4d;
   --bad: #f07a70; --good: #5fcf8f;
 }
 * { box-sizing: border-box; }
 body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.45; padding-inline: 16px; padding-block: 20px 40px; }
 .wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) :is(.tab[aria-selected="true"], .transport button.primary) { color: #0c1017; }
+}
+:root[data-theme="dark"] :is(.tab[aria-selected="true"], .transport button.primary) { color: #0c1017; }
 header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; }
 h1 { font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+h1 img { vertical-align: middle; margin-right: 10px; border-radius: 9px; }
 h1 span { color: var(--muted); font-weight: 400; }
 .sub { color: var(--muted); max-width: 70ch; margin: 0; }
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
@@ -112,14 +122,14 @@ details.ex summary .ms { color: var(--muted); margin-left: auto; }
 <div class="wrap">
   <header>
     <div>
-      <h1>Unridden Tetris <span>replay</span></h1>
-      <p class="sub">Each move, the engine enumerates every hard-drop placement and Unridden picks one by reading label logits after the prefill. No tokens are generated. Step through a game to see the distribution it read and the exact HTTP exchange behind each drop.</p>
+      <h1><img src="avatar.svg" width="38" height="38" alt="">Sidepull Tetris <span>replay</span></h1>
+      <p class="sub">The simulator lists legal hard drops. Sidepull reads label probabilities to pick a move, with zero generated tokens. Step through a game to see the distribution it read and the exact HTTP exchange behind each drop.</p>
     </div>
   </header>
 
   <div class="panel">
-    <strong>Corrected Tetris replay</strong> — twelve measured simulator games on one RTX 5090 with Gemma 4 26B-A4B. Use Play, the speed selector, and the game tabs to inspect each run. Choice reached the 300-piece test cap on both level-18 seeds and one level-29 seed; lookahead ended at 39 and 64 pieces at level 29. This animation reconstructs the recorded simulator traces. Live NES play remains untested.
-    <p><a href="https://github.com/potto007/unridden/pull/40">Corrected controller code</a> · <a href="https://github.com/potto007/unridden/issues/39">Results and limitations</a></p>
+    <strong>Corrected Tetris replay</strong> · twelve measured simulator games on one RTX 5090 with Gemma 4 26B-A4B. Use Play, the speed selector, and the game tabs to inspect each run. Choice reached the 300-piece test cap on both level-18 seeds and one level-29 seed; lookahead ended at 39 and 64 pieces at level 29. This animation reconstructs the recorded simulator traces. Live NES play remains untested.
+    <p><a href="https://github.com/OttoOps/sidepull/pull/40">Corrected controller code</a> · <a href="https://github.com/OttoOps/sidepull/issues/39">Results and limitations</a></p>
   </div>
   <div class="tabs" id="tabs" role="tablist"></div>
   <div class="stats" id="stats"><span class="status" id="status">Loading trace...</span></div>
