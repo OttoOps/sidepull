@@ -37,6 +37,11 @@ COPILOT_LIMIT = re.compile(
     r"(?:429 )?too many requests|rate[- ]?limited|throttled)[.!]?",
     re.IGNORECASE,
 )
+COPILOT_UNAVAILABLE = re.compile(
+    r"(?:GitHub )?Copilot (?:encountered an error and )?"
+    r"(?:was unable to|wasn['’]t able to|could not|couldn['’]t) review (?:this pull request|any files)\b",
+    re.IGNORECASE,
+)
 
 
 def api(path: str, *args: str) -> Any:
@@ -119,11 +124,13 @@ def copilot_comment(body: str) -> str:
     text = body.strip()
     if COPILOT_LIMIT.fullmatch(text):
         return "THROTTLED"
-    if re.match(
-        r"Copilot (?:was unable to|could not|couldn't) review this pull request\b", text, re.IGNORECASE
-    ):
-        reason = text.splitlines()[0]
-        if LIMIT.search(reason) or re.search(r"insufficient (?:remaining )?quota", reason, re.IGNORECASE):
+    if COPILOT_UNAVAILABLE.match(text):
+        reason = re.split(r"[.!?\r\n]", text, maxsplit=1)[0]
+        if LIMIT.search(reason) or re.search(
+            r"\b(?:insufficient (?:remaining )?quota|(?:reached|exceeded) (?:their |the |your )?quota)\b",
+            reason,
+            re.IGNORECASE,
+        ):
             return "THROTTLED"
         return "PENDING"
     return "COMMENTED"

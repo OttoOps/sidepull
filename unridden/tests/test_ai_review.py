@@ -121,6 +121,8 @@ class GateTest(unittest.TestCase):
             "This PR improves handling of HTTP 429 Too Many Requests",
             "## Pull request overview\n\nUsage limits are now configurable.",
             "Rate limit exceeded errors now trigger retries.",
+            "The quota limit message now reads "
+            "'Copilot was unable to review this pull request'.",
         ):
             with self.subTest(body=body):
                 self.reviews = [dict(review(COPILOT, "COMMENTED"), body=body)]
@@ -135,20 +137,33 @@ class GateTest(unittest.TestCase):
             f"{prefix} because the requester has insufficient remaining quota."
             "\n\nSee billing help.",
             "Copilot couldn't review this pull request due to insufficient quota.",
+            f"{prefix} because the user who requested the review "
+            "has reached their quota limit.",
+            "GitHub Copilot couldn’t review any files because you exceeded your quota.",
+        ):
+            with self.subTest(body=body):
+                self.reviews = [dict(review(COPILOT, "COMMENTED"), body=body)]
+                state, description = self.result("copilot")
+                self.assertEqual(state, "pending")
+                self.assertIn("credit/rate-limited", description)
+                with patch.dict(self.pr, body=LINE):
+                    self.assertEqual(self.result("copilot")[0], "success")
+
+    def test_copilot_errors_never_grant_a_pass_or_fallback(self) -> None:
+        self.pr["body"] = LINE
+        for body in (
+            "Copilot was unable to review this pull request due to a temporary error.",
+            "Copilot encountered an error and was unable to review this pull request. "
+            "You can try again.",
+            "Copilot wasn't able to review this pull request because it exceeds "
+            "the maximum number of files (300).",
+            "Copilot wasn’t able to review any files.",
+            "Copilot could not review any files. See the usage limit documentation.",
+            "Copilot could not review this pull request. See the usage limit guide.",
         ):
             with self.subTest(body=body):
                 self.reviews = [dict(review(COPILOT, "COMMENTED"), body=body)]
                 self.assertEqual(self.result("copilot")[0], "pending")
-                self.pr["body"] = LINE
-                self.assertEqual(self.result("copilot")[0], "success")
-                self.pr["body"] = ""
-        self.reviews = [
-            dict(
-                review(COPILOT, "COMMENTED"), body=f"{prefix} due to a temporary error."
-            )
-        ]
-        self.pr["body"] = LINE
-        self.assertEqual(self.result("copilot")[0], "pending")
 
     def test_copilot_retry_preserves_active_verdict_until_dismissal(self) -> None:
         notice = dict(review(COPILOT, "COMMENTED"), body="Usage limit reached")

@@ -198,6 +198,9 @@ A Copilot review can discuss rate limits or HTTP 429 errors and still pass.
 A notice that Copilot could not review the PR supplies no verdict. A retry
 that hits a quota or service error leaves an earlier pass or rejection on
 the same head in place. Dismissing the review clears that verdict.
+An explicit quota or rate limit counts toward the review-loop fallback.
+Temporary errors and file-count limits leave the status pending when
+there is no other verdict, even if the notice links to quota guidance.
 
 One pass suffices when there is no rejection. The repository variable
 `AI_REVIEWER` only sets the order of suggestions while waiting and which
