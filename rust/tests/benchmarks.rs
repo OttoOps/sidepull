@@ -1848,14 +1848,23 @@ mod server_tests {
                     );
                 }
                 "score" => {
+                    let criteria = q["criteria"].as_array().unwrap();
+                    let n = criteria.len();
+                    let mut probs = Map::with_capacity(n);
+                    let mut legend = Map::with_capacity(n);
+                    for (i, criterion) in criteria.iter().enumerate() {
+                        let key = i.to_string();
+                        probs.insert(key.clone(), json!(1.0 / n as f64));
+                        legend.insert(key, criterion.clone());
+                    }
                     answers.insert(
                         qid.clone(),
                         json!({
                             "type": "score",
-                            "score": idx as f64,
-                            "probabilities": {"0": 0.2, "1": 0.2, "2": 0.2, "3": 0.2, "4": 0.2},
-                            "legend": {"0": "terrible", "1": "bad", "2": "mediocre", "3": "good", "4": "excellent"},
-                            "confidence": 0.2,
+                            "score": ((idx as f64) / 64.0).min((n - 1) as f64),
+                            "probabilities": Value::Object(probs),
+                            "legend": Value::Object(legend),
+                            "confidence": 1.0 / n as f64,
                         }),
                     );
                 }
@@ -2103,6 +2112,67 @@ mod server_tests {
 
         fn apply_answer_fault(fault: &str, body: &Value, resp: &mut Value) {
             let q_len = body["questions"].as_object().map_or(0, Map::len);
+            if q_len == 1 {
+                match fault {
+                    "no-content" => {
+                        resp["answers"]["route"] = json!({});
+                    }
+                    "wrong-answer-type" => {
+                        resp["answers"]["route"] = json!({"type": "noul", "noul": 0.7});
+                    }
+                    "missing-choice" => {
+                        resp["answers"]["route"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("choice");
+                    }
+                    "missing-probs" => {
+                        resp["answers"]["route"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("probabilities");
+                    }
+                    "invalid-confidence" => {
+                        resp["answers"]["route"]["confidence"] = json!(2.0);
+                    }
+                    "invalid-probability" => {
+                        resp["answers"]["route"]["probabilities"]["billing"] = json!(-0.2);
+                    }
+                    "probability-above-one" => {
+                        resp["answers"]["route"]["probabilities"]["billing"] = json!(1.5);
+                    }
+                    "extra-probability" => {
+                        resp["answers"]["route"]["probabilities"]["extra"] = json!(0.1);
+                    }
+                    "not-an-answer" => {
+                        resp["answers"]["route"] = Value::Null;
+                    }
+                    "extra-answer" => {
+                        let copy = resp["answers"]["route"].clone();
+                        resp["answers"]["new"] = copy;
+                    }
+                    "invalid-option" => {
+                        resp["answers"]["route"]["choice"] = json!("unknown");
+                    }
+                    _ => {}
+                }
+            } else {
+                match fault {
+                    "score-bad-legend" => {
+                        resp["answers"]["severity"]["legend"]["0"] = json!("wrong legend");
+                    }
+                    "score-out-of-range" => {
+                        resp["answers"]["severity"]["score"] = json!(9.0);
+                    }
+                    "score-invalid-probability" => {
+                        resp["answers"]["severity"]["probabilities"]["0"] = json!(-0.1);
+                    }
+                    "noul-out-of-range" => {
+                        resp["answers"]["hz_self_harm"]["noul"] = json!(1.2);
+                    }
+                    _ => {}
+                }
+            }
             match fault {
                 "absent" => {
                     resp.as_object_mut().unwrap().remove("answers");
@@ -2329,12 +2399,16 @@ mod server_tests {
                 }
             }
             if !is_first && body.get("context_id").is_none() {
+                let q_len = body["questions"].as_object().map_or(0, Map::len);
                 match st.fault.as_str() {
                     "warm-tokens" => resp["usage"]["output_tokens"] = json!(1),
                     "warm-hit" => resp["context_usage"]["cache"] = json!("miss"),
                     "warm-parent" => {
                         resp["snapshot_usage"]["requested_parent"] =
                             json!(format!("snap_{}", "c".repeat(32)));
+                    }
+                    "warm-invalid-probability" if q_len == 1 => {
+                        resp["answers"]["route"]["probabilities"]["billing"] = json!(-0.2);
                     }
                     _ => {}
                 }
@@ -2400,6 +2474,11 @@ mod server_tests {
                 "direct-promotion" => {
                     resp["snapshot_usage"]["promotion"] = json!("performed");
                 }
+                "direct-invalid-option"
+                    if body["questions"].as_object().map_or(0, Map::len) == 1 =>
+                {
+                    resp["answers"]["route"]["choice"] = json!("unknown");
+                }
                 _ => {}
             }
             Json(resp)
@@ -2425,6 +2504,21 @@ mod server_tests {
             "partial",
             "rename",
             "different",
+            "no-content",
+            "wrong-answer-type",
+            "missing-choice",
+            "missing-probs",
+            "invalid-confidence",
+            "invalid-probability",
+            "probability-above-one",
+            "extra-probability",
+            "not-an-answer",
+            "extra-answer",
+            "invalid-option",
+            "score-bad-legend",
+            "score-out-of-range",
+            "score-invalid-probability",
+            "noul-out-of-range",
             "initial-tokens",
             "initial-usage",
             "initial-cache",
@@ -2436,12 +2530,14 @@ mod server_tests {
             "warm-tokens",
             "warm-hit",
             "warm-parent",
+            "warm-invalid-probability",
             "direct-tokens",
             "direct-parent",
             "direct-effective",
             "direct-profile",
             "direct-model",
             "direct-promotion",
+            "direct-invalid-option",
             "capture-tokens",
             "capture-block",
         ];
@@ -2470,6 +2566,17 @@ mod server_tests {
                 .await
                 .expect_err(&format!("expected fault {fault} to fail"));
             assert_eq!(err.exit_code(), 1, "fault {fault} exit code: {err}");
+            if fault == "warm-invalid-probability" {
+                assert!(
+                    err.to_string().contains("out-of-range probability"),
+                    "unexpected error for {fault}: {err}"
+                );
+            } else if fault == "direct-invalid-option" {
+                assert!(
+                    err.to_string().contains("unknown option"),
+                    "unexpected error for {fault}: {err}"
+                );
+            }
             assert!(
                 !out_path.exists(),
                 "fault {fault} must not write --output file"

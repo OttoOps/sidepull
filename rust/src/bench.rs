@@ -1650,6 +1650,132 @@ fn validate_capture_back(created: &Value, expected_block: u64) -> Result<String>
 }
 
 #[cfg(feature = "server")]
+fn validate_harness_answer(label: &str, qid: &str, question: &Value, answer: &Value) -> Result<()> {
+    let expected_kind = question
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BenchError::config(format!("requested question {qid:?} missing type")))?;
+    crate::harness::validate_answer(answer, expected_kind).map_err(|err| {
+        BenchError::failed(format!("{label} answer for {qid:?} is invalid: {err}"))
+    })?;
+    match expected_kind {
+        "choice" => {
+            let criteria = question
+                .get("criteria")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    BenchError::config(format!(
+                        "requested choice question {qid:?} missing criteria object"
+                    ))
+                })?;
+            let choice = answer
+                .get("choice")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    BenchError::failed(format!("{label} choice answer for {qid:?} missing choice"))
+                })?;
+            if !criteria.contains_key(choice) {
+                return Err(BenchError::failed(format!(
+                    "{label} choice answer for {qid:?} returned unknown option {choice:?}"
+                )));
+            }
+            let probs = answer
+                .get("probabilities")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    BenchError::failed(format!(
+                        "{label} choice answer for {qid:?} missing probabilities"
+                    ))
+                })?;
+            if probs.len() != criteria.len() || !criteria.keys().all(|k| probs.contains_key(k)) {
+                return Err(BenchError::failed(format!(
+                    "{label} choice answer for {qid:?} probabilities keys do not match criteria"
+                )));
+            }
+            for (opt, val) in probs {
+                if !val
+                    .as_f64()
+                    .is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p))
+                {
+                    return Err(BenchError::failed(format!(
+                        "{label} choice answer for {qid:?} has out-of-range probability for {opt:?}"
+                    )));
+                }
+            }
+        }
+        "score" => {
+            let criteria = question
+                .get("criteria")
+                .and_then(Value::as_array)
+                .filter(|c| c.len() >= 2)
+                .ok_or_else(|| {
+                    BenchError::config(format!(
+                        "requested score question {qid:?} missing criteria array"
+                    ))
+                })?;
+            let probs = answer
+                .get("probabilities")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    BenchError::failed(format!(
+                        "{label} score answer for {qid:?} missing probabilities"
+                    ))
+                })?;
+            let legend = answer
+                .get("legend")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    BenchError::failed(format!("{label} score answer for {qid:?} missing legend"))
+                })?;
+            if probs.len() != criteria.len() || legend.len() != criteria.len() {
+                return Err(BenchError::failed(format!(
+                    "{label} score answer for {qid:?} keys do not match criteria length {}",
+                    criteria.len()
+                )));
+            }
+            for (idx, criterion) in criteria.iter().enumerate() {
+                let key = idx.to_string();
+                let Some(val) = probs.get(&key) else {
+                    return Err(BenchError::failed(format!(
+                        "{label} score answer for {qid:?} missing probability key {key:?}"
+                    )));
+                };
+                if !val
+                    .as_f64()
+                    .is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p))
+                {
+                    return Err(BenchError::failed(format!(
+                        "{label} score answer for {qid:?} has out-of-range probability for {key:?}"
+                    )));
+                }
+                if legend.get(&key) != Some(criterion) {
+                    return Err(BenchError::failed(format!(
+                        "{label} score answer for {qid:?} legend mismatch for level {key:?}"
+                    )));
+                }
+            }
+            let max_level = (criteria.len() - 1) as f64;
+            if !answer
+                .get("score")
+                .and_then(Value::as_f64)
+                .is_some_and(|s| s.is_finite() && s >= 0.0 && s <= max_level + 1e-9)
+            {
+                return Err(BenchError::failed(format!(
+                    "{label} score answer for {qid:?} score out of [0, {max_level}]"
+                )));
+            }
+        }
+        "noul" => {}
+        other => {
+            return Err(BenchError::config(format!(
+                "requested question {qid:?} has unsupported type {other:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "server")]
 fn validate_harness_decision_response(
     response: &Value,
     label: &str,
@@ -1680,6 +1806,9 @@ fn validate_harness_decision_response(
         return Err(BenchError::failed(format!(
             "{label} answers keys mismatch: expected {expected_keys:?}, got {actual_keys:?}"
         )));
+    }
+    for (qid, question) in requested_questions {
+        validate_harness_answer(label, qid, question, &answers[qid])?;
     }
     let output_tokens = response
         .get("usage")
