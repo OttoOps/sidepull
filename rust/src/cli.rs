@@ -1,21 +1,31 @@
 #![forbid(unsafe_code)]
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use sidepull::{
-    bundle,
+    Engine, NativeConfig, Options,
+    build_base::{self, BaseBuildOptions, MAX_JOBS, UPSTREAM_REPOSITORY},
+    build_worker::{self, SystemCommandRunner, UPSTREAM_LLAMA_REVISION},
+    bundle, cache,
     fetch::{
         self, FetchOptions, RELEASE_REPOSITORY, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG,
         default_output,
     },
+    semif::{self, SemIfDirection},
 };
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 #[derive(Parser)]
 #[command(
     name = env!("CARGO_BIN_NAME"),
     version,
-    about = "Sidepull native worker and bundle CLI"
+    about = "Sidepull decision runner, server, SemIf interchange, and native worker CLI"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -24,7 +34,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Manage the native worker install.
+    /// Evaluate JSON or JSONL decision requests into JSONL.
+    Run(RunArgs),
+    /// Serve the Sidepull HTTP/UDS API.
+    #[cfg(feature = "server")]
+    Serve(Box<sidepull::server::ServerArgs>),
+    /// Convert JSONL between SemIf rows and Sidepull DecisionRequest rows.
+    Semif(SemifArgs),
+    /// Fetch or build the native worker and its llama.cpp base runtime.
     Worker {
         #[command(subcommand)]
         command: WorkerCommand,
@@ -34,12 +51,103 @@ enum Command {
         #[command(subcommand)]
         command: BundleCommand,
     },
+    /// Evict files from the Linux page cache via posix_fadvise.
+    EvictCache(EvictCacheArgs),
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Input JSON or JSONL file of decision requests.
+    #[arg(long)]
+    input: PathBuf,
+    /// Output JSONL file; must not already exist.
+    #[arg(long)]
+    output: PathBuf,
+    /// Include per-question diagnostics in responses.
+    #[arg(long)]
+    diagnostics: bool,
+    /// Re-ask borderline questions with reversed options (requires --diagnostics and --calibration-table).
+    #[arg(long)]
+    probe: bool,
+    #[arg(long, default_value = "models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")]
+    model_path: PathBuf,
+    /// Optional secondary GGUF shard (for example Qwen4 CPU engram/PLE shard).
+    #[arg(long)]
+    shard: Option<PathBuf>,
+    #[arg(long)]
+    worker: Option<PathBuf>,
+    #[arg(long, default_value = "build/api-worker/build.json")]
+    manifest: PathBuf,
+    /// Expected model SHA-256 hash; pass an empty string to skip the pin.
+    #[arg(long)]
+    model_sha256: Option<String>,
+    #[arg(long)]
+    gpu: bool,
+    #[arg(long, default_value_t = 2048)]
+    context: usize,
+    #[arg(long, default_value_t = 256)]
+    batch: usize,
+    #[arg(long, default_value_t = 256)]
+    ubatch: usize,
+    /// Evaluate a request's questions in one batched decode (ADR 0004).
+    #[arg(long)]
+    batched: bool,
+    /// KV cells a batched worker reserves.
+    #[arg(long, default_value_t = 8192)]
+    batched_context: usize,
+    #[arg(long, default_value_t = 8)]
+    threads: usize,
+    #[arg(long, default_value_t = 120.0)]
+    request_timeout: f64,
+    #[arg(long, default_value_t = 600.0)]
+    startup_timeout: f64,
+    /// Fitted TemperatureCalibrationTable JSON bound to this model, runtime, and prompt version.
+    #[arg(long)]
+    calibration_table: Option<PathBuf>,
+    /// EscalationGateConfig JSON overriding the gate thresholds.
+    #[arg(long, requires = "calibration_table")]
+    gate_config: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SemIfDirectionArg {
+    #[value(name = "to-api")]
+    ToApi,
+    #[value(name = "from-api")]
+    FromApi,
+}
+
+impl From<SemIfDirectionArg> for SemIfDirection {
+    fn from(value: SemIfDirectionArg) -> Self {
+        match value {
+            SemIfDirectionArg::ToApi => Self::ToApi,
+            SemIfDirectionArg::FromApi => Self::FromApi,
+        }
+    }
+}
+
+#[derive(Args)]
+struct SemifArgs {
+    /// Conversion direction between SemIf rows and Sidepull API requests.
+    #[arg(value_enum)]
+    direction: SemIfDirectionArg,
+    /// Input JSONL file.
+    #[arg(long)]
+    input: PathBuf,
+    /// Output JSONL file; must not already exist.
+    #[arg(long)]
+    output: PathBuf,
 }
 
 #[derive(Subcommand)]
 enum WorkerCommand {
     /// Download, verify, and atomically install a published worker bundle.
     Fetch(WorkerFetchArgs),
+    /// Build the full-only API worker bundle against a llama.cpp base runtime.
+    Build(WorkerBuildArgs),
+    /// Build a pinned llama.cpp base runtime directory for worker linking.
+    #[command(name = "build-base")]
+    BuildBase(WorkerBuildBaseArgs),
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -106,6 +214,80 @@ struct WorkerFetchArgs {
     require_attestation: bool,
 }
 
+#[derive(Args)]
+struct WorkerBuildArgs {
+    /// Base runtime directory produced by `sidepull worker build-base`.
+    #[arg(long)]
+    base: PathBuf,
+
+    /// New directory to write the relocatable schema 2 worker bundle into.
+    #[arg(long)]
+    output: PathBuf,
+
+    /// Require a working Muse Glimmer tokenizer in the linked runtime.
+    #[arg(long)]
+    check_glimmer: bool,
+
+    /// Optional path to the native C++ worker sources (defaults to unridden/api/native).
+    #[arg(long)]
+    source: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct WorkerBuildBaseArgs {
+    /// New directory to create; becomes --base of the worker build.
+    #[arg(long)]
+    out: PathBuf,
+
+    /// llama.cpp tag or commit to build.
+    #[arg(long, default_value = UPSTREAM_LLAMA_REVISION)]
+    revision: String,
+
+    /// Existing llama.cpp clone containing --revision; omitted fetches from --repository.
+    #[arg(long)]
+    llama_source: Option<PathBuf>,
+
+    /// Upstream git repository URL.
+    #[arg(long, default_value = UPSTREAM_REPOSITORY)]
+    repository: String,
+
+    /// Build the CUDA backend (requires a CUDA toolkit).
+    #[arg(long)]
+    cuda: bool,
+
+    /// Build the Metal and Accelerate backends on Apple Silicon macOS.
+    #[arg(long)]
+    metal: bool,
+
+    /// Value for CMAKE_CUDA_ARCHITECTURES (for example 120).
+    #[arg(long)]
+    cuda_architectures: Option<String>,
+
+    /// Pass GGML_NATIVE=OFF so libraries do not target only the build host CPU.
+    #[arg(long, conflicts_with = "native")]
+    no_native: bool,
+
+    /// Leave GGML_NATIVE on (default except with --metal).
+    #[arg(long, conflicts_with = "no_native")]
+    native: bool,
+
+    /// Skip copying libcudart/libcublas/libcublasLt into the CUDA runtime directory.
+    #[arg(long)]
+    no_cuda_redist: bool,
+
+    /// Parallel compile jobs, 1 to 4.
+    #[arg(long, default_value_t = MAX_JOBS)]
+    jobs: usize,
+
+    /// Keep the fetched llama.cpp checkout instead of removing it after export.
+    #[arg(long)]
+    keep_checkout: bool,
+
+    /// Source patch to apply (patch -p1) in order; repeatable.
+    #[arg(long = "patch", action = ArgAction::Append)]
+    patches: Vec<PathBuf>,
+}
+
 #[derive(Subcommand)]
 enum BundleCommand {
     /// Archive a built schema 2 bundle.
@@ -127,6 +309,146 @@ enum BundleCommand {
         #[arg(long)]
         directory: PathBuf,
     },
+}
+
+#[derive(Args)]
+struct EvictCacheArgs {
+    /// One or more files or directories to advise the kernel to drop from page cache.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+}
+
+fn load_requests(path: &Path) -> Result<Vec<Value>, String> {
+    let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let is_jsonl = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"));
+    let raw = if is_jsonl {
+        let mut items = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            items.push(semif::parse_strict_json(line)?);
+        }
+        items
+    } else {
+        match semif::parse_strict_json(&text)? {
+            Value::Array(items) => items,
+            other => vec![other],
+        }
+    };
+    if raw.is_empty() {
+        return Err("input contains no requests".to_owned());
+    }
+    for item in &raw {
+        semif::validate_decision_request(item).map_err(|err| err.to_string())?;
+    }
+    Ok(raw)
+}
+
+fn write_responses(path: &Path, responses: &[Value]) -> Result<(), String> {
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Err("output exists; choose a new file".to_owned());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+    let outcome = (|| -> io::Result<()> {
+        for response in responses {
+            let line = serde_json::to_string(response)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            file.write_all(line.as_bytes())?;
+            file.write_all(b"\n")?;
+        }
+        file.flush()
+    })();
+    if let Err(err) = outcome {
+        let _ = fs::remove_file(path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+fn parse_positive_duration(seconds: f64, flag: &str) -> Result<Duration, String> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err(format!("{flag} must be a positive finite number"));
+    }
+    Duration::try_from_secs_f64(seconds).map_err(|err| format!("{flag}: {err}"))
+}
+
+fn run_decisions(args: RunArgs) -> Result<(), String> {
+    if args.probe && !args.diagnostics {
+        return Err("--probe requires --diagnostics".to_owned());
+    }
+    if fs::symlink_metadata(&args.output).is_ok() {
+        return Err("output exists; choose a new file".to_owned());
+    }
+    let requests = load_requests(&args.input)?;
+    let config = NativeConfig {
+        manifest: args.manifest,
+        worker: args.worker,
+        model: args.model_path,
+        model_sha256: args.model_sha256.filter(|s| !s.is_empty()),
+        shard: args.shard,
+        gpu: args.gpu,
+        context_size: args.context,
+        batch_size: args.batch,
+        ubatch_size: args.ubatch,
+        threads: args.threads,
+        batched: args.batched,
+        batched_context: args.batched_context,
+        request_timeout: parse_positive_duration(args.request_timeout, "--request-timeout")?,
+        startup_timeout: parse_positive_duration(args.startup_timeout, "--startup-timeout")?,
+        calibration_table: args.calibration_table,
+        gate_config: args.gate_config,
+        ..NativeConfig::default()
+    };
+    let options = Options {
+        diagnostics: args.diagnostics,
+        probe: args.probe,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    let responses = runtime.block_on(async move {
+        let engine = Engine::start(config).await.map_err(|err| err.to_string())?;
+        let mut out = Vec::with_capacity(requests.len());
+        let outcome: Result<(), String> = async {
+            for request in requests {
+                let response = engine
+                    .decide(request, options)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                out.push(response);
+            }
+            Ok(())
+        }
+        .await;
+        engine.close().await;
+        outcome.map(|()| out)
+    })?;
+    write_responses(&args.output, &responses)
+}
+
+#[cfg(feature = "server")]
+fn run_serve(args: sidepull::server::ServerArgs) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    runtime
+        .block_on(sidepull::server::run_server(args))
+        .map_err(|err| err.to_string())
+}
+
+fn run_semif(args: SemifArgs) -> Result<(), String> {
+    semif::convert_jsonl(args.direction.into(), &args.input, &args.output)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 fn run_worker_fetch(args: WorkerFetchArgs) -> Result<(), String> {
@@ -161,6 +483,55 @@ fn run_worker_fetch(args: WorkerFetchArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn run_worker_build(args: WorkerBuildArgs) -> Result<(), String> {
+    let runner = SystemCommandRunner;
+    let manifest = match args.source {
+        Some(source) => build_worker::build_from_source(
+            &source,
+            &args.base,
+            &args.output,
+            args.check_glimmer,
+            &runner,
+        ),
+        None => build_worker::build(&args.base, &args.output, args.check_glimmer, &runner),
+    }
+    .map_err(|err| err.to_string())?;
+    let rendered =
+        serde_json::to_string_pretty(&manifest).map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+fn run_worker_build_base(args: WorkerBuildBaseArgs) -> Result<(), String> {
+    let native = if args.native {
+        Some(true)
+    } else if args.no_native {
+        Some(false)
+    } else {
+        None
+    };
+    let options = BaseBuildOptions {
+        out: args.out,
+        revision: args.revision,
+        llama_source: args.llama_source,
+        repository: args.repository,
+        cuda: args.cuda,
+        cuda_architectures: args.cuda_architectures,
+        native,
+        cuda_redistributables: !args.no_cuda_redist,
+        jobs: args.jobs,
+        keep_checkout: args.keep_checkout,
+        patches: args.patches,
+        metal: args.metal,
+        host: None,
+    };
+    let manifest = build_base::build(&options).map_err(|err| err.to_string())?;
+    let rendered =
+        serde_json::to_string_pretty(&manifest).map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
 fn run_bundle(command: BundleCommand) -> Result<(), String> {
     match command {
         BundleCommand::Pack { directory, output } => {
@@ -191,13 +562,26 @@ fn run_bundle(command: BundleCommand) -> Result<(), String> {
     Ok(())
 }
 
+fn run_evict_cache(args: EvictCacheArgs) -> Result<(), String> {
+    cache::evict_paths(&args.paths)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let outcome = match cli.command {
-        Command::Worker {
-            command: WorkerCommand::Fetch(args),
-        } => run_worker_fetch(args),
+        Command::Run(args) => run_decisions(args),
+        #[cfg(feature = "server")]
+        Command::Serve(args) => run_serve(*args),
+        Command::Semif(args) => run_semif(args),
+        Command::Worker { command } => match command {
+            WorkerCommand::Fetch(args) => run_worker_fetch(args),
+            WorkerCommand::Build(args) => run_worker_build(args),
+            WorkerCommand::BuildBase(args) => run_worker_build_base(args),
+        },
         Command::Bundle { command } => run_bundle(command),
+        Command::EvictCache(args) => run_evict_cache(args),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

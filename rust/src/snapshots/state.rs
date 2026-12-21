@@ -31,8 +31,8 @@ fn tensor(v: &Value, tag: Option<&str>) -> Result<u64> {
         .map_err(|_| internal())?;
     check((1..=64).contains(&rows) && width > 0 && size == bytes.len() as u64)?;
     let mut nonzero = false;
-    for chunk in bytes.chunks_exact(4) {
-        let x = f32::from_le_bytes(chunk.try_into().unwrap());
+    for &chunk in bytes.as_chunks::<4>().0 {
+        let x = f32::from_le_bytes(chunk);
         check(x.is_finite())?;
         nonzero |= x != 0.;
     }
