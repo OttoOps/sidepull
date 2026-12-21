@@ -907,6 +907,485 @@ fn compare_competitor_outcomes_matches_python_oracle_and_handles_ties() {
     }
 }
 
+fn write_jsonl_rows(path: &Path, rows: &[Value]) {
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&row.to_string());
+        text.push('\n');
+    }
+    fs::write(path, text).unwrap();
+}
+
+fn reverse_json_object_keys(value: &mut Value) {
+    let obj = value.as_object_mut().expect("expected JSON object");
+    let entries: Vec<(String, Value)> = std::mem::take(obj).into_iter().collect();
+    for (k, v) in entries.into_iter().rev() {
+        obj.insert(k, v);
+    }
+}
+
+fn make_full_compare_row(
+    suite: &str,
+    case: &str,
+    model: &str,
+    state: &str,
+    choice_probs: (f64, f64),
+    noul_p_true: f64,
+) -> Value {
+    let (p_a, p_b) = choice_probs;
+    let choice_ans = if p_a >= p_b { "a" } else { "b" };
+    let choice_conf = p_a.max(p_b);
+    let noul_got = noul_p_true >= 0.5;
+    let noul_conf = if noul_got {
+        noul_p_true
+    } else {
+        1.0 - noul_p_true
+    };
+    json!({
+        "suite": suite,
+        "case": case,
+        "status": "ok",
+        "latency_ms": 15.0,
+        "request": {
+            "model": model,
+            "state": state,
+            "questions": {
+                "q_choice": {
+                    "type": "choice",
+                    "instructions": "Select the best action.",
+                    "criteria": {"a": "Approve", "b": "Reject"}
+                },
+                "q_noul": {
+                    "type": "noul",
+                    "instructions": "The invoice is valid.",
+                    "criteria": null
+                },
+                "q_score": {
+                    "type": "score",
+                    "instructions": "Rate risk.",
+                    "criteria": ["low", "medium", "high"]
+                }
+            }
+        },
+        "response": {
+            "model": model,
+            "usage": {"input_tokens": 120, "output_tokens": 0},
+            "answers": {
+                "q_choice": {
+                    "type": "choice",
+                    "choice": choice_ans,
+                    "probabilities": {"a": p_a, "b": p_b},
+                    "confidence": choice_conf
+                },
+                "q_noul": {"type": "noul", "noul": noul_p_true},
+                "q_score": {
+                    "type": "score",
+                    "score": 1.5,
+                    "legend": {"0": "low", "1": "medium", "2": "high"},
+                    "probabilities": {"0": 0.1, "1": 0.3, "2": 0.6},
+                    "confidence": 0.6
+                }
+            },
+            "diagnostics": {
+                "q_choice": {"raw_label_logits": [p_a.ln(), p_b.ln()]},
+                "q_noul": {"raw_label_logits": [noul_p_true.ln(), (1.0 - noul_p_true).ln()]},
+                "q_score": {"raw_label_logits": [-1.0, 0.1, 0.8]}
+            }
+        },
+        "outcomes": [
+            {
+                "qid": "q_choice",
+                "type": "choice",
+                "expected": "a",
+                "got": choice_ans,
+                "correct": choice_ans == "a",
+                "confidence": choice_conf,
+                "probabilities": {"a": p_a, "b": p_b}
+            },
+            {
+                "qid": "q_noul",
+                "type": "noul",
+                "expected": true,
+                "got": noul_got,
+                "correct": noul_got,
+                "confidence": noul_conf,
+                "probabilities": {"true": noul_p_true, "false": 1.0 - noul_p_true}
+            },
+            {
+                "qid": "q_score",
+                "type": "score",
+                "expected": 2,
+                "got": 2,
+                "correct": true,
+                "confidence": 0.6,
+                "probabilities": {"0": 0.1, "1": 0.3, "2": 0.6}
+            }
+        ]
+    })
+}
+
+#[test]
+fn compare_observations_rejects_integrity_violations() {
+    let dir = tempdir().unwrap();
+    let base = vec![
+        make_full_compare_row("s1", "c1", GEMMA, "Invoice #1", (0.8, 0.2), 0.9),
+        make_full_compare_row("s1", "c2", GEMMA, "Invoice #2", (0.7, 0.3), 0.8),
+    ];
+    let left_path = dir.path().join("left.jsonl");
+    write_jsonl_rows(&left_path, &base);
+
+    // 1. Duplicate (suite, case) on right or left
+    let dup_path = dir.path().join("dup.jsonl");
+    write_jsonl_rows(
+        &dup_path,
+        &[base[0].clone(), base[1].clone(), base[0].clone()],
+    );
+    let err = compare_observations(&left_path, &dup_path)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("duplicate case"), "err={err}");
+    let err = compare_observations(&dup_path, &left_path)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("duplicate case"), "err={err}");
+
+    // 2. Extra right-side question in full rows
+    let mut extra_q = base.clone();
+    extra_q[0]["response"]["answers"]["q_extra"] =
+        extra_q[0]["response"]["answers"]["q_choice"].clone();
+    extra_q[0]["response"]["diagnostics"]["q_extra"] =
+        extra_q[0]["response"]["diagnostics"]["q_choice"].clone();
+    extra_q[0]["request"]["questions"]["q_extra"] =
+        extra_q[0]["request"]["questions"]["q_choice"].clone();
+    let mut extra_outcome = extra_q[0]["outcomes"][0].clone();
+    extra_outcome["qid"] = json!("q_extra");
+    extra_q[0]["outcomes"]
+        .as_array_mut()
+        .unwrap()
+        .push(extra_outcome);
+    let extra_path = dir.path().join("extra-q.jsonl");
+    write_jsonl_rows(&extra_path, &extra_q);
+    let err = compare_observations(&left_path, &extra_path)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("question IDs differ"), "err={err}");
+
+    // 3. Extra right-side question on lightweight fixture (no request)
+    let mut light_left = base.clone();
+    let mut light_right = base.clone();
+    for row in &mut light_left {
+        row.as_object_mut().unwrap().remove("request");
+        row.as_object_mut().unwrap().remove("outcomes");
+    }
+    for row in &mut light_right {
+        row.as_object_mut().unwrap().remove("request");
+        row.as_object_mut().unwrap().remove("outcomes");
+    }
+    light_right[0]["response"]["answers"]["q_extra"] =
+        light_right[0]["response"]["answers"]["q_choice"].clone();
+    light_right[0]["response"]["diagnostics"]["q_extra"] =
+        light_right[0]["response"]["diagnostics"]["q_choice"].clone();
+    let light_left_path = dir.path().join("light-left.jsonl");
+    let light_right_path = dir.path().join("light-right-extra.jsonl");
+    write_jsonl_rows(&light_left_path, &light_left);
+    write_jsonl_rows(&light_right_path, &light_right);
+    let err = compare_observations(&light_left_path, &light_right_path)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("question IDs differ"), "err={err}");
+
+    // 4. Request present on only one side
+    let one_side_req = dir.path().join("one-side-req.jsonl");
+    let mut missing_req = base.clone();
+    missing_req[0].as_object_mut().unwrap().remove("request");
+    write_jsonl_rows(&one_side_req, &missing_req);
+    let err = compare_observations(&left_path, &one_side_req)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("request is present on only one side"),
+        "err={err}"
+    );
+    assert!(compare_observations(&one_side_req, &left_path).is_err());
+
+    // 5. Mismatched request.state
+    let mut diff_state = base.clone();
+    diff_state[0]["request"]["state"] = json!("Different invoice text");
+    let diff_state_path = dir.path().join("diff-state.jsonl");
+    write_jsonl_rows(&diff_state_path, &diff_state);
+    let err = compare_observations(&left_path, &diff_state_path)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("request.state differs"), "err={err}");
+
+    // 6. Reversed choice criterion order
+    let mut reversed_choice = base.clone();
+    reverse_json_object_keys(
+        &mut reversed_choice[0]["request"]["questions"]["q_choice"]["criteria"],
+    );
+    let rev_choice_path = dir.path().join("rev-choice.jsonl");
+    write_jsonl_rows(&rev_choice_path, &reversed_choice);
+    let err = compare_observations(&left_path, &rev_choice_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("request question \"q_choice\" differs"),
+        "err={err}"
+    );
+
+    // 7. Changed choice criterion description
+    let mut diff_desc = base.clone();
+    diff_desc[0]["request"]["questions"]["q_choice"]["criteria"]["b"] = json!("Escalate");
+    let diff_desc_path = dir.path().join("diff-desc.jsonl");
+    write_jsonl_rows(&diff_desc_path, &diff_desc);
+    assert!(compare_observations(&left_path, &diff_desc_path).is_err());
+
+    // 8. Reversed score criterion order
+    let mut rev_score = base.clone();
+    rev_score[0]["request"]["questions"]["q_score"]["criteria"] = json!(["high", "medium", "low"]);
+    let rev_score_path = dir.path().join("rev-score.jsonl");
+    write_jsonl_rows(&rev_score_path, &rev_score);
+    let err = compare_observations(&left_path, &rev_score_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("request question \"q_score\" differs"),
+        "err={err}"
+    );
+
+    // 9. Changed noul rubric description
+    let mut diff_noul = base.clone();
+    diff_noul[0]["request"]["questions"]["q_noul"]["criteria"] =
+        json!({"true": "Explicitly approved"});
+    let diff_noul_path = dir.path().join("diff-noul.jsonl");
+    write_jsonl_rows(&diff_noul_path, &diff_noul);
+    let err = compare_observations(&left_path, &diff_noul_path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("request question \"q_noul\" differs"),
+        "err={err}"
+    );
+
+    // 10. Duplicate outcome qid within a case and mismatched gold expected in outcomes
+    let mut dup_out = base.clone();
+    let cloned_outcome = dup_out[0]["outcomes"][0].clone();
+    dup_out[0]["outcomes"]
+        .as_array_mut()
+        .unwrap()
+        .push(cloned_outcome);
+    let dup_out_path = dir.path().join("dup-out.jsonl");
+    write_jsonl_rows(&dup_out_path, &dup_out);
+    let err = compare_observations(&left_path, &dup_out_path)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("duplicate outcome"), "err={err}");
+
+    let mut diff_gold = base.clone();
+    diff_gold[0]["outcomes"][0]["expected"] = json!("b");
+    diff_gold[0]["outcomes"][0]["correct"] = json!(false);
+    let diff_gold_path = dir.path().join("diff-gold.jsonl");
+    write_jsonl_rows(&diff_gold_path, &diff_gold);
+    let err = compare_observations(&left_path, &diff_gold_path)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("expected gold answer differs"), "err={err}");
+}
+
+#[test]
+fn compare_observations_preserves_valid_semantics_and_lightweight_fixtures() {
+    let dir = tempdir().unwrap();
+    let left_rows = vec![
+        make_full_compare_row("s1", "c1", GEMMA, "Invoice #1", (0.8, 0.2), 0.9),
+        make_full_compare_row("s1", "c2", GEMMA, "Invoice #2", (0.7, 0.3), 0.8),
+    ];
+    let left_path = dir.path().join("left.jsonl");
+    write_jsonl_rows(&left_path, &left_rows);
+
+    // 1. Reversed row order + different model + omitted vs null noul criteria + reordered sibling questions
+    let mut right_rows = vec![
+        make_full_compare_row(
+            "s1",
+            "c2",
+            "local-muse-glimmer-unridden-v1",
+            "Invoice #2",
+            (0.65, 0.35),
+            0.85,
+        ),
+        make_full_compare_row(
+            "s1",
+            "c1",
+            "local-muse-glimmer-unridden-v1",
+            "Invoice #1",
+            (0.4, 0.6),
+            0.9,
+        ),
+    ];
+    // Left has `criteria: null` on q_noul; test omitted `criteria` on c2 and `{"true": null, "false": null}` on c1
+    right_rows[0]["request"]["questions"]["q_noul"]
+        .as_object_mut()
+        .unwrap()
+        .remove("criteria");
+    right_rows[1]["request"]["questions"]["q_noul"]["criteria"] =
+        json!({"true": null, "false": null});
+    // Also test sibling question map order reversal (must be allowed by sibling isolation)
+    reverse_json_object_keys(&mut right_rows[1]["request"]["questions"]);
+
+    let right_path = dir.path().join("right-valid.jsonl");
+    write_jsonl_rows(&right_path, &right_rows);
+
+    let report = compare_observations(&left_path, &right_path).unwrap();
+    assert_eq!(report["questions"], 6);
+    assert_eq!(report["changed_answers"], 1);
+    assert_eq!(report["changes"][0]["case"], "c1");
+    assert_eq!(report["changes"][0]["question"], "q_choice");
+
+    // 2. Noul partial rubric: omitted `false` matches explicit `false: null`, and omitted choice instructions matches `instructions: null`
+    let mut rubric_left = left_rows.clone();
+    let mut rubric_right = left_rows.clone();
+    rubric_left[0]["request"]["questions"]["q_noul"]["criteria"] = json!({"true": "Explicit"});
+    rubric_right[0]["request"]["questions"]["q_noul"]["criteria"] =
+        json!({"true": "Explicit", "false": null});
+    rubric_left[0]["request"]["questions"]["q_choice"]
+        .as_object_mut()
+        .unwrap()
+        .remove("instructions");
+    rubric_right[0]["request"]["questions"]["q_choice"]["instructions"] = Value::Null;
+    let r_left = dir.path().join("rubric-left.jsonl");
+    let r_right = dir.path().join("rubric-right.jsonl");
+    write_jsonl_rows(&r_left, &rubric_left);
+    write_jsonl_rows(&r_right, &rubric_right);
+    let rubric_report = compare_observations(&r_left, &r_right).unwrap();
+    assert_eq!(rubric_report["questions"], 6);
+    assert_eq!(rubric_report["bit_identical_logits"], true);
+
+    // 3. Lightweight fixtures with NO request and NO outcomes on either side
+    let mut light_left = left_rows.clone();
+    let mut light_right = left_rows.into_iter().rev().collect::<Vec<_>>();
+    for row in light_left.iter_mut().chain(light_right.iter_mut()) {
+        row.as_object_mut().unwrap().remove("request");
+        row.as_object_mut().unwrap().remove("outcomes");
+    }
+    let l_light = dir.path().join("light-l.jsonl");
+    let r_light = dir.path().join("light-r.jsonl");
+    write_jsonl_rows(&l_light, &light_left);
+    write_jsonl_rows(&r_light, &light_right);
+    let light_report = compare_observations(&l_light, &r_light).unwrap();
+    assert_eq!(light_report["questions"], 6);
+    assert_eq!(light_report["bit_identical_logits"], true);
+}
+
+#[test]
+fn compare_competitor_outcomes_rejects_integrity_violations_and_preserves_valid_cases() {
+    let dir = tempdir().unwrap();
+    let base = vec![
+        make_full_compare_row("s1", "c1", GEMMA, "Invoice #1", (0.8, 0.2), 0.9),
+        make_full_compare_row("s2", "c2", GEMMA, "Invoice #2", (0.7, 0.3), 0.8),
+    ];
+    let left_path = dir.path().join("left.jsonl");
+    write_jsonl_rows(&left_path, &base);
+
+    // 1. Preserved: reversed row order
+    let rev_path = dir.path().join("rev.jsonl");
+    write_jsonl_rows(&rev_path, &[base[1].clone(), base[0].clone()]);
+    let rev_report =
+        compare_competitor_outcomes(&left_path, &rev_path, "baseline", "candidate").unwrap();
+    assert_eq!(rev_report["scored_questions"], 6);
+    assert_eq!(rev_report["both_correct"], 6);
+    assert_eq!(rev_report["only_baseline_correct"], 0);
+    assert_eq!(rev_report["only_candidate_correct"], 0);
+
+    // 2. Preserved: shared subset + different model + non-ok error row on one side
+    let mut subset_rows = vec![make_full_compare_row(
+        "s1",
+        "c1",
+        "local-muse-glimmer-unridden-v1",
+        "Invoice #1",
+        (0.3, 0.7),
+        0.9,
+    )];
+    subset_rows
+        .push(json!({"suite": "s3", "case": "c_err", "status": "error", "error": "timeout"}));
+    let subset_path = dir.path().join("subset.jsonl");
+    write_jsonl_rows(&subset_path, &subset_rows);
+    let subset_report =
+        compare_competitor_outcomes(&left_path, &subset_path, "baseline", "candidate").unwrap();
+    assert_eq!(subset_report["scored_questions"], 3);
+    assert_eq!(subset_report["both_correct"], 2);
+    assert_eq!(subset_report["only_baseline_correct"], 1);
+    assert_eq!(subset_report["only_candidate_correct"], 0);
+
+    // 3. Rejected: identical display names
+    let err = compare_competitor_outcomes(&left_path, &left_path, "same", "same")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("distinct"), "err={err}");
+    assert!(compare_competitor_outcomes(&left_path, &left_path, "   ", "right").is_err());
+
+    // 4. Rejected: duplicate (suite, case) rows
+    let dup_case_path = dir.path().join("dup-case.jsonl");
+    write_jsonl_rows(
+        &dup_case_path,
+        &[base[0].clone(), base[1].clone(), base[0].clone()],
+    );
+    let err = compare_competitor_outcomes(&left_path, &dup_case_path, "left", "right")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("duplicate case"), "err={err}");
+
+    // Duplicate (suite, case) even when one copy has status=error
+    let dup_err_case_path = dir.path().join("dup-err-case.jsonl");
+    write_jsonl_rows(
+        &dup_err_case_path,
+        &[
+            base[0].clone(),
+            json!({"suite": "s1", "case": "c1", "status": "error", "error": "retry"}),
+        ],
+    );
+    assert!(compare_competitor_outcomes(&left_path, &dup_err_case_path, "left", "right").is_err());
+
+    // 5. Rejected: duplicate outcome qid within a case
+    let mut dup_qid = base.clone();
+    let cloned = dup_qid[0]["outcomes"][0].clone();
+    dup_qid[0]["outcomes"].as_array_mut().unwrap().push(cloned);
+    let dup_qid_path = dir.path().join("dup-qid.jsonl");
+    write_jsonl_rows(&dup_qid_path, &dup_qid);
+    let err = compare_competitor_outcomes(&left_path, &dup_qid_path, "left", "right")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("duplicate outcome"), "err={err}");
+
+    // 6. Rejected: mismatched expected / gold answers (choice, noul, score)
+    for (tag, idx, new_expected) in [
+        ("choice", 0, json!("b")),
+        ("noul", 1, json!(false)),
+        ("score", 2, json!(0)),
+    ] {
+        let mut wrong_gold = base.clone();
+        wrong_gold[0]["outcomes"][idx]["expected"] = new_expected;
+        wrong_gold[0]["outcomes"][idx]["correct"] = json!(false);
+        let p = dir.path().join(format!("wrong-gold-{tag}.jsonl"));
+        write_jsonl_rows(&p, &wrong_gold);
+        let err = compare_competitor_outcomes(&left_path, &p, "baseline", "candidate")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("expected gold answer differs"),
+            "{tag}: err={err}"
+        );
+    }
+
+    // 7. Rejected: mismatched outcome type on shared question
+    let mut wrong_type = base.clone();
+    wrong_type[0]["outcomes"][0]["type"] = json!("score");
+    let wrong_type_path = dir.path().join("wrong-type.jsonl");
+    write_jsonl_rows(&wrong_type_path, &wrong_type);
+    let err = compare_competitor_outcomes(&left_path, &wrong_type_path, "left", "right")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("outcome type differs"), "err={err}");
+}
+
 // ---------------------------------------------------------------------------
 // 3. train_tuned_lens offline end-to-end tests with synthetic GGUF fixture
 // ---------------------------------------------------------------------------
@@ -3496,6 +3975,119 @@ mod cli_smoke_tests {
                 "{tag}: --summary-output must not exist"
             );
             assert!(!out_dir.exists(), "{tag}: output dir must not be created");
+        }
+    }
+
+    #[test]
+    fn cli_compare_rejects_integrity_violations_without_writing_output() {
+        let dir = tempdir().unwrap();
+        let base = vec![
+            make_full_compare_row("s1", "c1", GEMMA, "Invoice #1", (0.8, 0.2), 0.9),
+            make_full_compare_row("s2", "c2", GEMMA, "Invoice #2", (0.7, 0.3), 0.8),
+        ];
+        let left_path = dir.path().join("left.jsonl");
+        write_jsonl_rows(&left_path, &base);
+
+        // Positive CLI checks: reversed order (both) and shared subset (competitor-outcomes)
+        let rev_path = dir.path().join("rev.jsonl");
+        write_jsonl_rows(&rev_path, &[base[1].clone(), base[0].clone()]);
+        for op in ["observations", "competitor-outcomes"] {
+            let out = dir.path().join(format!("ok-{op}-rev.json"));
+            let res = Command::new(sidepull_bin())
+                .args(["compare", op, "--left"])
+                .arg(&left_path)
+                .arg("--right")
+                .arg(&rev_path)
+                .arg("--out")
+                .arg(&out)
+                .output()
+                .unwrap();
+            assert!(
+                res.status.success(),
+                "{op} rev failed: {}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(out.is_file());
+        }
+
+        let subset_path = dir.path().join("subset.jsonl");
+        write_jsonl_rows(&subset_path, &[base[0].clone()]);
+        let sub_out = dir.path().join("ok-subset.json");
+        let sub_res = Command::new(sidepull_bin())
+            .args(["compare", "competitor-outcomes", "--left"])
+            .arg(&left_path)
+            .arg("--right")
+            .arg(&subset_path)
+            .arg("--out")
+            .arg(&sub_out)
+            .output()
+            .unwrap();
+        assert!(
+            sub_res.status.success(),
+            "subset failed: {}",
+            String::from_utf8_lossy(&sub_res.stderr)
+        );
+        assert!(sub_out.is_file());
+
+        // Negative CLI checks: must exit 2 and NOT create --out
+        let mut changed_order = base.clone();
+        reverse_json_object_keys(
+            &mut changed_order[0]["request"]["questions"]["q_choice"]["criteria"],
+        );
+        let changed_order_path = dir.path().join("changed-order.jsonl");
+        write_jsonl_rows(&changed_order_path, &changed_order);
+
+        let mut wrong_gold = base.clone();
+        wrong_gold[0]["outcomes"][0]["expected"] = json!("b");
+        wrong_gold[0]["outcomes"][0]["correct"] = json!(false);
+        let wrong_gold_path = dir.path().join("wrong-gold.jsonl");
+        write_jsonl_rows(&wrong_gold_path, &wrong_gold);
+
+        let neg_cases: Vec<(&str, &str, &Path, &[&str])> = vec![
+            (
+                "obs-changed-order",
+                "observations",
+                &changed_order_path,
+                &[],
+            ),
+            (
+                "co-identical-names",
+                "competitor-outcomes",
+                &left_path,
+                &["--left-name", "one", "--right-name", "one"],
+            ),
+            (
+                "co-wrong-gold",
+                "competitor-outcomes",
+                &wrong_gold_path,
+                &[],
+            ),
+        ];
+
+        for (tag, op, right, extra) in neg_cases {
+            let out = dir.path().join(format!("fail-{tag}.json"));
+            let res = Command::new(sidepull_bin())
+                .args(["compare", op, "--left"])
+                .arg(&left_path)
+                .arg("--right")
+                .arg(right)
+                .arg("--out")
+                .arg(&out)
+                .args(extra)
+                .output()
+                .unwrap();
+            assert_eq!(
+                res.status.code(),
+                Some(2),
+                "{tag}: expected exit 2, stderr={}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&res.stderr).starts_with("error:"),
+                "{tag}: stderr={}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(!out.exists(), "{tag}: --out must not be written on error");
         }
     }
 }

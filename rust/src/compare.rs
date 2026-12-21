@@ -9,10 +9,14 @@
 //! Lives in the default crate with zero HTTP or CLI framework dependencies so
 //! both library callers and the lean `--features cli` binary stay lightweight.
 
-use crate::{mapping::neumaier_sum, semif::parse_strict_json};
+use crate::{
+    gate::{QuestionKind, observation_questions_match, parse_observation_question},
+    mapping::neumaier_sum,
+    semif::parse_strict_json,
+};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt, fs, io,
     path::Path,
 };
@@ -319,6 +323,13 @@ pub fn compare_fallback(sequential_path: &Path, batched_path: &Path) -> Result<V
             "the fallback request differs between the two runs",
         ));
     }
+    if left_tokens.len() != left_keys.len()
+        || !left_keys.iter().all(|key| left_tokens.contains_key(*key))
+    {
+        return Err(CompareError::invalid(
+            "batched_fallback.prompt_tokens keys do not match raw_label_logits",
+        ));
+    }
 
     let left_probs = require_object(
         left.get("probabilities").unwrap_or(&Value::Null),
@@ -328,6 +339,15 @@ pub fn compare_fallback(sequential_path: &Path, batched_path: &Path) -> Result<V
         right.get("probabilities").unwrap_or(&Value::Null),
         "batched batched_fallback.probabilities",
     )?;
+    if left_probs.len() != left_keys.len()
+        || !left_keys.iter().all(|key| left_probs.contains_key(*key))
+        || right_probs.len() != left_keys.len()
+        || !left_keys.iter().all(|key| right_probs.contains_key(*key))
+    {
+        return Err(CompareError::invalid(
+            "batched_fallback.probabilities keys do not match raw_label_logits",
+        ));
+    }
 
     let mut questions = Vec::with_capacity(left_keys.len());
     let mut answers_changed: usize = 0;
@@ -470,31 +490,182 @@ fn observation_probabilities(
     }
 }
 
+type CaseKey = (String, String);
+type ObservationRows = (Vec<CaseKey>, HashMap<CaseKey, Map<String, Value>>);
+type RequestQuestions = HashMap<String, (QuestionKind, Vec<String>)>;
+
+fn load_unique_observation_rows(path: &Path, side: &str) -> Result<ObservationRows> {
+    let rows = load_jsonl(path)?;
+    let mut order = Vec::with_capacity(rows.len());
+    let mut map = HashMap::with_capacity(rows.len());
+    for (idx, row) in rows.into_iter().enumerate() {
+        let ctx = format!("{side} row {idx}");
+        let obj = require_object(&row, &ctx)?.clone();
+        let suite = require_str(&obj, "suite", &ctx)?.to_owned();
+        let case = require_str(&obj, "case", &ctx)?.to_owned();
+        if suite.is_empty() || case.is_empty() {
+            return Err(CompareError::invalid(format!(
+                "{}: {ctx} has empty suite or case",
+                path.display()
+            )));
+        }
+        let key = (suite, case);
+        if map.insert(key.clone(), obj).is_some() {
+            return Err(CompareError::invalid(format!(
+                "{}: {side} observations contain duplicate case ({:?}, {:?})",
+                path.display(),
+                key.0,
+                key.1
+            )));
+        }
+        order.push(key);
+    }
+    Ok((order, map))
+}
+
+fn validate_matching_requests(
+    old_req_val: &Value,
+    new_req_val: &Value,
+    answers: &Map<String, Value>,
+    case_ctx: &str,
+) -> Result<RequestQuestions> {
+    let old_req = require_object(old_req_val, &format!("left {case_ctx}.request"))?;
+    let new_req = require_object(new_req_val, &format!("right {case_ctx}.request"))?;
+
+    let old_state = old_req
+        .get("state")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| {
+            CompareError::invalid(format!("left {case_ctx}.request is missing 'state'"))
+        })?;
+    let new_state = new_req
+        .get("state")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| {
+            CompareError::invalid(format!("right {case_ctx}.request is missing 'state'"))
+        })?;
+    if old_state != new_state {
+        return Err(CompareError::invalid(format!(
+            "{case_ctx}: request.state differs between left and right"
+        )));
+    }
+
+    let old_questions = require_object(
+        old_req.get("questions").unwrap_or(&Value::Null),
+        &format!("left {case_ctx}.request.questions"),
+    )?;
+    let new_questions = require_object(
+        new_req.get("questions").unwrap_or(&Value::Null),
+        &format!("right {case_ctx}.request.questions"),
+    )?;
+    if old_questions.is_empty() || old_questions.keys().any(String::is_empty) {
+        return Err(CompareError::invalid(format!(
+            "left {case_ctx}.request.questions must be nonempty with nonempty question IDs"
+        )));
+    }
+    if new_questions.is_empty() || new_questions.keys().any(String::is_empty) {
+        return Err(CompareError::invalid(format!(
+            "right {case_ctx}.request.questions must be nonempty with nonempty question IDs"
+        )));
+    }
+    if old_questions.len() != new_questions.len()
+        || !old_questions
+            .keys()
+            .all(|qid| new_questions.contains_key(qid))
+    {
+        return Err(CompareError::invalid(format!(
+            "{case_ctx}: request.questions keys differ between left and right"
+        )));
+    }
+    if old_questions.len() != answers.len()
+        || !old_questions.keys().all(|qid| answers.contains_key(qid))
+    {
+        return Err(CompareError::invalid(format!(
+            "{case_ctx}: request.questions keys do not match response.answers"
+        )));
+    }
+
+    let mut parsed = HashMap::with_capacity(old_questions.len());
+    for (qid, old_q) in old_questions {
+        let new_q = &new_questions[qid];
+        let (old_parsed, old_keys) =
+            parse_observation_question(old_q, &format!("left {case_ctx}.request.questions.{qid}"))
+                .map_err(|err| CompareError::invalid(err.to_string()))?;
+        let (new_parsed, new_keys) =
+            parse_observation_question(new_q, &format!("right {case_ctx}.request.questions.{qid}"))
+                .map_err(|err| CompareError::invalid(err.to_string()))?;
+        if !observation_questions_match(&old_parsed, &new_parsed) || old_keys != new_keys {
+            return Err(CompareError::invalid(format!(
+                "{case_ctx}: request question {qid:?} differs between left and right"
+            )));
+        }
+        parsed.insert(qid.clone(), (old_parsed.kind(), old_keys));
+    }
+    Ok(parsed)
+}
+
+fn index_case_outcomes<'a>(
+    obj: &'a Map<String, Value>,
+    side: &str,
+    case_ctx: &str,
+) -> Result<Option<HashMap<&'a str, &'a Map<String, Value>>>> {
+    let Some(val) = obj.get("outcomes") else {
+        return Ok(None);
+    };
+    let list = val.as_array().ok_or_else(|| {
+        CompareError::invalid(format!("{side} {case_ctx}.outcomes must be an array"))
+    })?;
+    let mut map = HashMap::with_capacity(list.len());
+    for (o_idx, outcome_val) in list.iter().enumerate() {
+        let o_ctx = format!("{side} {case_ctx}.outcomes[{o_idx}]");
+        let outcome = require_object(outcome_val, &o_ctx)?;
+        let qid = require_str(outcome, "qid", &o_ctx)?;
+        if qid.is_empty() {
+            return Err(CompareError::invalid(format!(
+                "{o_ctx}: qid must be nonempty"
+            )));
+        }
+        if map.insert(qid, outcome).is_some() {
+            return Err(CompareError::invalid(format!(
+                "{o_ctx}: duplicate outcome for question ID {qid:?}"
+            )));
+        }
+    }
+    Ok(Some(map))
+}
+
+fn validate_matching_outcome_gold(
+    lhs: &Map<String, Value>,
+    rhs: &Map<String, Value>,
+    ctx: &str,
+) -> Result<()> {
+    let lhs_kind = require_str(lhs, "type", &format!("left {ctx}"))?;
+    let rhs_kind = require_str(rhs, "type", &format!("right {ctx}"))?;
+    if lhs_kind != rhs_kind {
+        return Err(CompareError::invalid(format!(
+            "{ctx}: outcome type differs between left ({lhs_kind:?}) and right ({rhs_kind:?})"
+        )));
+    }
+    let lhs_expected = lhs
+        .get("expected")
+        .ok_or_else(|| CompareError::invalid(format!("left {ctx}: missing expected")))?;
+    let rhs_expected = rhs
+        .get("expected")
+        .ok_or_else(|| CompareError::invalid(format!("right {ctx}: missing expected")))?;
+    let lhs_target = expected_target_key(lhs_kind, lhs_expected, &format!("left {ctx}"))?;
+    let rhs_target = expected_target_key(rhs_kind, rhs_expected, &format!("right {ctx}"))?;
+    if lhs_expected != rhs_expected || lhs_target != rhs_target {
+        return Err(CompareError::invalid(format!(
+            "{ctx}: expected gold answer differs between left ({lhs_expected}) and right ({rhs_expected})"
+        )));
+    }
+    Ok(())
+}
+
 /// Compare two use-case suite `observations.jsonl` runs question by question.
 pub fn compare_observations(left_path: &Path, right_path: &Path) -> Result<Value> {
-    let left_rows = load_jsonl(left_path)?;
-    let right_rows = load_jsonl(right_path)?;
-
-    let mut left_order: Vec<(String, String)> = Vec::new();
-    let mut left_map: HashMap<(String, String), Map<String, Value>> = HashMap::new();
-    for (idx, row) in left_rows.into_iter().enumerate() {
-        let obj = require_object(&row, &format!("left row {idx}"))?.clone();
-        let suite = require_str(&obj, "suite", &format!("left row {idx}"))?.to_owned();
-        let case = require_str(&obj, "case", &format!("left row {idx}"))?.to_owned();
-        let key = (suite, case);
-        if !left_map.contains_key(&key) {
-            left_order.push(key.clone());
-        }
-        left_map.insert(key, obj);
-    }
-
-    let mut right_map: HashMap<(String, String), Map<String, Value>> = HashMap::new();
-    for (idx, row) in right_rows.into_iter().enumerate() {
-        let obj = require_object(&row, &format!("right row {idx}"))?.clone();
-        let suite = require_str(&obj, "suite", &format!("right row {idx}"))?.to_owned();
-        let case = require_str(&obj, "case", &format!("right row {idx}"))?.to_owned();
-        right_map.insert((suite, case), obj);
-    }
+    let (left_order, left_map) = load_unique_observation_rows(left_path, "left")?;
+    let (_, right_map) = load_unique_observation_rows(right_path, "right")?;
 
     if left_map.len() != right_map.len() || !left_map.keys().all(|k| right_map.contains_key(k)) {
         return Err(CompareError::invalid(
@@ -570,6 +741,19 @@ pub fn compare_observations(left_path: &Path, right_path: &Path) -> Result<Value
             new_resp.get("answers").unwrap_or(&Value::Null),
             &format!("right {case_ctx}.response.answers"),
         )?;
+        if old_answers.keys().any(String::is_empty) || new_answers.keys().any(String::is_empty) {
+            return Err(CompareError::invalid(format!(
+                "{case_ctx}: response.answers contains an empty question ID"
+            )));
+        }
+        if old_answers.len() != new_answers.len()
+            || !old_answers.keys().all(|qid| new_answers.contains_key(qid))
+        {
+            return Err(CompareError::invalid(format!(
+                "{case_ctx}: response.answers question IDs differ between left and right"
+            )));
+        }
+
         let old_diags = require_object(
             old_resp.get("diagnostics").unwrap_or(&Value::Null),
             &format!("left {case_ctx}.response.diagnostics"),
@@ -578,6 +762,65 @@ pub fn compare_observations(left_path: &Path, right_path: &Path) -> Result<Value
             new_resp.get("diagnostics").unwrap_or(&Value::Null),
             &format!("right {case_ctx}.response.diagnostics"),
         )?;
+        if old_diags.len() != old_answers.len()
+            || !old_answers.keys().all(|qid| old_diags.contains_key(qid))
+        {
+            return Err(CompareError::invalid(format!(
+                "left {case_ctx}: response.diagnostics question IDs do not match response.answers"
+            )));
+        }
+        if new_diags.len() != new_answers.len()
+            || !new_answers.keys().all(|qid| new_diags.contains_key(qid))
+        {
+            return Err(CompareError::invalid(format!(
+                "right {case_ctx}: response.diagnostics question IDs do not match response.answers"
+            )));
+        }
+
+        let request_questions = match (old.get("request"), new.get("request")) {
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(CompareError::invalid(format!(
+                    "{case_ctx}: request is present on only one side"
+                )));
+            }
+            (Some(old_req_val), Some(new_req_val)) => Some(validate_matching_requests(
+                old_req_val,
+                new_req_val,
+                old_answers,
+                &case_ctx,
+            )?),
+        };
+
+        let old_outcomes = index_case_outcomes(old, "left", &case_ctx)?;
+        let new_outcomes = index_case_outcomes(new, "right", &case_ctx)?;
+        if let Some(ref out) = old_outcomes
+            && !out.keys().all(|qid| old_answers.contains_key(*qid))
+        {
+            return Err(CompareError::invalid(format!(
+                "left {case_ctx}: outcomes contain question ID not in response.answers"
+            )));
+        }
+        if let Some(ref out) = new_outcomes
+            && !out.keys().all(|qid| new_answers.contains_key(*qid))
+        {
+            return Err(CompareError::invalid(format!(
+                "right {case_ctx}: outcomes contain question ID not in response.answers"
+            )));
+        }
+        if let (Some(old_out), Some(new_out)) = (old_outcomes, new_outcomes) {
+            if old_out.len() != new_out.len()
+                || !old_out.keys().all(|qid| new_out.contains_key(qid))
+            {
+                return Err(CompareError::invalid(format!(
+                    "{case_ctx}: outcomes question IDs differ between left and right"
+                )));
+            }
+            for (qid, lhs) in &old_out {
+                let rhs = new_out[qid];
+                validate_matching_outcome_gold(lhs, rhs, &format!("{case_ctx}.{qid}"))?;
+            }
+        }
 
         for (qid, old_answer_val) in old_answers {
             questions += 1;
@@ -587,6 +830,13 @@ pub fn compare_observations(left_path: &Path, right_path: &Path) -> Result<Value
                 new_answers.get(qid).unwrap_or(&Value::Null),
                 &format!("right {q_ctx}"),
             )?;
+            let old_type = require_str(old_answer, "type", &format!("left {q_ctx}"))?;
+            let new_type = require_str(new_answer, "type", &format!("right {q_ctx}"))?;
+            if old_type != new_type {
+                return Err(CompareError::invalid(format!(
+                    "{q_ctx}: answer type differs between left ({old_type:?}) and right ({new_type:?})"
+                )));
+            }
 
             let old_probabilities =
                 observation_probabilities(old_answer, &format!("left {q_ctx}"))?;
@@ -610,6 +860,33 @@ pub fn compare_observations(left_path: &Path, right_path: &Path) -> Result<Value
                 &format!("right {q_ctx}.diagnostics.raw_label_logits"),
             )?;
             let logit_move = max_logit_move(&old_raw, &new_raw, &q_ctx)?;
+            if let Some(ref req_qs) = request_questions {
+                let (req_kind, req_keys) = &req_qs[qid];
+                if old_type != req_kind.as_str() {
+                    return Err(CompareError::invalid(format!(
+                        "{q_ctx}: answer type {old_type:?} does not match request type {:?}",
+                        req_kind.as_str()
+                    )));
+                }
+                if old_raw.len() != req_keys.len() {
+                    return Err(CompareError::invalid(format!(
+                        "{q_ctx}: raw_label_logits length {} does not match request option count {}",
+                        old_raw.len(),
+                        req_keys.len()
+                    )));
+                }
+                if *req_kind != QuestionKind::Noul {
+                    let prob_keys: HashSet<&str> =
+                        old_probabilities.iter().map(|(k, _)| k.as_str()).collect();
+                    if prob_keys.len() != req_keys.len()
+                        || !req_keys.iter().all(|k| prob_keys.contains(k.as_str()))
+                    {
+                        return Err(CompareError::invalid(format!(
+                            "{q_ctx}: answer probability labels do not match request options"
+                        )));
+                    }
+                }
+            }
             logit_moves.push(logit_move);
             if old_raw != new_raw {
                 identical_logits = false;
@@ -685,15 +962,26 @@ type OutcomeMap = BTreeMap<OutcomeKey, Map<String, Value>>;
 
 fn load_outcomes(path: &Path) -> Result<OutcomeMap> {
     let rows = load_jsonl(path)?;
+    let mut seen_cases: HashSet<(String, String)> = HashSet::with_capacity(rows.len());
     let mut outcomes = BTreeMap::new();
     for (idx, row) in rows.into_iter().enumerate() {
         let ctx = format!("{}:row {idx}", path.display());
         let obj = require_object(&row, &ctx)?;
+        let suite = require_str(obj, "suite", &ctx)?.to_owned();
+        let case = require_str(obj, "case", &ctx)?.to_owned();
+        if suite.is_empty() || case.is_empty() {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: suite and case must be nonempty"
+            )));
+        }
+        if !seen_cases.insert((suite.clone(), case.clone())) {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: duplicate case ({suite:?}, {case:?})"
+            )));
+        }
         if require_str(obj, "status", &ctx)? != "ok" {
             continue;
         }
-        let suite = require_str(obj, "suite", &ctx)?.to_owned();
-        let case = require_str(obj, "case", &ctx)?.to_owned();
         let list = obj
             .get("outcomes")
             .and_then(Value::as_array)
@@ -702,7 +990,18 @@ fn load_outcomes(path: &Path) -> Result<OutcomeMap> {
             let o_ctx = format!("{ctx}.outcomes[{o_idx}]");
             let outcome = require_object(outcome_val, &o_ctx)?.clone();
             let qid = require_str(&outcome, "qid", &o_ctx)?.to_owned();
-            outcomes.insert((suite.clone(), case.clone(), qid), outcome);
+            if qid.is_empty() {
+                return Err(CompareError::invalid(format!(
+                    "{o_ctx}: qid must be nonempty"
+                )));
+            }
+            let key = (suite.clone(), case.clone(), qid);
+            if outcomes.insert(key.clone(), outcome).is_some() {
+                return Err(CompareError::invalid(format!(
+                    "{o_ctx}: duplicate outcome for ({:?}, {:?}, {:?})",
+                    key.0, key.1, key.2
+                )));
+            }
         }
     }
     Ok(outcomes)
@@ -816,10 +1115,15 @@ pub fn compare_competitor_outcomes(
     left_name: &str,
     right_name: &str,
 ) -> Result<Value> {
-    if left_name.is_empty() || right_name.is_empty() {
+    if left_name.trim().is_empty() || right_name.trim().is_empty() {
         return Err(CompareError::invalid(
             "left_name and right_name must be nonempty",
         ));
+    }
+    if left_name == right_name {
+        return Err(CompareError::invalid(format!(
+            "left_name and right_name must be distinct (both are {left_name:?})"
+        )));
     }
     let left = load_outcomes(left_path)?;
     let right = load_outcomes(right_path)?;
@@ -836,6 +1140,7 @@ pub fn compare_competitor_outcomes(
         let lhs = &left[*key];
         let rhs = &right[*key];
         let ctx = format!("({}, {}, {})", key.0, key.1, key.2);
+        validate_matching_outcome_gold(lhs, rhs, &ctx)?;
         let lhs_ok = require_bool(lhs, "correct", &format!("left {ctx}"))?;
         let rhs_ok = require_bool(rhs, "correct", &format!("right {ctx}"))?;
         if lhs_ok && rhs_ok {
