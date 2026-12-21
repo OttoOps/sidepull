@@ -78,7 +78,7 @@ def create_app(
                     await task
                 await service.close()
 
-    app = FastAPI(title="Unridden Context Harness", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Sidepull Context Harness", version="0.1.0", lifespan=lifespan)
 
     @app.exception_handler(HarnessError)
     async def harness_error(request: Request, error: HarnessError) -> JSONResponse:

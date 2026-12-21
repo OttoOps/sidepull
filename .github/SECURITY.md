@@ -2,16 +2,14 @@
 
 ## Supported code
 
-unridden is in early development and has no tagged releases yet. We
-investigate suspected vulnerabilities in the current `main` branch. Include
+We investigate suspected vulnerabilities in the current `main` branch. Include
 the commit you tested so we can identify the affected code.
 
-There is no maintained release series or backport commitment. When releases
-exist, this section will identify which versions receive security fixes.
+There is no maintained release series or backport commitment.
 
 ## Report a vulnerability privately
 
-Use [GitHub private vulnerability reporting](https://github.com/OttoOps/unridden/security/advisories/new).
+Use [GitHub private vulnerability reporting](https://github.com/OttoOps/sidepull/security/advisories/new).
 Do not open a public issue or pull request with exploit details or live
 credentials. Reports are reviewed by the maintainer, `potto007`, through the
 private advisory; people needed to investigate or fix the problem may be
@@ -38,8 +36,9 @@ report and avoid adding further exploit detail there.
 
 Reports about these components belong here:
 
-- The `unridden` Python package: the HTTP application, the request compiler,
-  the label mapping and schema validation, and the CLI.
+- The Rust library and standalone server under `rust/`.
+- The `sidepull` and `unridden` Python packages, including the HTTP API,
+  the request compiler, label mapping and schema validation, and the CLI.
 - The native worker under `unridden/api/native`, its build script, and the
   manifest and hash pinning it performs at build time and at startup.
 - The validation and use-case scripts under `scripts/unridden`.
@@ -65,7 +64,7 @@ Out of scope here:
   Report the local fault and leave the third-party numbers out.
 
 Ordinary bugs, usage questions, and feature requests belong in
-[GitHub Issues](https://github.com/OttoOps/unridden/issues).
+[GitHub Issues](https://github.com/OttoOps/sidepull/issues).
 Conduct concerns follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Triage and disclosure

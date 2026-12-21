@@ -1,4 +1,4 @@
-# unridden, CUDA 13 flavor: the package plus an already-built worker bundle.
+# Sidepull, CUDA 13 flavor: the package plus an already-built worker bundle.
 #
 # The image compiles nothing. It expects the cuda13 tarball the release
 # workflow produced to be present in the build context, and unpacks it where
@@ -24,12 +24,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-ENV VIRTUAL_ENV=/opt/unridden
+ENV VIRTUAL_ENV=/opt/sidepull
 ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 RUN python3 -m venv "${VIRTUAL_ENV}"
 
-WORKDIR /srv/unridden
-COPY pyproject.toml README.md LICENSE NOTICE ./
+WORKDIR /srv/sidepull
+COPY Cargo.toml pyproject.toml README.md LICENSE NOTICE ./
+COPY sidepull ./sidepull
 COPY unridden ./unridden
 RUN pip install --no-cache-dir .
 
@@ -48,5 +49,5 @@ EXPOSE 8090
 # One request at a time and no auth: put this behind something (see the
 # README's Limitations) before exposing it beyond a trusted network.
 ENTRYPOINT ["/bin/sh", "-c", \
-  "exec python -m unridden.api.cli serve --gpu --host 0.0.0.0 --port 8090 \
-   --model-path \"$UNRIDDEN_MODEL\" \"$@\"", "unridden"]
+  "exec sidepull-api serve --gpu --host 0.0.0.0 --port 8090 \
+   --model-path \"${SIDEPULL_MODEL:-$UNRIDDEN_MODEL}\" \"$@\"", "sidepull"]

@@ -630,6 +630,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sidepull"
+version = "0.7.0"
+dependencies = [
+ "axum",
+ "base64",
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -780,21 +795,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unridden"
-version = "0.7.0"
-dependencies = [
- "axum",
- "base64",
- "clap",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "uuid",
-]
 
 [[package]]
 name = "utf8parse"

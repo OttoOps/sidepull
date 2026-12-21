@@ -1,4 +1,4 @@
-"""SemIf-style JSONL interchange: one row, one Choice question, 2 to 16 options."""
+"""Sidepull SemIf JSONL interchange: one row, one Choice question, 2 to 16 options."""
 
 from __future__ import annotations
 

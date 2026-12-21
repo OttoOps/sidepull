@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes the prebuilt worker bundles a `worker fetch` installs, so a casual
-# user never compiles llama.cpp, and the `unridden-server` binaries (ADR 0015).
+# user never compiles llama.cpp, and the `sidepull-server` binaries (ADR 0015).
 # A `v*` tag, which release-plz pushes when its release PR merges, builds them;
 # workflow_dispatch reruns them for an existing tag, dispatched on that tag
 # (`gh workflow run release.yml --ref <tag> -f tag=<tag>`). A pull request that
@@ -100,16 +100,16 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.version.outputs.version }}
-      ARCHIVE: unridden-server-${{ needs.version.outputs.version }}-${{ matrix.target }}
+      ARCHIVE: sidepull-server-${{ needs.version.outputs.version }}-${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
-      - run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server --bin unridden-server
+      - run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server --bin sidepull-server
       - name: The binary runs and reports the version
-        run: test "$("target/$TARGET/dist/unridden-server" --version)" = "unridden-server $VERSION"
+        run: test "$("target/$TARGET/dist/sidepull-server" --version)" = "sidepull-server $VERSION"
       - name: macOS signing happens on tags
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
         run: echo "::notice title=macOS signing skipped::$ARCHIVE holds an unsigned binary. The sign-macos job signs and notarizes it on v* tags only, in the release environment."
@@ -118,7 +118,8 @@ jobs:
           COPYFILE_DISABLE: "1"
         run: |
           mkdir -p "dist/$ARCHIVE"
-          cp "target/$TARGET/dist/unridden-server" README.md LICENSE NOTICE CHANGELOG.md "dist/$ARCHIVE/"
+          cp "target/$TARGET/dist/sidepull-server" README.md LICENSE NOTICE CHANGELOG.md "dist/$ARCHIVE/"
+          ln -s sidepull-server "dist/$ARCHIVE/unridden-server"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
       - uses: actions/upload-artifact@v7
         with:
@@ -140,7 +141,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.version.outputs.version }}
-      ARCHIVE: unridden-server-${{ needs.version.outputs.version }}-${{ matrix.target }}
+      ARCHIVE: sidepull-server-${{ needs.version.outputs.version }}-${{ matrix.target }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -151,7 +152,7 @@ jobs:
         run: |
           tar -xzf "$ARCHIVE.tar.gz"
           rm "$ARCHIVE.tar.gz"
-          echo "BIN=$PWD/$ARCHIVE/unridden-server" >> "$GITHUB_ENV"
+          echo "BIN=$PWD/$ARCHIVE/sidepull-server" >> "$GITHUB_ENV"
           echo "KEYCHAIN=$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
       - name: Check for the macOS signing secrets
         env:
@@ -208,7 +209,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           codesign --force --timestamp --options runtime \
-            --identifier com.ottoops.unridden-server \
+            --identifier com.ottoops.sidepull-server \
             --keychain "$KEYCHAIN" --sign "$IDENTITY" "$BIN"
           codesign --verify --strict --verbose=2 "$BIN"
           details=$(codesign --display --verbose=2 "$BIN" 2>&1)
@@ -261,12 +262,12 @@ jobs:
           exit 1
       - name: A quarantined copy runs
         run: |
-          copy="$RUNNER_TEMP/quarantined/unridden-server"
+          copy="$RUNNER_TEMP/quarantined/sidepull-server"
           mkdir -p "$(dirname "$copy")"
           cp "$BIN" "$copy"
           xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$copy"
           got=$(perl -e 'alarm 60; exec @ARGV' "$copy" --version)
-          test "$got" = "unridden-server $VERSION"
+          test "$got" = "sidepull-server $VERSION"
       - name: Delete the temporary keychain
         if: always()
         run: |
@@ -510,8 +511,8 @@ jobs:
             fi
           done
           for target in x86_64-unknown-linux-gnu aarch64-apple-darwin; do
-            if ! ls dist/unridden-server-*-${target}.tar.gz >/dev/null 2>&1; then
-              echo "::error::missing the ${target} unridden-server archive"
+            if ! ls dist/sidepull-server-*-${target}.tar.gz >/dev/null 2>&1; then
+              echo "::error::missing the ${target} sidepull-server archive"
               missing=1
             fi
           done
@@ -531,6 +532,14 @@ jobs:
             exit 1
           fi
           echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Package source for checksum-pinned installs
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          git archive --format=tar --prefix="sidepull-$version/" "$GITHUB_SHA" |
+            gzip -n > "dist/sidepull-source-$version.tar.gz"
 
       # One file, in the format `sha256sum -c` reads, listing every asset. This
       # is what `worker fetch` checks a download against.
@@ -566,9 +575,9 @@ jobs:
           version="${tag#v}"
           if ! python3 .github/scripts/changelog_notes.py CHANGELOG.md "$version" > notes.md; then
             echo "No CHANGELOG section for ${version}; using generated notes"
-            gh release create "$tag" --verify-tag --title "unridden ${version}" --generate-notes
+            gh release create "$tag" --verify-tag --title "Sidepull ${version}" --generate-notes
           else
-            gh release create "$tag" --verify-tag --title "unridden ${version}" --notes-file notes.md
+            gh release create "$tag" --verify-tag --title "Sidepull ${version}" --notes-file notes.md
           fi
 
       - name: Upload to the release
@@ -621,7 +630,9 @@ jobs:
         id: image
         env:
           OWNER: ${{ github.repository_owner }}
-        run: echo "name=ghcr.io/${OWNER,,}/unridden" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "name=ghcr.io/${OWNER,,}/sidepull" >> "$GITHUB_OUTPUT"
+          echo "legacy=ghcr.io/${OWNER,,}/unridden" >> "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v4
         with:
@@ -639,3 +650,5 @@ jobs:
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.version }}-cuda13
             ${{ steps.image.outputs.name }}:latest-cuda13
+            ${{ steps.image.outputs.legacy }}:${{ steps.version.outputs.version }}-cuda13
+            ${{ steps.image.outputs.legacy }}:latest-cuda13

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">Sidepull by OttoOps</title>
+  <desc id="desc">Local decisions. Zero generated tokens.</desc>
+  <rect width="1280" height="640" fill="#0c1017"/>
+  <path d="M96 104H1184M96 536H1184" stroke="#263348" stroke-width="2"/>
+  <rect x="96" y="160" width="320" height="320" rx="56" fill="#121a26" stroke="#263348" stroke-width="2"/>
+  <g transform="translate(96 160) scale(.625)">
+    <g fill="none" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke="#8395ae" d="M140 256H424M140 256C252 256 212 384 324 384H424"/>
+      <path stroke="#e29524" d="M78 256H140C252 256 212 128 324 128H338"/>
+      <circle stroke="#e29524" cx="386" cy="128" r="48"/>
+    </g>
+  </g>
+  <g font-family="DejaVu Sans, sans-serif">
+    <text x="500" y="211" fill="#e29524" font-size="23" font-weight="700" letter-spacing="6">OTTOOPS</text>
+    <text x="492" y="350" fill="#eef2f7" font-size="124" font-weight="700" letter-spacing="-5">Sidepull</text>
+    <text x="500" y="430" fill="#afbed1" font-size="33" letter-spacing="-.7">Local decisions. Zero generated tokens.</text>
+  </g>
+</svg>

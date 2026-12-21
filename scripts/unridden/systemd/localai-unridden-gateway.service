@@ -1,5 +1,5 @@
 [Unit]
-Description=Unridden application gateway (local context and typed decision API)
+Description=Sidepull application gateway (local context and typed decision API)
 Requires=localai-unridden-snapshots.service
 After=localai-unridden-snapshots.service
 PartOf=localai-unridden-snapshots.service

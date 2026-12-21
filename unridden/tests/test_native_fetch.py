@@ -355,11 +355,26 @@ def test_the_default_outputs_are_where_apiconfig_looks() -> None:
     )
 
 
+@pytest.mark.parametrize("tag", ["v0.6.0", "v0.6.1", "v0.7.0"])
+def test_pre_rename_attestations_use_the_original_signer(tag: str) -> None:
+    signer = fetch_module.attestation_repository
+    assert signer(RELEASE_REPOSITORY, tag) == "OttoOps/unridden"
+    assert signer("other/fork", tag) == "other/fork"
+
+
+@pytest.mark.parametrize("tag", ["v0.5.0", "v0.7.1", "v0.8.0", "v0.7.0-rc1"])
+def test_other_tags_require_the_publishing_repository(tag: str) -> None:
+    assert (
+        fetch_module.attestation_repository(RELEASE_REPOSITORY, tag)
+        == RELEASE_REPOSITORY
+    )
+
+
 def test_the_default_release_repository_points_at_ottoops() -> None:
-    assert RELEASE_REPOSITORY == "OttoOps/unridden"
+    assert RELEASE_REPOSITORY == "OttoOps/sidepull"
     parser = argparse.ArgumentParser()
     add_arguments(parser)
-    assert parser.parse_args([]).repository == "OttoOps/unridden"
+    assert parser.parse_args([]).repository == "OttoOps/sidepull"
 
 
 def test_apple_silicon_installs_the_metal_bundle(

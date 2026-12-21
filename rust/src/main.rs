@@ -1,9 +1,9 @@
 use clap::Parser;
+use sidepull::{Engine, NativeConfig};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use unridden::{Engine, NativeConfig};
 
 #[derive(Parser)]
-#[command(name = "unridden-server", version)]
+#[command(name = env!("CARGO_BIN_NAME"), version, about = "Sidepull local decision server")]
 struct Args {
     #[arg(long, requires = "no_v1")]
     gateway: bool,
@@ -112,7 +112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             batched: false,
             ..c
         };
-        let cfg = unridden::snapshots::SnapshotConfig {
+        let cfg = sidepull::snapshots::SnapshotConfig {
             native,
             store: a.snapshot_store_dir,
             host_bytes: a.snapshot_host_bytes,
@@ -120,14 +120,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             profile: a.snapshot_profile,
             reference: a.snapshot_reference,
         };
-        Some(Arc::new(unridden::snapshots::Snapshots::start(cfg).await?))
+        Some(Arc::new(sidepull::snapshots::Snapshots::start(cfg).await?))
     } else {
         None
     };
     let app = match &snapshots {
-        Some(s) if a.gateway => unridden::gateway_router(s.clone()),
-        Some(s) => unridden::snapshot_router(engine.clone(), s.clone()),
-        None => unridden::router(engine.clone().ok_or("no enabled backend")?),
+        Some(s) if a.gateway => sidepull::gateway_router(s.clone()),
+        Some(s) => sidepull::snapshot_router(engine.clone(), s.clone()),
+        None => sidepull::router(engine.clone().ok_or("no enabled backend")?),
     };
     let close = async {
         if let Some(e) = engine {

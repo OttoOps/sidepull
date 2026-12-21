@@ -1,4 +1,4 @@
-# Embedding Unridden and migrating the server
+# Embedding Sidepull and migrating the server
 
 The [Rust crate](../Cargo.toml) owns prompt compilation, validation,
 probability mapping, served calibration, snapshot orchestration and worker
@@ -10,13 +10,13 @@ the process boundary.
 
 ## Link the library
 
-Use Rust 1.95 or later. The crate is not on crates.io. Depend on a release
-tag, or on a path to a checkout you control. Its version matches the
-Unridden release and the worker bundles published with it.
+Use Rust 1.95 or later. The crate is distributed through Git. This example
+assumes a sibling checkout of Sidepull. Tags through v0.7.0 have the original
+package name. See [migration](migration.md) for existing pins and aliases.
 
 ```toml
 [dependencies]
-unridden = { git = "https://github.com/OttoOps/unridden", tag = "v0.6.0" }
+sidepull = { path = "../sidepull" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt", "macros"] }
 ```
@@ -30,9 +30,9 @@ digest covers the primary file.
 
 ```rust
 use serde_json::json;
-use unridden::{Engine, NativeConfig, Options};
+use sidepull::{Engine, NativeConfig, Options};
 
-async fn classify(config: NativeConfig) -> unridden::Result<()> {
+async fn classify(config: NativeConfig) -> sidepull::Result<()> {
     let engine = Engine::start(config).await?;
     let result = engine.decide(json!({
         "state": "Please replace my damaged card",
@@ -75,7 +75,7 @@ cargo run --release --example embedded -- \
   "$BUNDLE/build.json" "$MODEL"
 ```
 
-1. Check `engine.prepared_capability() == Some(unridden::CAPABILITY)`.
+1. Check `engine.prepared_capability() == Some(sidepull::CAPABILITY)`.
    Only sequential Muse Glimmer with the matching manifest and handshake
    offers `rubric-prefix-v1`. Rebuild the v1 bundle with the existing
    [native build tooling](../unridden/api/README.md) to obtain it. Older
@@ -136,7 +136,7 @@ executable. The default log for native stderr is `/tmp/llama-server.log`.
 
 ```sh
 cargo build --locked --release --features server
-target/release/unridden-server --manifest "$BUNDLE/build.json" \
+target/release/sidepull-server --manifest "$BUNDLE/build.json" \
   --model-path "$MODEL" --model-sha256 "$MODEL_SHA256" --port 8090
 ```
 
@@ -158,7 +158,7 @@ explicit `--gpu` and a compatible runtime.
 
 For snapshot modes pass `--snapshot-manifest`, `--snapshot-store-dir` and
 `--snapshot-profile split18-30-v1` or `full-v1`. The library equivalent is
-`Snapshots::start(SnapshotConfig)` in `unridden::snapshots`. Use `create`,
+`Snapshots::start(SnapshotConfig)` in `sidepull::snapshots`. Use `create`,
 `metadata`, `decide`, `state_eval`, `vectors`, `delete` and `close`. Only
 `ride` can generate and requires an advertised rider worker. Readout depth
 comes from `profile()["n_layer"]`. A dead snapshot worker makes health
@@ -211,7 +211,7 @@ uv run --no-sync python -m scripts.unridden.rust_parity --fixture
 
 The differential suite starts the Rust binary on a private Unix socket and
 runs the Python API in process. Both use deterministic JSONL fixtures.
-Set `UNRIDDEN_TEST_SERVER` if Cargo uses a different target directory.
+Set `SIDEPULL_TEST_SERVER` if Cargo uses a different target directory.
 The [no-listener check](../scripts/unridden/rust_parity.py) also supports
 a separately authorized real Glimmer run. Use a release build for large
 GGUF files. The check loads one worker at a time and compares raw logits

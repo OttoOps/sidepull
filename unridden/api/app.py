@@ -429,7 +429,7 @@ def create_app(
                 await service.close()
 
     app = FastAPI(
-        title="Unridden Decision API",
+        title="Sidepull Decision API",
         version="1.0.0",
         lifespan=lifespan,
     )

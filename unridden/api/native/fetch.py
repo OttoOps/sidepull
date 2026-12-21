@@ -1,7 +1,7 @@
 """Install a published worker bundle instead of compiling one.
 
-`unridden-api worker fetch` downloads the release asset built for the
-installed unridden version, checks it against the release's `SHA256SUMS`,
+`sidepull-api worker fetch` downloads the release asset built for the
+installed Sidepull version, checks it against the release's `SHA256SUMS`,
 asks `gh attestation verify` whether GitHub actually built it, and unpacks it
 into `build/api-worker`, where `ApiConfig`'s defaults already look.
 
@@ -53,7 +53,7 @@ from unridden.api.native.bundle import (
 
 LOGGER = logging.getLogger("unridden.api.native.fetch")
 
-RELEASE_REPOSITORY = "OttoOps/unridden"
+RELEASE_REPOSITORY = "OttoOps/sidepull"
 CHECKSUM_FILE = "SHA256SUMS"
 # Where each kind lands by default: the paths `ApiConfig` already looks in.
 DEFAULT_OUTPUTS = {
@@ -149,16 +149,16 @@ def detect_flavor(host: str = LINUX_PLATFORM) -> tuple[str, str]:
 def release_tag(requested: str | None) -> str:
     if requested is None:
         try:
-            requested = installed_version("unridden")
+            requested = installed_version("sidepull")
         except PackageNotFoundError as error:  # pragma: no cover - install shape
             raise FetchError(
-                "unridden is not installed, so its version is unknown; pass --version"
+                "Sidepull is not installed, so its version is unknown; pass --version"
             ) from error
     return requested if requested.startswith("v") else f"v{requested}"
 
 
 def download(url: str, destination: Path) -> Path:
-    request = urllib.request.Request(url, headers={"User-Agent": "unridden-fetch"})
+    request = urllib.request.Request(url, headers={"User-Agent": "sidepull-fetch"})
     try:
         with (
             urllib.request.urlopen(  # noqa: S310 - https URL built from constants
@@ -189,6 +189,17 @@ def parse_checksums(text: str) -> dict[str, str]:
 def digest(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def attestation_repository(repository: str, tag: str) -> str:
+    """Historical releases carry the GitHub identity used at signing time."""
+    if repository.casefold() == RELEASE_REPOSITORY.casefold() and tag in {
+        "v0.6.0",
+        "v0.6.1",
+        "v0.7.0",
+    }:
+        return "OttoOps/unridden"
+    return repository
 
 
 def verify_attestation(archive: Path, repository: str, *, required: bool) -> bool:
@@ -373,7 +384,11 @@ def fetch(
             raise FetchError(
                 f"{name} hashes to {actual}, not the {expected} {CHECKSUM_FILE} records"
             )
-        attested = verify_attestation(archive, repository, required=require_attestation)
+        attested = verify_attestation(
+            archive,
+            attestation_repository(repository, tag),
+            required=require_attestation,
+        )
         install(archive, output, name=name, kind=kind, flavor=flavor)
 
     manifest = read_manifest(output / MANIFEST_NAME)
@@ -394,7 +409,7 @@ def fetch(
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    parser = argparse.ArgumentParser(prog="unridden-api worker fetch")
+    parser = argparse.ArgumentParser(prog="sidepull-api worker fetch")
     add_arguments(parser)
     return run(parser, parser.parse_args(argv))
 
@@ -428,7 +443,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--version",
         default=None,
         help="release tag to install, with or without the leading v. "
-        "Default: the installed unridden version",
+        "Default: the installed Sidepull version",
     )
     parser.add_argument(
         "--repository",

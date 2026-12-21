@@ -1,4 +1,4 @@
-"""Serve or batch the isolated non-generative API, and install its worker."""
+"""Run Sidepull decisions, serve the API, or install a native worker."""
 
 from __future__ import annotations
 
@@ -247,7 +247,7 @@ def main() -> None:
         "--log-level",
         choices=["debug", "info", "warning", "error"],
         default="info",
-        help="unridden log level; debug adds all native worker stderr",
+        help="Sidepull log level. Debug adds all native worker stderr",
     )
     worker = commands.add_parser("worker", help="manage the native worker install")
     worker_commands = worker.add_subparsers(dest="worker_command", required=True)

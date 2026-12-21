@@ -1,6 +1,7 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sidepull::{CAPABILITY, Engine, GLIMMER, NativeConfig, Options};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -9,7 +10,6 @@ use std::{
     time::Duration,
 };
 use tempfile::{TempDir, tempdir};
-use unridden::{CAPABILITY, Engine, GLIMMER, NativeConfig, Options};
 
 fn hash(v: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(v))
@@ -106,7 +106,7 @@ async fn prepared_cold_warm_reverse_and_eviction() {
             .unwrap();
         let d = &result["diagnostics"]["q"];
         assert_eq!(d["cache_cleared"], cold.is_empty());
-        assert_eq!(d["prompt_version"], unridden::PREPARED_VERSION);
+        assert_eq!(d["prompt_version"], sidepull::PREPARED_VERSION);
         assert_eq!(result["usage"]["output_tokens"], 0);
         cold.push((d["prompt_sha256"].clone(), d["raw_label_logits"].clone()));
     }
@@ -220,7 +220,7 @@ async fn pins_fallback_and_recoverable_errors() {
         json!({
             "model_sha256": hash(GLIMMER),
             "runtime_sha256": e.profile()["runtime_sha256"],
-            "prompt_version": unridden::PREPARED_VERSION
+            "prompt_version": sidepull::PREPARED_VERSION
         })
         .to_string(),
     )
@@ -273,7 +273,7 @@ async fn reject_wrong_provenance_and_cross_rubric_replies() {
     let binding = json!({
         "model_sha256": hash(GLIMMER),
         "runtime_sha256": e.profile()["runtime_sha256"],
-        "prompt_version": unridden::PROMPT_VERSION
+        "prompt_version": sidepull::PROMPT_VERSION
     });
     cfg.calibration_table = Some(path.clone());
     for dimension in ["model_sha256", "runtime_sha256", "prompt_version"] {
@@ -289,7 +289,7 @@ async fn reject_wrong_provenance_and_cross_rubric_replies() {
     let fallback = calibrated.decide(request("q"), DIAG).await.unwrap();
     assert_eq!(
         fallback["diagnostics"]["q"]["prompt_version"],
-        unridden::PROMPT_VERSION
+        sidepull::PROMPT_VERSION
     );
     assert!(fallback["diagnostics"]["q"]["calibration"].is_object());
     calibrated.close().await;
@@ -311,10 +311,10 @@ async fn unprepared_fallback_requires_no_model_side_reuse() {
         },
         {
             let model = dir.path().join("other");
-            fs::write(&model, unridden::GEMMA).unwrap();
+            fs::write(&model, sidepull::GEMMA).unwrap();
             NativeConfig {
                 model,
-                model_sha256: Some(hash(unridden::GEMMA)),
+                model_sha256: Some(hash(sidepull::GEMMA)),
                 ..c
             }
         },
@@ -325,7 +325,7 @@ async fn unprepared_fallback_requires_no_model_side_reuse() {
         for _ in 0..2 {
             let v = e.decide(request("id"), DIAG).await.unwrap();
             let d = &v["diagnostics"]["id"];
-            assert_eq!(d["prompt_version"], unridden::PROMPT_VERSION);
+            assert_eq!(d["prompt_version"], sidepull::PROMPT_VERSION);
             assert_eq!(d["reused_tokens"], 0);
             assert_eq!(v["usage"]["output_tokens"], 0);
         }
