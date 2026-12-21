@@ -66,6 +66,10 @@ name = "snapshots_research"
 path = "rust/tests/snapshots_research.rs"
 
 [[test]]
+name = "research_tools"
+path = "rust/tests/research_tools.rs"
+
+[[test]]
 name = "bundle_fetch"
 path = "rust/tests/bundle_fetch.rs"
 required-features = ["cli"]

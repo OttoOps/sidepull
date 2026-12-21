@@ -1868,6 +1868,12 @@ pub fn evaluate_lens_quality(
 }
 
 /// Parameters for `fit_tuned_lens`.
+///
+/// When head weights (`output_norm_weight` / `unembed_weight`) are omitted and
+/// recovered from samples instead of extracted from a GGUF, `h30_normalized`,
+/// `all_h30_for_head`, and `all_target_logits_for_head` must correspond to the
+/// training split (`train_h30`) only. `fit_tuned_lens` never falls back to
+/// validation rows during fitting.
 #[derive(Clone, Debug)]
 pub struct FitTunedLensConfig<'a> {
     pub model_sha256: String,
@@ -1905,7 +1911,29 @@ impl<'a> FitTunedLensConfig<'a> {
     }
 }
 
+fn resolve_train_head_h30<'a>(
+    provided: Option<&'a [Vector]>,
+    train_h30: &'a [Vector],
+) -> Result<&'a [Vector]> {
+    match provided {
+        Some(rows) => {
+            if rows.len() != train_h30.len() || rows != train_h30 {
+                return Err(LensError::invalid(
+                    "all_h30_for_head must match train_h30; validation rows must not be pooled into head recovery",
+                ));
+            }
+            Ok(rows)
+        }
+        None => Ok(train_h30),
+    }
+}
+
 /// Fit a complete `TunedLensArtifact` and evaluate its held-out release gates.
+///
+/// Head parameters (`output_norm` and `unembed`) are either supplied explicitly
+/// (e.g. extracted from GGUF) or recovered strictly from the training split;
+/// `val_h18`, `val_h30`, and `val_target_logits` are used only for held-out
+/// release-gate evaluation.
 pub fn fit_tuned_lens(
     train_h18: &[Vector],
     train_h30: &[Vector],
@@ -1924,9 +1952,16 @@ pub fn fit_tuned_lens(
         }
         None => {
             let h30_norm = config.h30_normalized.ok_or_else(|| {
-                LensError::invalid("either output_norm_weight or h30_normalized must be provided")
+                LensError::invalid(
+                    "either output_norm_weight or training-split h30_normalized must be provided",
+                )
             })?;
-            let ref_h30 = config.all_h30_for_head.unwrap_or(train_h30);
+            let ref_h30 = resolve_train_head_h30(config.all_h30_for_head, train_h30)?;
+            if h30_norm.len() != ref_h30.len() {
+                return Err(LensError::invalid(
+                    "h30_normalized length must match train_h30; validation rows must not be pooled into output_norm recovery",
+                ));
+            }
             recover_output_norm_weight(ref_h30, h30_norm, config.rms_norm_eps)?
         }
     };
@@ -1939,10 +1974,17 @@ pub fn fit_tuned_lens(
             rows.to_vec()
         }
         None => {
-            let ref_h30 = config.all_h30_for_head.unwrap_or(val_h30);
-            let ref_logits = config
-                .all_target_logits_for_head
-                .unwrap_or(val_target_logits);
+            let ref_h30 = resolve_train_head_h30(config.all_h30_for_head, train_h30)?;
+            let ref_logits = config.all_target_logits_for_head.ok_or_else(|| {
+                LensError::invalid(
+                    "either unembed_weight or training-split all_target_logits_for_head must be provided; refusing to fall back to validation logits",
+                )
+            })?;
+            if ref_logits.len() != ref_h30.len() {
+                return Err(LensError::invalid(
+                    "all_target_logits_for_head length must match train_h30; validation rows must not be pooled into unembed recovery",
+                ));
+            }
             fit_unembed_rows(
                 ref_h30,
                 &norm_w,

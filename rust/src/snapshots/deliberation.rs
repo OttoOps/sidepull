@@ -751,21 +751,69 @@ pub fn validate_questions(questions: &OrderedMap<GateQuestion>) -> Result<()> {
     Ok(())
 }
 
+fn is_python_line_break(ch: char) -> bool {
+    matches!(
+        ch,
+        '\n' | '\r'
+            | '\u{000B}'
+            | '\u{000C}'
+            | '\u{001C}'
+            | '\u{001D}'
+            | '\u{001E}'
+            | '\u{0085}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+fn python_splitlines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut line_start = 0usize;
+    let mut chars = text.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if is_python_line_break(ch) {
+            lines.push(&text[line_start..idx]);
+            let mut next_start = idx + ch.len_utf8();
+            if ch == '\r' && bytes.get(next_start) == Some(&b'\n') {
+                let _ = chars.next();
+                next_start += 1;
+            }
+            line_start = next_start;
+        }
+    }
+    if line_start < text.len() {
+        lines.push(&text[line_start..]);
+    }
+    lines
+}
+
+fn is_python_whitespace(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\u{001C}'..='\u{001F}')
+}
+
+fn trim_python_whitespace(text: &str) -> &str {
+    text.trim_matches(is_python_whitespace)
+}
+
+fn split_python_whitespace(text: &str) -> impl Iterator<Item = &str> {
+    text.split(is_python_whitespace)
+        .filter(|part| !part.is_empty())
+}
+
 /// Strip chat-template control tokens and normalize whitespace.
 pub fn sanitize_deliberation_note(text: &str) -> String {
     let mut cleaned = text.to_owned();
     for token in CONTROL_TOKENS {
         cleaned = cleaned.replace(token, " ");
     }
-    // Match Python str.splitlines() for \r\n, \n, and standalone \r.
-    let normalized = cleaned.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<String> = normalized
-        .split('\n')
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+    let lines: Vec<String> = python_splitlines(&cleaned)
+        .into_iter()
+        .map(|line| split_python_whitespace(line).collect::<Vec<_>>().join(" "))
         .filter(|line| !line.is_empty())
         .collect();
     let compact = lines.join("\n");
-    let trimmed = compact.trim();
+    let trimmed = trim_python_whitespace(&compact);
     if trimmed.is_empty() {
         "No additional intermediate notes.".to_owned()
     } else {
@@ -797,15 +845,13 @@ fn extract_target_description(questions: &OrderedMap<GateQuestion>) -> String {
             continue;
         };
         let rendered = render_instructions(question_instructions(question));
-        if !rendered.is_empty() {
-            let normalized = rendered.replace("\r\n", "\n").replace('\r', "\n");
-            if let Some(last_line) = normalized
-                .split('\n')
-                .map(str::trim)
+        if !rendered.is_empty()
+            && let Some(last_line) = python_splitlines(&rendered)
+                .into_iter()
+                .map(trim_python_whitespace)
                 .rfind(|line| !line.is_empty())
-            {
-                return last_line.to_owned();
-            }
+        {
+            return last_line.to_owned();
         }
     }
     "Identify the exact target date expression written in the state.".to_owned()
@@ -1806,6 +1852,17 @@ pub async fn run_two_stage_deliberation<B: DeliberationBackend>(
 
     // mode == DeliberationMode::DiscreteTwoStage
     let plan = plan_two_stage_questions(questions);
+    let colliding: Vec<&str> = plan
+        .auxiliary_questions
+        .keys()
+        .filter(|qid| questions.contains_key(qid))
+        .collect();
+    if !colliding.is_empty() {
+        return Err(DeliberationError::invalid(format!(
+            "caller question id(s) collide with reserved auxiliary question id(s): {}",
+            colliding.join(", ")
+        )));
+    }
     let mut combined_stage1 =
         OrderedMap::with_capacity(plan.stage1_questions.len() + plan.auxiliary_questions.len());
     for (qid, q) in plan.stage1_questions.iter() {

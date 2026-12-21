@@ -367,13 +367,14 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     let data = analytic_lens_dataset(32, 8, 4);
 
     // Exact Python oracle outputs captured from `unridden.api.snapshots.lens`
-    let norm_rec = recover_output_norm_weight(&data.h30, &data.h30_norm, 1e-6).unwrap();
+    // using strictly training-split rows (`..24`) for head recovery.
+    let norm_rec = recover_output_norm_weight(&data.h30[..24], &data.h30_norm[..24], 1e-6).unwrap();
     for (&got, &exp) in norm_rec[..4].iter().zip(
         [
-            0.8500000000000001,
-            0.9100000000000001,
-            0.9699999999999999,
-            1.03,
+            0.849_999_999_999_999_9,
+            0.910_000_000_000_000_4,
+            0.969_999_999_999_999_9,
+            1.029_999_999_999_999_8,
         ]
         .iter(),
     ) {
@@ -404,14 +405,21 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
         approx(got, exp, 1e-12);
     }
 
-    let unembed_fit =
-        fit_unembed_rows(&data.h30, &norm_rec, &data.logits, 1e-6, 30.0, 1e-4).unwrap();
+    let unembed_fit = fit_unembed_rows(
+        &data.h30[..24],
+        &norm_rec,
+        &data.logits[..24],
+        1e-6,
+        30.0,
+        1e-4,
+    )
+    .unwrap();
     for (&got, &exp) in unembed_fit[0][..4].iter().zip(
         [
-            -1.2951141299199649,
-            1.06647602369599,
-            1.7811870642707612,
-            0.3713811925242414,
+            -1.262_446_906_407_507_5,
+            1.042_818_841_324_355_5,
+            1.795_513_133_629_771,
+            0.380_468_617_374_692_3,
         ]
         .iter(),
     ) {
@@ -419,9 +427,9 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     }
 
     let mut cfg = FitTunedLensConfig::new("a".repeat(64), vec![11, 12, 13, 14]);
-    cfg.h30_normalized = Some(&data.h30_norm);
-    cfg.all_h30_for_head = Some(&data.h30);
-    cfg.all_target_logits_for_head = Some(&data.logits);
+    cfg.h30_normalized = Some(&data.h30_norm[..24]);
+    cfg.all_h30_for_head = Some(&data.h30[..24]);
+    cfg.all_target_logits_for_head = Some(&data.logits[..24]);
     cfg.ridge_alpha = 0.5;
     cfg.gate = TunedLensGateConfig::new(0.5, 0.1).unwrap();
     cfg.thresholds = LensQualityThresholds {
@@ -448,13 +456,13 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
         "Vy8IvWZZurtFZCc9mO9HvdNbxjwYXYc8t1o9vaq5OD0="
     );
 
-    // Release gates match Python oracle
+    // Release gates match Python train-only oracle
     assert!(artifact.release_gates.passed);
     assert_eq!(artifact.release_gates.eval_samples, 8);
     approx(artifact.release_gates.top1_agreement, 1.0, 1e-12);
     approx(
         artifact.release_gates.mean_kl_divergence,
-        4.139_977_585_946_302e-6,
+        4.209_571_434_474_517e-6,
         1e-11,
     );
     approx(
@@ -465,14 +473,14 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     approx(artifact.release_gates.gated_coverage, 0.875, 1e-12);
     approx(artifact.release_gates.gated_top1_agreement, 1.0, 1e-12);
 
-    // Forward logits and gate evaluation match Python oracle
+    // Forward logits and gate evaluation match Python train-only oracle
     let pred0 = artifact.predict_label_logits(&data.h18[24], None).unwrap();
     for (&got, &exp) in pred0.iter().zip(
         [
-            4.380_016_893_543_69,
-            -8.680_391_671_549_744,
-            5.787_776_377_204_810_5,
-            2.193_310_423_072_166_5,
+            4.380_024_590_379_276,
+            -8.680_422_942_691_163,
+            5.787_806_836_066_220_5,
+            2.193_308_098_188_845_5,
         ]
         .iter(),
     ) {
@@ -480,9 +488,9 @@ fn fit_tuned_lens_python_numeric_and_json_parity() {
     }
     let gate0 = artifact.evaluate_gate(&pred0).unwrap();
     assert!(gate0.passed);
-    approx(gate0.logit_margin, 1.407_759_483_661_120_5, 1e-11);
-    approx(gate0.entropy_concentration, 0.575_033_067_127_986, 1e-11);
-    approx(gate0.top_probability, 0.786_060_458_837_107_2, 1e-11);
+    approx(gate0.logit_margin, 1.407_782_245_686_944_7, 1e-11);
+    approx(gate0.entropy_concentration, 0.575_038_070_846_354_3, 1e-11);
+    approx(gate0.top_probability, 0.786_064_456_834_687_8, 1e-11);
 
     // Save / load / SHA-256 verification / JSON key order parity
     let dir = tempdir().unwrap();
@@ -659,6 +667,147 @@ fn artifact_schema_validation_rejects_extra_fields_nonfinite_shapes_and_unreleas
         passed: true,
     };
     assert!(bad_gates.validate().is_err());
+}
+
+#[test]
+fn fit_tuned_lens_prevents_validation_leakage_and_rejects_missing_or_pooled_training_arrays() {
+    // 8 orthogonal basis states: 0..4 train, 4..8 val.
+    // Reversing only validation logits must leave all four fitted tensors byte-identical
+    // and fail held-out release gates honestly instead of passing via leakage.
+    let states: Matrix = (0..8)
+        .map(|i| (0..8).map(|j| f64::from(i == j)).collect())
+        .collect();
+    let rms_inv = 1.0 / (1.0_f64 / 8.0 + 1e-6).sqrt();
+    let normed: Matrix = states
+        .iter()
+        .map(|row| row.iter().map(|&v| v * rms_inv).collect())
+        .collect();
+    let logits_regular: Matrix = (0..8)
+        .map(|i| {
+            if i % 2 == 0 {
+                vec![5.0, -5.0]
+            } else {
+                vec![-5.0, 5.0]
+            }
+        })
+        .collect();
+    let mut logits_flipped = logits_regular.clone();
+    for row in &mut logits_flipped[4..] {
+        row.reverse();
+    }
+
+    let (train, val) = states.split_at(4);
+    let mut cfg_regular = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_regular.h30_normalized = Some(&normed[..4]);
+    cfg_regular.all_h30_for_head = Some(train);
+    cfg_regular.all_target_logits_for_head = Some(&logits_regular[..4]);
+
+    let regular =
+        fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_regular).unwrap();
+
+    let mut cfg_flipped = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_flipped.h30_normalized = Some(&normed[..4]);
+    cfg_flipped.all_h30_for_head = Some(train);
+    cfg_flipped.all_target_logits_for_head = Some(&logits_flipped[..4]);
+
+    let flipped =
+        fit_tuned_lens(train, train, val, val, &logits_flipped[4..], &cfg_flipped).unwrap();
+
+    assert_eq!(regular.w, flipped.w);
+    assert_eq!(regular.b, flipped.b);
+    assert_eq!(regular.output_norm, flipped.output_norm);
+    assert_eq!(regular.unembed, flipped.unembed);
+
+    for art in [&regular, &flipped] {
+        assert!(!art.release_gates.passed);
+        approx(art.release_gates.top1_agreement, 0.5, 1e-12);
+        approx(art.release_gates.gated_coverage, 0.0, 1e-12);
+        approx(art.release_gates.mean_kl_divergence, 0.692_647_803_0, 1e-6);
+    }
+
+    // Omitting `all_h30_for_head` while supplying training-only logits uses `train_h30` cleanly
+    let mut cfg_default_h30 = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_default_h30.h30_normalized = Some(&normed[..4]);
+    cfg_default_h30.all_target_logits_for_head = Some(&logits_regular[..4]);
+    let via_default_h30 = fit_tuned_lens(
+        train,
+        train,
+        val,
+        val,
+        &logits_regular[4..],
+        &cfg_default_h30,
+    )
+    .unwrap();
+    assert_eq!(via_default_h30.w, regular.w);
+    assert_eq!(via_default_h30.b, regular.b);
+    assert_eq!(via_default_h30.output_norm, regular.output_norm);
+    assert_eq!(via_default_h30.unembed, regular.unembed);
+
+    // Reject implicit fallback when training target logits are omitted (must never read val logits)
+    let mut cfg_implicit = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    let fixed_norm = vec![1.0; 8];
+    cfg_implicit.output_norm_weight = Some(&fixed_norm);
+    assert!(fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_implicit).is_err());
+
+    // Reject missing h30_normalized when output_norm_weight is omitted
+    let mut cfg_no_norm = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_no_norm.all_h30_for_head = Some(train);
+    cfg_no_norm.all_target_logits_for_head = Some(&logits_regular[..4]);
+    assert!(fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_no_norm).is_err());
+
+    // Reject pooled train+val arrays for all_h30_for_head, all_target_logits_for_head, or h30_normalized
+    let mut cfg_pooled = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_pooled.output_norm_weight = Some(&fixed_norm);
+    cfg_pooled.all_h30_for_head = Some(&states);
+    cfg_pooled.all_target_logits_for_head = Some(&logits_regular);
+    assert!(fit_tuned_lens(train, train, val, val, &logits_regular[4..], &cfg_pooled).is_err());
+
+    let mut cfg_pooled_logits = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_pooled_logits.output_norm_weight = Some(&fixed_norm);
+    cfg_pooled_logits.all_target_logits_for_head = Some(&logits_regular);
+    assert!(
+        fit_tuned_lens(
+            train,
+            train,
+            val,
+            val,
+            &logits_regular[4..],
+            &cfg_pooled_logits
+        )
+        .is_err()
+    );
+
+    let mut cfg_pooled_norm = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_pooled_norm.h30_normalized = Some(&normed);
+    cfg_pooled_norm.all_target_logits_for_head = Some(&logits_regular[..4]);
+    assert!(
+        fit_tuned_lens(
+            train,
+            train,
+            val,
+            val,
+            &logits_regular[4..],
+            &cfg_pooled_norm
+        )
+        .is_err()
+    );
+
+    // Reject validation rows disguised as head training H30 even when lengths match
+    let mut cfg_val_as_head = FitTunedLensConfig::new("a".repeat(64), vec![11, 12]);
+    cfg_val_as_head.output_norm_weight = Some(&fixed_norm);
+    cfg_val_as_head.all_h30_for_head = Some(val);
+    cfg_val_as_head.all_target_logits_for_head = Some(&logits_regular[4..]);
+    assert!(
+        fit_tuned_lens(
+            train,
+            train,
+            val,
+            val,
+            &logits_regular[4..],
+            &cfg_val_as_head
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1064,6 +1213,11 @@ fn sanitize_deliberation_note_and_config_validation() {
         "No additional intermediate notes."
     );
     assert_eq!(sanitize_deliberation_note("a\r\nb\rc"), "a\nb\nc");
+    assert_eq!(sanitize_deliberation_note("A\u{2028}B\u{2029}C"), "A\nB\nC");
+    assert_eq!(
+        sanitize_deliberation_note("A\r\n\r\n\u{001F}  \u{2028}B\u{001F}C\r\n"),
+        "A\nB C"
+    );
 
     // DeliberationConfig validation
     let valid = DeliberationConfig::new("snap_abc", 30);
@@ -1180,6 +1334,87 @@ fn plan_two_stage_questions_and_prompts_match_python_oracle() {
     assert_eq!(general_plan.family, DeliberationFamily::General);
     assert!(general_plan.auxiliary_questions.is_empty());
     assert!(build_micro_rider_prompt(&general_qs).contains("one short line"));
+}
+
+#[test]
+fn deliberation_python_splitlines_and_whitespace_parity_across_all_15_separators() {
+    let separators: [(&str, bool); 15] = [
+        ("\n", true),
+        ("\r", true),
+        ("\r\n", true),
+        ("\u{000B}", true),
+        ("\u{000C}", true),
+        ("\u{001C}", true),
+        ("\u{001D}", true),
+        ("\u{001E}", true),
+        ("\u{001F}", false),
+        ("\u{0085}", true),
+        ("\u{2028}", true),
+        ("\u{2029}", true),
+        ("\t", false),
+        ("\u{00A0}", false),
+        ("\u{3000}", false),
+    ];
+
+    for (sep, is_line_break) in separators {
+        let note_input = format!("A{sep}B");
+        let expected_note = if is_line_break { "A\nB" } else { "A B" };
+        assert_eq!(
+            sanitize_deliberation_note(&note_input),
+            expected_note,
+            "sanitize_deliberation_note mismatch for separator {sep:?}"
+        );
+
+        let mut qs = date_questions();
+        let target_instr = format!("Header{sep}Target");
+        if let Some(GateQuestion::Choice(mut mode_q)) = qs.get("mode").cloned() {
+            mode_q.instructions = Some(json!(target_instr));
+            qs.insert("mode".to_owned(), GateQuestion::Choice(mode_q));
+        }
+
+        let expected_target = if is_line_break {
+            "Target".to_owned()
+        } else {
+            format!("Header{sep}Target")
+        };
+
+        let rider_prompt = build_micro_rider_prompt(&qs);
+        assert_eq!(
+            rider_prompt,
+            format!(
+                "{expected_target} Quote the exact date phrase from the state and write its \
+mode, month, day number, and year in one short line."
+            ),
+            "micro-rider prompt mismatch for separator {sep:?}"
+        );
+
+        let plan = plan_two_stage_questions(&qs);
+        for aux_id in [AUX_DAY_LOW_ID, AUX_DAY_HIGH_ID] {
+            let aux_json = serde_json::to_value(&plan.auxiliary_questions[aux_id]).unwrap();
+            assert_eq!(
+                aux_json["instructions"][1],
+                json!(expected_target),
+                "auxiliary prompt {aux_id} mismatch for separator {sep:?}"
+            );
+        }
+    }
+
+    // Blank lines and U+001F whitespace trimming/collapsing without splitting lines
+    let mut trimmed_qs = date_questions();
+    if let Some(GateQuestion::Choice(mut mode_q)) = trimmed_qs.get("mode").cloned() {
+        mode_q.instructions = Some(json!(
+            "Header\u{2028}\u{001F}Target\u{001F}\r\n\u{001F} \t\r\n"
+        ));
+        trimmed_qs.insert("mode".to_owned(), GateQuestion::Choice(mode_q));
+    }
+    let expected_rider = "Target Quote the exact date phrase from the state and write its \
+mode, month, day number, and year in one short line.";
+    assert_eq!(build_micro_rider_prompt(&trimmed_qs), expected_rider);
+    let trimmed_plan = plan_two_stage_questions(&trimmed_qs);
+    for aux_id in [AUX_DAY_LOW_ID, AUX_DAY_HIGH_ID] {
+        let aux_json = serde_json::to_value(&trimmed_plan.auxiliary_questions[aux_id]).unwrap();
+        assert_eq!(aux_json["instructions"][1], json!("Target"));
+    }
 }
 
 #[test]
@@ -1835,6 +2070,7 @@ struct FakeBackendState {
     rider_tokens: u64,
     force_consistent: bool,
     state_eval_calls: usize,
+    ride_calls: usize,
     deleted: Vec<String>,
     decide_calls: Vec<V2DecisionRequest>,
 }
@@ -1855,6 +2091,7 @@ impl FakeDeliberationBackend {
                 rider_tokens: 6,
                 force_consistent: false,
                 state_eval_calls: 0,
+                ride_calls: 0,
                 deleted: Vec::new(),
                 decide_calls: Vec::new(),
             }),
@@ -1998,7 +2235,8 @@ impl DeliberationBackend for FakeDeliberationBackend {
         &self,
         _request: RiderRequest,
     ) -> sidepull::snapshots::deliberation::Result<RiderOutcome> {
-        let st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
+        st.ride_calls += 1;
         Ok(RiderOutcome {
             text: "<|turn>Candidate p2 states the cutoff.<turn|>".to_owned(),
             output_tokens: st.rider_tokens,
@@ -2159,6 +2397,135 @@ async fn run_two_stage_deliberation_modes_fallback_cleanup_and_invariants() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn run_two_stage_deliberation_rejects_auxiliary_key_overlap_before_backend_calls() {
+    let assert_zero_backend_calls = |backend: &FakeDeliberationBackend| {
+        let st = backend.state.lock().unwrap();
+        assert!(st.decide_calls.is_empty(), "expected 0 decide calls");
+        assert_eq!(st.state_eval_calls, 0, "expected 0 state_eval calls");
+        assert_eq!(st.ride_calls, 0, "expected 0 ride calls");
+        assert!(st.deleted.is_empty(), "expected 0 delete calls");
+    };
+
+    let day_unit_q = || {
+        choice_q(
+            json!("Report the final digit of the day."),
+            &[("u1", "1"), ("u2", "2"), ("not_stated", "not stated")],
+        )
+    };
+
+    let mut d2_cfg = DeliberationConfig::new("snap_ctx", 30);
+    d2_cfg.mode = DeliberationMode::DiscreteTwoStage;
+    let mut sp_cfg = DeliberationConfig::new("snap_ctx", 30);
+    sp_cfg.mode = DeliberationMode::SinglePass;
+
+    // 1. `_aux_day_1_15` and `_aux_day_16_31` colliding individually and together on a `day_unit` request
+    for colliding_keys in [
+        vec![AUX_DAY_LOW_ID],
+        vec![AUX_DAY_HIGH_ID],
+        vec![AUX_DAY_LOW_ID, AUX_DAY_HIGH_ID],
+    ] {
+        let mut qs = OrderedMap::new();
+        qs.insert("day_unit".to_owned(), day_unit_q());
+        for &key in &colliding_keys {
+            qs.insert(key.to_owned(), noul_q(json!("Caller proposition")));
+        }
+
+        let backend = FakeDeliberationBackend::new();
+        let err = run_two_stage_deliberation(&backend, &qs, &d2_cfg)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DeliberationError::Invalid(_)),
+            "expected Invalid error for {colliding_keys:?}, got {err:?}"
+        );
+        let msg = err.to_string();
+        for &key in &colliding_keys {
+            assert!(
+                msg.contains(key),
+                "expected error {msg:?} to name colliding key {key:?}"
+            );
+        }
+        assert_zero_backend_calls(&backend);
+
+        // Single-pass mode is unaffected and preserves the caller's Noul answers
+        let sp_backend = FakeDeliberationBackend::new();
+        let sp = run_two_stage_deliberation(&sp_backend, &qs, &sp_cfg)
+            .await
+            .unwrap();
+        assert_eq!(sp.response.usage.output_tokens, 0);
+        for &key in &colliding_keys {
+            assert!(matches!(
+                sp.response.answers.get(key),
+                Some(GateAnswer::Noul(_))
+            ));
+        }
+    }
+
+    // 2. `_aux_best_candidate` colliding with `cand_p1` + `cand_p2`
+    let mut cand_qs = OrderedMap::new();
+    cand_qs.insert("cand_p1".to_owned(), noul_q(json!({"query": "Cutoff?"})));
+    cand_qs.insert("cand_p2".to_owned(), noul_q(json!({"query": "Cutoff?"})));
+    cand_qs.insert(
+        AUX_BEST_CANDIDATE_ID.to_owned(),
+        noul_q(json!("Caller proposition")),
+    );
+
+    let cand_backend = FakeDeliberationBackend::new();
+    let cand_err = run_two_stage_deliberation(&cand_backend, &cand_qs, &d2_cfg)
+        .await
+        .unwrap_err();
+    assert!(matches!(cand_err, DeliberationError::Invalid(_)));
+    assert!(
+        cand_err.to_string().contains(AUX_BEST_CANDIDATE_ID),
+        "expected error {:?} to name {AUX_BEST_CANDIDATE_ID}",
+        cand_err.to_string()
+    );
+    assert_zero_backend_calls(&cand_backend);
+
+    // Single-pass succeeds for `_aux_best_candidate` and preserves Noul type
+    let cand_sp_backend = FakeDeliberationBackend::new();
+    let cand_sp = run_two_stage_deliberation(&cand_sp_backend, &cand_qs, &sp_cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        cand_sp.response.answers.get(AUX_BEST_CANDIDATE_ID),
+        Some(GateAnswer::Noul(_))
+    ));
+
+    // 3. Unrelated IDs (including auxiliary names belonging to a different family or general requests) succeed
+    let mut general_qs = OrderedMap::new();
+    general_qs.insert("q".to_owned(), noul_q(json!("General check")));
+    general_qs.insert(
+        AUX_DAY_LOW_ID.to_owned(),
+        noul_q(json!("Not a date request")),
+    );
+    let general_backend = FakeDeliberationBackend::new();
+    let general_res = run_two_stage_deliberation(&general_backend, &general_qs, &d2_cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        general_res.response.answers.get(AUX_DAY_LOW_ID),
+        Some(GateAnswer::Noul(_))
+    ));
+
+    let mut cross_family_qs = OrderedMap::new();
+    cross_family_qs.insert("day_unit".to_owned(), day_unit_q());
+    cross_family_qs.insert(
+        AUX_BEST_CANDIDATE_ID.to_owned(),
+        noul_q(json!("Unrelated id on date request")),
+    );
+    let cross_backend = FakeDeliberationBackend::new();
+    let cross_res = run_two_stage_deliberation(&cross_backend, &cross_family_qs, &d2_cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        cross_res.response.answers.get(AUX_BEST_CANDIDATE_ID),
+        Some(GateAnswer::Noul(_))
+    ));
+    assert_eq!(cross_res.response.answers.len(), 2);
 }
 
 #[test]

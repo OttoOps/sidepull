@@ -2433,7 +2433,7 @@ fn load_jsonl_rows(path: &Path) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-fn parse_observation_question(
+pub(crate) fn parse_observation_question(
     question: &Value,
     context: &str,
 ) -> Result<(GateQuestion, Vec<String>)> {
@@ -2451,7 +2451,7 @@ fn parse_observation_question(
     Ok((parsed, keys))
 }
 
-fn observation_questions_match(a: &GateQuestion, b: &GateQuestion) -> bool {
+pub(crate) fn observation_questions_match(a: &GateQuestion, b: &GateQuestion) -> bool {
     match (a, b) {
         (GateQuestion::Choice(qa), GateQuestion::Choice(qb)) => {
             qa.instructions == qb.instructions && qa.criteria == qb.criteria
