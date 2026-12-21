@@ -308,10 +308,10 @@ One caveat on the published binaries: apart from the
 [macOS measurements](docs/results/macos-arm64-metal.md), which used the v0.5.0
 `metal` and `cuda13` bundles, every Unridden GPU number in `docs/results/` was
 measured on a native build for one GPU architecture; other systems' numbers
-come from their own servers. The release bundles are built with
-`GGML_NATIVE=OFF`, and the CUDA ones with
-`CMAKE_CUDA_ARCHITECTURES=80;86;89;90;120`, a different compile, so a prebuilt
-worker is not promised to reproduce those runs bit for bit. Measured for the 0.2.0 `cuda13` bundle on an RTX 5090: 10 of
+come from their own servers. The release workflow sets `GGML_NATIVE=OFF` for
+all bundles and `CMAKE_CUDA_ARCHITECTURES=80;86;89;90;100;120` for CUDA builds,
+so a prebuilt worker may give different answers on the same inputs.
+Measured for the 0.2.0 `cuda13` bundle on an RTX 5090: 10 of
 1,286 suite answers differ from the native reference run and overall accuracy
 is 0.928 against 0.931, which is the same band the batch-size and
 llama.cpp-revision controls already showed. Answers stay deterministic per

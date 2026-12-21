@@ -41,11 +41,10 @@ env:
   # Every job builds and attests the run's own commit, so a dispatch must run on
   # the tag it publishes to; the resolve steps refuse any other ref.
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-  # The architecture set the published CUDA bundles cover: Ampere (80, 86),
-  # Ada (89), Hopper (90) and Blackwell (120). Broader than a local build, so
-  # a published binary is not guaranteed bit-identical to the numbers in
-  # docs/results, which were measured on a native single-architecture build.
-  CUDA_ARCHITECTURES: "80;86;89;90;120"
+  # CUDA bundles cover Ampere (80, 86), Ada (89), Hopper (90) and Blackwell
+  # (100, 120). Results can differ from the native single-architecture builds
+  # used for the measurements in docs/results.
+  CUDA_ARCHITECTURES: "80;86;89;90;100;120"
 
 jobs:
   version:
@@ -296,10 +295,8 @@ jobs:
     # so all three bundles are built against the same glibc 2.39 floor and the
     # container field is never empty.
     container: ${{ matrix.container }}
-    # A five-architecture CUDA build of the ggml kernels is the long pole and
-    # has no ccache here; llama.cpp's equivalent job runs on the 360 minute
-    # default. 180 is generous for this smaller target set and still fails
-    # rather than burning a whole runner-hour budget.
+    # Compiling ggml's CUDA kernels for six architectures without ccache is
+    # the slowest step. Cap the job at half the 360 minutes used upstream.
     timeout-minutes: 180
     permissions:
       contents: read

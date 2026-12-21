@@ -8,6 +8,7 @@ manifest and the dependency check runs on CPU against real bytes on disk.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,8 +21,10 @@ from scripts.unridden import build_base_runtime as base_module
 from unridden.api.native import build as worker_module
 from unridden.api.native.build import TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG
 from unridden.api.native.bundle import WORKER_RELATIVE, verify
+from unridden.api.native.snapshots import build as snapshot_module
 
 VERSIONS = {"llama": "0.4.1", "llama-common": "0.4.1"}
+RELEASE_CUDA_ARCHITECTURES = "80;86;89;90;100;120"
 
 
 def _library_files(bin_dir: Path, name: str, suffix: str) -> None:
@@ -268,7 +271,62 @@ class FakeCMake:
         elif command[0] == "cmake":
             scratch = Path(command[command.index("--build") + 1])
             scratch.mkdir(parents=True, exist_ok=True)
-            (scratch / "unridden-worker").write_bytes(b"worker")
+            target = (
+                command[command.index("--target") + 1]
+                if "--target" in command
+                else "unridden-worker"
+            )
+            (scratch / target).write_bytes(b"worker")
+
+
+def test_release_workflow_sets_cuda_architectures() -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/release.yml").read_text()
+    setting = f'  CUDA_ARCHITECTURES: "{RELEASE_CUDA_ARCHITECTURES}"'
+    assert setting in workflow.splitlines()
+
+    bundle = workflow.split("\n  bundle:\n", 1)[1].split("\n  metal:\n", 1)[0]
+    cuda_builds = re.findall(
+        r"^ +- kind: (\S+)\n +flavor: (\S+)\n +container: \S+\n +cuda: true$",
+        bundle,
+        re.MULTILINE,
+    )
+    assert set(cuda_builds) >= {
+        (kind, flavor)
+        for kind in ("worker", "snapshot-worker")
+        for flavor in ("cuda12", "cuda13")
+    }
+    assert (
+        'if [ "${{ matrix.cuda }}" = "true" ]; then\n'
+        '            args+=(--cuda --cuda-architectures "${CUDA_ARCHITECTURES}")'
+    ) in bundle
+
+
+@pytest.mark.parametrize("snapshot", [False, True], ids=["worker", "snapshot-worker"])
+def test_cuda_architectures_reach_worker_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: bool
+) -> None:
+    base = _worker_base(
+        tmp_path,
+        monkeypatch,
+        suffix=".so",
+        host="linux-x64",
+        metal=False,
+        native=False,
+        cuda=True,
+        cuda_architectures=RELEASE_CUDA_ARCHITECTURES,
+        patches=[snapshot_module.patch_path()] if snapshot else [],
+    )
+    base_manifest = json.loads((base / "build.json").read_text())
+    option = f"-DCMAKE_CUDA_ARCHITECTURES={RELEASE_CUDA_ARCHITECTURES}"
+    assert option in base_manifest["cmake_options"]
+    assert base_manifest["cuda_architectures"] == RELEASE_CUDA_ARCHITECTURES
+
+    FakeCMake(monkeypatch)
+    output = tmp_path / "bundle"
+    build = snapshot_module.build if snapshot else worker_module.build
+    build(base, output)
+    assert verify(output)["cuda_architectures"] == RELEASE_CUDA_ARCHITECTURES
 
 
 def test_a_metal_worker_bundle_targets_the_base_macos_and_verifies(
