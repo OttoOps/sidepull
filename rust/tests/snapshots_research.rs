@@ -1921,6 +1921,7 @@ struct FakeBackendState {
     rider_tokens: u64,
     force_consistent: bool,
     state_eval_calls: usize,
+    ride_calls: usize,
     deleted: Vec<String>,
     decide_calls: Vec<V2DecisionRequest>,
 }
@@ -1941,6 +1942,7 @@ impl FakeDeliberationBackend {
                 rider_tokens: 6,
                 force_consistent: false,
                 state_eval_calls: 0,
+                ride_calls: 0,
                 deleted: Vec::new(),
                 decide_calls: Vec::new(),
             }),
@@ -2084,7 +2086,8 @@ impl DeliberationBackend for FakeDeliberationBackend {
         &self,
         _request: RiderRequest,
     ) -> sidepull::snapshots::deliberation::Result<RiderOutcome> {
-        let st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
+        st.ride_calls += 1;
         Ok(RiderOutcome {
             text: "<|turn>Candidate p2 states the cutoff.<turn|>".to_owned(),
             output_tokens: st.rider_tokens,
@@ -2245,6 +2248,135 @@ async fn run_two_stage_deliberation_modes_fallback_cleanup_and_invariants() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn run_two_stage_deliberation_rejects_auxiliary_key_overlap_before_backend_calls() {
+    let assert_zero_backend_calls = |backend: &FakeDeliberationBackend| {
+        let st = backend.state.lock().unwrap();
+        assert!(st.decide_calls.is_empty(), "expected 0 decide calls");
+        assert_eq!(st.state_eval_calls, 0, "expected 0 state_eval calls");
+        assert_eq!(st.ride_calls, 0, "expected 0 ride calls");
+        assert!(st.deleted.is_empty(), "expected 0 delete calls");
+    };
+
+    let day_unit_q = || {
+        choice_q(
+            json!("Report the final digit of the day."),
+            &[("u1", "1"), ("u2", "2"), ("not_stated", "not stated")],
+        )
+    };
+
+    let mut d2_cfg = DeliberationConfig::new("snap_ctx", 30);
+    d2_cfg.mode = DeliberationMode::DiscreteTwoStage;
+    let mut sp_cfg = DeliberationConfig::new("snap_ctx", 30);
+    sp_cfg.mode = DeliberationMode::SinglePass;
+
+    // 1. `_aux_day_1_15` and `_aux_day_16_31` colliding individually and together on a `day_unit` request
+    for colliding_keys in [
+        vec![AUX_DAY_LOW_ID],
+        vec![AUX_DAY_HIGH_ID],
+        vec![AUX_DAY_LOW_ID, AUX_DAY_HIGH_ID],
+    ] {
+        let mut qs = OrderedMap::new();
+        qs.insert("day_unit".to_owned(), day_unit_q());
+        for &key in &colliding_keys {
+            qs.insert(key.to_owned(), noul_q(json!("Caller proposition")));
+        }
+
+        let backend = FakeDeliberationBackend::new();
+        let err = run_two_stage_deliberation(&backend, &qs, &d2_cfg)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DeliberationError::Invalid(_)),
+            "expected Invalid error for {colliding_keys:?}, got {err:?}"
+        );
+        let msg = err.to_string();
+        for &key in &colliding_keys {
+            assert!(
+                msg.contains(key),
+                "expected error {msg:?} to name colliding key {key:?}"
+            );
+        }
+        assert_zero_backend_calls(&backend);
+
+        // Single-pass mode is unaffected and preserves the caller's Noul answers
+        let sp_backend = FakeDeliberationBackend::new();
+        let sp = run_two_stage_deliberation(&sp_backend, &qs, &sp_cfg)
+            .await
+            .unwrap();
+        assert_eq!(sp.response.usage.output_tokens, 0);
+        for &key in &colliding_keys {
+            assert!(matches!(
+                sp.response.answers.get(key),
+                Some(GateAnswer::Noul(_))
+            ));
+        }
+    }
+
+    // 2. `_aux_best_candidate` colliding with `cand_p1` + `cand_p2`
+    let mut cand_qs = OrderedMap::new();
+    cand_qs.insert("cand_p1".to_owned(), noul_q(json!({"query": "Cutoff?"})));
+    cand_qs.insert("cand_p2".to_owned(), noul_q(json!({"query": "Cutoff?"})));
+    cand_qs.insert(
+        AUX_BEST_CANDIDATE_ID.to_owned(),
+        noul_q(json!("Caller proposition")),
+    );
+
+    let cand_backend = FakeDeliberationBackend::new();
+    let cand_err = run_two_stage_deliberation(&cand_backend, &cand_qs, &d2_cfg)
+        .await
+        .unwrap_err();
+    assert!(matches!(cand_err, DeliberationError::Invalid(_)));
+    assert!(
+        cand_err.to_string().contains(AUX_BEST_CANDIDATE_ID),
+        "expected error {:?} to name {AUX_BEST_CANDIDATE_ID}",
+        cand_err.to_string()
+    );
+    assert_zero_backend_calls(&cand_backend);
+
+    // Single-pass succeeds for `_aux_best_candidate` and preserves Noul type
+    let cand_sp_backend = FakeDeliberationBackend::new();
+    let cand_sp = run_two_stage_deliberation(&cand_sp_backend, &cand_qs, &sp_cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        cand_sp.response.answers.get(AUX_BEST_CANDIDATE_ID),
+        Some(GateAnswer::Noul(_))
+    ));
+
+    // 3. Unrelated IDs (including auxiliary names belonging to a different family or general requests) succeed
+    let mut general_qs = OrderedMap::new();
+    general_qs.insert("q".to_owned(), noul_q(json!("General check")));
+    general_qs.insert(
+        AUX_DAY_LOW_ID.to_owned(),
+        noul_q(json!("Not a date request")),
+    );
+    let general_backend = FakeDeliberationBackend::new();
+    let general_res = run_two_stage_deliberation(&general_backend, &general_qs, &d2_cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        general_res.response.answers.get(AUX_DAY_LOW_ID),
+        Some(GateAnswer::Noul(_))
+    ));
+
+    let mut cross_family_qs = OrderedMap::new();
+    cross_family_qs.insert("day_unit".to_owned(), day_unit_q());
+    cross_family_qs.insert(
+        AUX_BEST_CANDIDATE_ID.to_owned(),
+        noul_q(json!("Unrelated id on date request")),
+    );
+    let cross_backend = FakeDeliberationBackend::new();
+    let cross_res = run_two_stage_deliberation(&cross_backend, &cross_family_qs, &d2_cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        cross_res.response.answers.get(AUX_BEST_CANDIDATE_ID),
+        Some(GateAnswer::Noul(_))
+    ));
+    assert_eq!(cross_res.response.answers.len(), 2);
 }
 
 #[test]

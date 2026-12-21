@@ -1852,6 +1852,17 @@ pub async fn run_two_stage_deliberation<B: DeliberationBackend>(
 
     // mode == DeliberationMode::DiscreteTwoStage
     let plan = plan_two_stage_questions(questions);
+    let colliding: Vec<&str> = plan
+        .auxiliary_questions
+        .keys()
+        .filter(|qid| questions.contains_key(qid))
+        .collect();
+    if !colliding.is_empty() {
+        return Err(DeliberationError::invalid(format!(
+            "caller question id(s) collide with reserved auxiliary question id(s): {}",
+            colliding.join(", ")
+        )));
+    }
     let mut combined_stage1 =
         OrderedMap::with_capacity(plan.stage1_questions.len() + plan.auxiliary_questions.len());
     for (qid, q) in plan.stage1_questions.iter() {
