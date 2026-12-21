@@ -123,8 +123,8 @@ jobs:
       - name: The installed CLI starts and the bundle is in place
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          docker run --rm sidepull:ci --help | grep -q -- --model-path
           docker run --rm --entrypoint /bin/sh -e WANT="$version" sidepull:ci -ec '
-            sidepull-api serve --help > /dev/null
             test -f build/api-worker/build.json
             got=$(python -c "from importlib.metadata import version; print(version(\"sidepull\"))")
             test "$got" = "$WANT"'

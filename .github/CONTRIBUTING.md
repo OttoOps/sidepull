@@ -55,10 +55,26 @@ their signoffs; never sign for someone else. Published `main` history is not
 rewritten.
 
 The DCO check must pass alongside CI before merge. Web commits require signoff
-through GitHub's editor. When squashing a PR, preserve the authors' signoffs
-in the final commit message. Automated bot and merge commits are exempt from
+through GitHub's editor. Automated bot and merge commits are exempt from
 the app's metadata check; human-authored material still needs a human
 certification.
+
+## How changes land
+
+Pull requests merge with **Rebase and merge**: your commits are replayed onto
+`main` one by one, with no merge commit, and history stays linear. So each
+commit in your branch should stand on its own:
+
+- a Conventional Commit subject (50-char limit, imperative mood),
+- a signoff (`-s`),
+- a passing build and test suite.
+
+Squash fixup commits yourself before review ends, and preserve every author's
+signoff when you do.
+
+Changes to the CodeRabbit configuration, `.inspan.json`, `AGENTS.md`, and
+`.github/`, which holds the CI workflows and `CODEOWNERS`, also need approval
+from a code owner listed in [`.github/CODEOWNERS`](CODEOWNERS).
 
 ## What this project will and will not take
 
@@ -172,9 +188,57 @@ tests were needed.
    `main` branch. Draft PRs are useful for work that needs early feedback.
 3. Explain the change, link the issue, and list the checks you ran. Use
    `Closes #123` only when the PR fully addresses that issue.
-4. Keep your branch current with `main` and respond to review comments. The
-   DCO check and all CI checks must pass, and review conversations must be
-   resolved before merge.
+4. Respond to review comments, and rebase on `main` to resolve conflicts
+   instead of merging it into your branch. The DCO check and all CI checks
+   must pass, and review conversations must be resolved before merge.
 
 Discuss the code and its behavior respectfully. Be specific when reporting a
 problem or suggesting a change, and allow time for maintainer review.
+
+## AI review status
+
+The `ai-review` commit status reports reviews of the current PR head. It
+doesn't enable automatic reviews or change branch protection. A push needs
+a fresh verdict. A request for changes from any supported reviewer or a
+failed provider check takes precedence over a pass. Dismissed reviews and
+reviews of earlier commits don't count.
+
+| Reviewer | What counts as a pass | How to request review |
+| --- | --- | --- |
+| CodeRabbit | Approval. A green check alone is insufficient. | `@coderabbitai review` |
+| HeyDeer | Approval or a successful `HeyDeer Review` check | `@heydeer review` |
+| Codex | Approval or a completed Codex review marker for this commit | `@codex review` |
+| Copilot | Approval or a completed comment review | Request Copilot as a reviewer |
+
+A Copilot review can discuss rate limits or HTTP 429 errors and still pass.
+A notice that Copilot could not review the PR supplies no verdict. A retry
+that hits a quota or service error leaves an earlier pass or rejection on
+the same head in place. Dismissing the review clears that verdict.
+An explicit quota or rate limit counts toward the review-loop fallback.
+Temporary errors and file-count limits leave the status pending when
+there is no other verdict, even if the notice links to quota guidance.
+
+One pass suffices when there is no rejection. The repository variable
+`AI_REVIEWER` only sets the order of suggestions while waiting and which
+reviewers must report credit or rate limits before the fallback applies.
+It accepts a comma-separated list such as `heydeer,coderabbit,codex,copilot`
+and defaults to `coderabbit`. A reviewer outside the list can still pass or
+reject the head.
+
+If all listed reviewers are throttled, the status stays pending unless the
+PR records a completed review loop. Only same-repository PRs opened by
+`ottoops-agents[bot]` or a human with write access qualify. Record the actual
+positive round count and reviewer on a line outside code fences, for example
+`Reviewed with review-loop: 2 rounds with Codex`. Forks need a supported
+review or a maintainer skip.
+
+A human with write access can apply the `ai-review-skip` label for as long
+as it remains in place, or comment `/ai-review skip` for one evaluation.
+The workflow verifies the actor and ignores skips made through apps or bots.
+PRs opened by `ottoops-release-bot[bot]` are exempt.
+
+When changing the [evaluator](scripts/ai_review.py), update `SCRIPT_BLOB`
+in the [gate workflow](workflows/ai-review-gate.yml) with the output of
+`git hash-object .github/scripts/ai_review.py`. Run
+`uv run pytest -q unridden/tests/test_ai_review.py` to check the verdicts
+and pin. See [ADR 0020](../docs/adr/0020-ai-review-status.md).
