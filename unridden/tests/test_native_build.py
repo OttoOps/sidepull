@@ -8,6 +8,7 @@ manifest and the dependency check runs on CPU against real bytes on disk.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -283,7 +284,22 @@ def test_release_workflow_sets_cuda_architectures() -> None:
     workflow = (root / ".github/workflows/release.yml").read_text()
     setting = f'  CUDA_ARCHITECTURES: "{RELEASE_CUDA_ARCHITECTURES}"'
     assert setting in workflow.splitlines()
-    assert '--cuda-architectures "${CUDA_ARCHITECTURES}"' in workflow
+
+    bundle = workflow.split("\n  bundle:\n", 1)[1].split("\n  metal:\n", 1)[0]
+    cuda_builds = re.findall(
+        r"^ +- kind: (\S+)\n +flavor: (\S+)\n +container: \S+\n +cuda: true$",
+        bundle,
+        re.MULTILINE,
+    )
+    assert set(cuda_builds) >= {
+        (kind, flavor)
+        for kind in ("worker", "snapshot-worker")
+        for flavor in ("cuda12", "cuda13")
+    }
+    assert (
+        'if [ "${{ matrix.cuda }}" = "true" ]; then\n'
+        '            args+=(--cuda --cuda-architectures "${CUDA_ARCHITECTURES}")'
+    ) in bundle
 
 
 @pytest.mark.parametrize("snapshot", [False, True], ids=["worker", "snapshot-worker"])
