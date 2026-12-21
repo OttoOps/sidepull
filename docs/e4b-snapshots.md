@@ -1,6 +1,6 @@
 # Gemma 4 E4B snapshots
 
-For a first decision, use the [prebuilt E4B quick start](../README.md#quick-start).
+For a first decision, use the [prebuilt E4B quick start](../README.md#gemma-4-setup).
 This guide adds the experimental `/v2` API: create a reusable context snapshot,
 then ask questions against it. E4B uses **`full-v1` at checkpoint 42**. It has
 no intermediate checkpoint or promotion.
