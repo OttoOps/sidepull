@@ -16,7 +16,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
-const REVISION: &str = "b29c606e28a01b1bc8c1351026a0fa6e616bf6c4";
+pub(crate) const REVISION: &str = "b29c606e28a01b1bc8c1351026a0fa6e616bf6c4";
 
 #[derive(Clone, Debug)]
 pub struct NativeConfig {

@@ -14,9 +14,16 @@ autobenches = false
 
 [features]
 server = ["dep:axum", "dep:clap", "tokio/net", "tokio/signal", "tokio/rt-multi-thread"]
+fetch = ["dep:flate2", "dep:rustix", "dep:tar", "dep:tempfile", "dep:ureq"]
+cli = ["fetch", "dep:clap"]
 
 [lib]
 path = "rust/src/lib.rs"
+
+[[bin]]
+name = "sidepull"
+path = "rust/src/cli.rs"
+required-features = ["cli"]
 
 [[bin]]
 name = "sidepull-server"
@@ -40,14 +47,24 @@ path = "rust/examples/parity.rs"
 name = "decisions"
 path = "rust/tests/decisions.rs"
 
+[[test]]
+name = "bundle_fetch"
+path = "rust/tests/bundle_fetch.rs"
+required-features = ["cli"]
+
 [dependencies]
 base64 = "0.22"
 axum = {version = "0.8", optional = true}
 clap = {version = "4", features = ["derive"], optional = true}
+flate2 = {version = "1", optional = true}
+rustix = {version = "1", features = ["fs"], optional = true}
 serde = {version = "1", features = ["derive"]}
 serde_json = {version = "1", features = ["preserve_order","float_roundtrip"]}
 sha2 = "0.10"
+tar = {version = "0.4", default-features = false, optional = true}
+tempfile = {version = "3", optional = true}
 tokio = {version = "1", features = ["process","sync","time","rt","macros","io-util"]}
+ureq = {version = "3", default-features = false, features = ["rustls", "gzip"], optional = true}
 uuid = {version = "1", features = ["v4"]}
 
 [dev-dependencies]

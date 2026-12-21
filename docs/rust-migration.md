@@ -1,0 +1,146 @@
+# Sidepull Python-to-Rust Migration and Inspan Transition
+
+Epic [OttoOps/sidepull#79](https://github.com/OttoOps/sidepull/issues/79) migrates
+Sidepull's remaining first-party Python code to Rust so the repository can retire
+Python while keeping the `llama.cpp` C++ native worker boundary
+(`unridden/api/native/*.cpp`, `*.h`, `CMakeLists.txt`, and patches) unchanged.
+
+During migration, the existing Python implementation (`sidepull/`, `unridden/`,
+`scripts/unridden/`) stays intact as the reference oracle until downstream
+consumers move over and equivalence is verified.
+
+## Current Rust vs. Python inventory
+
+All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
+`1.95`.
+
+| Area | Status | Location | Tracking issue |
+| --- | --- | --- | --- |
+| Core v1 engine (validation, compilers, mapping, served calibration, worker supervision) | Rust (default crate) | `rust/src/lib.rs`, `compiler.rs`, `mapping.rs`, `calibration.rs`, `native.rs`, `error.rs` | Baseline (ADR 0014) |
+| v2 snapshot engine (`split18-30-v1`, `full-v1`, durable schema 2 store, steering, rider) | Rust (default crate) | `rust/src/snapshots/` | Baseline |
+| Standalone HTTP/UDS server (`sidepull-server`, `unridden-server`) & embedded gateway | Rust (`--features server`) | `rust/src/http.rs`, `gateway.rs`, `main.rs`, `legacy.rs` | Baseline |
+| Native bundle tools (`pack`, `unpack`, `verify`) & worker fetch installer | Rust (`--features fetch`, `--features cli` -> `sidepull`) | `rust/src/bundle.rs`, `rust/src/fetch.rs`, `rust/src/cli.rs`, `rust/tests/bundle_fetch.rs` | [#80](https://github.com/OttoOps/sidepull/issues/80) (Phase 1) |
+| Operational CLI (`run`, `serve`), SemIf interchange, native worker builder | Python (planned Rust) | `unridden/api/cli.py`, `semif.py`, `native/build.py` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
+| Standalone HTTP/UDS upstream gateway & Inspan transition checks | Python (planned Rust) | `unridden/harness/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
+| Offline calibration fitting, escalation gate, validation suites | Python (planned Rust) | `unridden/api/gate.py`, `scripts/unridden/` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4) |
+| Snapshot qualification, research tools, benchmarks | Python (planned Rust) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5) |
+| Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
+| Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
+
+### Cargo feature gating
+
+Embedded library consumers using `sidepull` with default features do not pull
+`clap`, `ureq`, `rustls`, `tar`, `flate2`, or `rustix`:
+
+- default: core `Engine` and `Snapshots` library only.
+- `server`: Axum 0.8 routers and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
+- `fetch`: `sidepull::bundle` and `sidepull::fetch` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename).
+- `cli`: enables `fetch` + `clap` and builds the `sidepull` CLI binary.
+
+## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
+
+Build the CLI with `--features cli` (or `--features server,cli` to build all
+binaries together):
+
+```sh
+cargo build --locked --release --features cli --bin sidepull
+```
+
+### `sidepull worker fetch`
+
+Downloads a published worker bundle from GitHub Releases, verifies its SHA-256
+against `SHA256SUMS`, checks GitHub build provenance via `gh attestation verify`
+(warning when `gh` is absent or fails unless `--require-attestation` is passed),
+validates the unpacked manifest (including legacy pre-macOS manifests and exact
+`libcudart.so.<major>` matching), and atomically moves the verified bundle into
+place without replacing an existing directory (`renameat2(RENAME_NOREPLACE)` on
+Linux, `renameatx_np(RENAME_EXCL)` on macOS).
+
+```sh
+sidepull worker fetch \
+  [--output PATH] \
+  [--kind worker|snapshot-worker] \
+  [--flavor cuda13|cuda12|cpu|metal] \
+  [--version VER] \
+  [--repository REPO] \
+  [--require-attestation]
+```
+
+Defaults and behavior match `sidepull-api worker fetch`:
+
+- `--output`: `build/api-worker` for `worker`, `build/api-snapshot-worker` for `snapshot-worker`. Must not already exist.
+- `--flavor`: `metal` on Apple Silicon macOS (requires macOS `14.0` or newer; Intel macOS is refused); on Linux, auto-detected from `nvidia-smi` (`>= 580.65` -> `cuda13`, `>= 525.60` -> `cuda12`, otherwise `cpu`).
+- `--version`: defaults to the `sidepull` crate version (`v<CARGO_PKG_VERSION>`); leading `v` is optional.
+- `--repository`: defaults to `OttoOps/sidepull`. For official tags `v0.6.0`, `v0.6.1`, and `v0.7.0`, attestation verifies against the historical `OttoOps/unridden` identity (ADR 0019).
+- Exit codes: `0` on success (prints the 9-field JSON result and tested/untested `llama.cpp` revision notice to stdout), `2` on error (`error: ...` on stderr, leaving nothing behind).
+
+### `sidepull bundle`
+
+Manages relocatable schema 2 worker bundles offline:
+
+```sh
+sidepull bundle pack --directory DIR --output ARCHIVE
+sidepull bundle unpack --archive ARCHIVE --output DIR
+sidepull bundle verify --directory DIR
+```
+
+- `pack`: requires a schema 2 manifest and standard layout (`build.json`, `build/unridden-worker` or `build/unridden-snapshot-worker`, `runtime/`), preserves shared-library symlinks, omits stray files, and refuses to overwrite an existing archive.
+- `unpack`: refuses an existing target directory, rejects absolute paths, `..` traversal, escaping symlinks or hardlinks, and device/FIFO/special entries, verifies `build.json` and the kind-specific executable, and sets executable permissions (`0755` on Unix).
+- `verify`: re-hashes the executable, every runtime library in `runtime_sha256`, and the sorted compact JSON `runtime_bundle_sha256`, printing JSON with `directory`, `backend`, `platform`, `llama_revision`, and `runtime_bundle_sha256`.
+- Exit codes: `0` on success, `2` on validation or I/O errors (`error: ...` on stderr).
+
+## Inspan transition path
+
+Inspan embeds the Sidepull Rust crate for local Muse Glimmer decisions and
+currently runs a Python virtual-environment startup/install check alongside its
+checksum-pinned source install. Moving Inspan off Python must keep two
+guarantees intact: verified release integrity (ADR 0019 /
+[Inspan #1476](https://github.com/OttoOps/inspan/issues/1476) /
+[Inspan #1479](https://github.com/OttoOps/inspan/issues/1479)) and fail-closed
+unprepared fallback.
+
+### Preserved unprepared fallback contract
+
+`Engine::prepared_capability()` returns `Some(sidepull::CAPABILITY)`
+(`"rubric-prefix-v1"`) only when every precondition holds. It returns `None`
+(and `Engine::prepare` fails with `capability_unavailable`) in all five
+unprepared fallback cases:
+
+1. **Non-Glimmer model**: loaded model is `local-gemma-unridden-v1` or `local-qwen4-unridden-v1` instead of `local-muse-glimmer-unridden-v1`.
+2. **Batched evaluation**: `NativeConfig.batched == true`.
+3. **Disabled prefix sharing**: `NativeConfig.share_prefix == false`.
+4. **Calibrated v1 engine**: `NativeConfig.calibration_table` is loaded (bound to `unridden-gemma-choice-v1`).
+5. **Older worker bundle**: manifest or worker handshake does not advertise `prepared_capability: "rubric-prefix-v1"`.
+
+Inspan must keep checking `engine.prepared_capability() == Some(sidepull::CAPABILITY)`
+after `Engine::start` and selecting the ordinary `engine.decide(...)` path
+(`unridden-gemma-choice-v1`, `reused_tokens == 0`, `output_tokens == 0`) before
+inference whenever preparation is unavailable. Never replay a failed prepared
+call onto the ordinary path.
+
+### Migration steps for Inspan
+
+1. **Immediate v0.6.1 unblock (ADR 0019 / Inspan #1476, owned by Inspan #1479):**
+   Inspan #1479 owns updating Inspan's pinned source download URL and naming transition. Do not duplicate it from Sidepull. The preserved release asset is
+   `https://github.com/OttoOps/sidepull/releases/download/v0.6.1/sidepull-source-0.6.1.tar.gz`
+   (SHA-256 `aae687c58ec60b61a36110a9e46da082546b474a4d4a3dd9397401b60756c651`).
+   Keep worker asset filenames unchanged (`unridden-worker-<version>-<platform>-<flavor>.tar.gz`)
+   and retain the `OttoOps/unridden` attestation identity for `v0.6.0`,
+   `v0.6.1`, and `v0.7.0`.
+2. **Replace the Python venv startup and worker-install check with Rust:**
+   Enable the optional `fetch` feature on the `sidepull` crate dependency (or
+   shell out to the compiled `sidepull` binary) instead of probing or creating
+   a Python `uv`/`.venv` environment:
+   - Install missing worker bundles via `sidepull::fetch::fetch` (or `sidepull worker fetch --require-attestation`), which enforces the exact `SHA256SUMS` digest, historical `OttoOps/unridden` attestation mapping, CUDA runtime major check, and atomic no-replace install.
+   - Verify already-installed bundles offline via `sidepull::bundle::verify` (or `sidepull bundle verify`) before starting `Engine::start`.
+   - Keep `Engine::start` as the single source of truth for `model_sha256`, `runtime_bundle_sha256`, worker handshake verification, and `prepared_capability()` fallback selection.
+3. **Upgrade past `v0.7.0`:**
+   Switch Cargo dependencies from the historical `unridden` package name (or
+   Cargo package alias) to `sidepull`, consume the signed
+   `sidepull-source-<version>.tar.gz` asset listed in `SHA256SUMS`, and verify
+   attestations against `OttoOps/sidepull` (handled automatically by
+   `sidepull::fetch::attestation_repository`).
+
+See [migration.md](migration.md), [rust.md](rust.md), and
+[ADR 0019](adr/0019-sidepull-compatibility.md) for wire and release pinning
+details.
