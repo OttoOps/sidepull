@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![recursion_limit = "256"]
+pub mod bench;
 #[cfg(feature = "fetch")]
 pub mod build_base;
 #[cfg(feature = "fetch")]
@@ -28,6 +29,7 @@ pub mod semif;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod snapshots;
+pub mod tetris;
 #[cfg(feature = "server")]
 pub mod validate;
 

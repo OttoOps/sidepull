@@ -25,8 +25,8 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Offline calibration fitting, escalation gate & metrics (`fit-calibration`, `evaluate-gate`, `sidepull::gate`) | Rust (merged via PR #91; `gate` in default crate, CLI subcommands behind `cli`) | `rust/src/gate.rs`, `rust/src/calibration.rs`, `rust/src/cli.rs`, `rust/tests/gate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4a) |
 | Validation suites & parity runner (`validate_*`, `rust_parity`) | Rust (merged via PR #93; `#83` **closed** after independent verification on `0eb01ee`: 50/50 controls + 5,144/5,144 historical parity; `validate` behind `server`, `sidepull validate` behind `server,cli`) | `rust/src/validate.rs`, `rust/src/cli.rs`, `rust/tests/validate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b+4c, closed) |
 | Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (merged via PR #94 (`500f8ae`) in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
-| Snapshot steering, offline comparators, qualification & research CLIs (`snapshots::steering`, `compare_*`, `train_tuned_lens`, `steer_guardrail`, `qualify_snapshots`, `run_usecase_suites`) | Rust (Phase 5b implemented; `steering`, `compare`, and offline `research` in default crate, HTTP `steer-guardrail` behind `server`, CLIs behind `cli`/`server,cli`) | `rust/src/snapshots/steering.rs`, `rust/src/compare.rs`, `rust/src/research.rs`, `rust/src/cli.rs`, `rust/tests/research_tools.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
-| Benchmark drivers & Tetris simulator (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, competitor benches) | Python (planned Rust / Phase 5c boundary) | `scripts/unridden/` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c) |
+| Snapshot steering, offline comparators, qualification & research CLIs (`snapshots::steering`, `compare_*`, `train_tuned_lens`, `steer_guardrail`, `qualify_snapshots`, `run_usecase_suites`) | Rust (merged via PR #98 (`8dfbb70`); `steering`, `compare`, and offline `research` in default crate, HTTP `steer-guardrail` behind `server`, CLIs behind `cli`/`server,cli`) | `rust/src/snapshots/steering.rs`, `rust/src/compare.rs`, `rust/src/research.rs`, `rust/src/cli.rs`, `rust/tests/research_tools.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
+| Benchmark drivers & Tetris simulator (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`) + competitor benchmark boundaries | Rust (Phase 5c closing slice of `#84`; offline `bench` & `tetris` in default crate, HTTP `bench harness` & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; competitor benches documented at Python boundary below) | `rust/src/bench.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c, closing slice) |
 | Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
 
@@ -35,11 +35,11 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 Embedded library consumers using `sidepull` with default features do not pull
 `clap`, `ureq`, `rustls`, `tar`, `flate2`, `rustix`, or `axum`:
 
-- default: core `Engine`, `Snapshots` (including research submodules `snapshots::lens`, `snapshots::deliberation`, and `snapshots::steering`), `semif` interchange, `gate` calibration/escalation library, offline `compare` comparators, and offline `research` drivers (`train_tuned_lens`, `qualify_snapshots`, `run_usecase_suites`) only.
-- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), HTTP-backed `research::run_steer_guardrail` / `run_steer_guardrail_client`, and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
+- default: core `Engine`, `Snapshots` (including research submodules `snapshots::lens`, `snapshots::deliberation`, and `snapshots::steering`), `semif` interchange, `gate` calibration/escalation library, offline `compare` comparators, offline `research` drivers (`train_tuned_lens`, `qualify_snapshots`, `run_usecase_suites`), offline `bench` stats/snapshot/micro-deliberation drivers, and the deterministic `tetris` game engine and ADR 0010 boundary only.
+- `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), HTTP-backed `research::run_steer_guardrail` / `run_steer_guardrail_client`, HTTP/UDS `bench::run_bench_harness` / `measure_harness_case`, HTTP `tetris::SidepullTetrisClient` / `play_tetris`, and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
-- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `compare fallback|observations|competitor-outcomes`, `research train-tuned-lens|qualify-snapshots|run-usecase-suites`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
-- `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, `sidepull validate`, and `sidepull research steer-guardrail` alongside `sidepull-server` and `unridden-server`.
+- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `compare fallback|observations|competitor-outcomes`, `research train-tuned-lens|qualify-snapshots|run-usecase-suites`, `bench snapshots|micro-deliberation`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
+- `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, `sidepull validate`, `sidepull research steer-guardrail`, `sidepull bench harness`, and `sidepull play-tetris` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
 
@@ -350,7 +350,7 @@ keeping the Python originals (`unridden/api/snapshots/lens.py` and
 
 ## Phase 5b Library & CLI: `snapshots::steering`, `sidepull compare`, and `sidepull research`
 
-Second slice of [#84](https://github.com/OttoOps/sidepull/issues/84) porting H18
+Merged via PR #98 (`8dfbb70`). Second slice of [#84](https://github.com/OttoOps/sidepull/issues/84) porting H18
 steering helpers, the three offline comparators, Tuned Lens training, guardrail
 steering evaluation, snapshot qualification, and use-case suite scoring/execution
 with zero new external crates (`Cargo.lock` untouched) while keeping the Python
@@ -430,6 +430,127 @@ sidepull research steer-guardrail \
   `qualify-snapshots` pure gate tolerances and `--allow-gpu` guard,
   `run-usecase-suites` deterministic scoring/summary and offline CPU fixture
   execution, and CLI `--help` smoke checks across all new subcommands.
+
+## Phase 5c Library & CLI: `sidepull bench`, `sidepull play-tetris`, and competitor boundaries
+
+Closing slice of [#84](https://github.com/OttoOps/sidepull/issues/84) porting the
+snapshot benchmark, gateway paired-overhead benchmark, two-stage micro-deliberation
+benchmark, and Tetris simulator to pure Rust with `#![forbid(unsafe_code)]` and
+zero new external crates (`Cargo.lock` untouched):
+
+- **`sidepull::bench` & `sidepull bench`**:
+  - `sidepull bench snapshots` (lean `--features cli`): faithful port of
+    `scripts/unridden/bench_snapshots.py`. Reuses `research` snapshot worker and
+    context/decision prompt helpers, enforces `--allow-gpu` + GPU preflight
+    checks, discovers `final_block` and `split_block` dynamically from the
+    worker handshake (no hardcoded block `30`; supports both `split18-30-v1` and
+    `full-v1`), and computes **nearest-index percentiles with ties rounded to
+    even** (`snapshot_percentile`), preserving historical parity with the Python
+    driver.
+  - `sidepull bench harness` (requires `--features server,cli`, keeping lean
+    `--features cli` free of `axum`/`hyper`): faithful port of
+    `scripts/unridden/bench_harness.py` over TCP or Unix domain socket via
+    `validate::HttpClient`. Dynamically discovers readout depth from `/v2/models`,
+    recomputes paired per-row deltas (`front_ms - direct_ms`) before resampling,
+    and runs a 5,000-sample bootstrap seeded at `20260927` with a pure-Rust
+    CPython-exact `MT19937` PRNG (`PythonRandom`) and **linear-interpolated**
+    quantiles (`interpolated_percentile`).
+  - `sidepull bench micro-deliberation` (lean `--features cli`): faithful port
+    of `scripts/unridden/benchmark_micro_deliberation.py`. Reuses
+    `snapshots::deliberation` and `research` suite loading/scoring across all 5
+    arms (`single_pass`, `discrete_state_eval`, `discrete_context_instr`,
+    `micro_rider_8`, `micro_rider_16`), supports `--dry-run` on CPU without
+    touching a model or GPU, enforces `--allow-gpu` + GPU preflight checks for
+    live runs, and cleanly handles empty arms and cases where reversals exceed
+    rescues (`net_gain_vs_single < 0`).
+  - Pure offline summary helpers (`snapshot_percentile`, `snapshot_stats`,
+    `interpolated_percentile`, `gateway_stats`, `paired_bootstrap_summary`,
+    `summarize_deliberation_arm`, `summarize_deliberation_arms`) live in the
+    default crate and are always callable without `server` or GPU.
+
+```sh
+# Snapshot cost & restore benchmark (lean --features cli; requires --allow-gpu)
+sidepull bench snapshots \
+  --bundle build/api-snapshot-worker --model MODEL.gguf --allow-gpu \
+  [--gpu] [--profile split18-30-v1|full-v1] [--repeats 20] \
+  [--prefix-tokens 128 512 1024 1800] [--out outputs/snapshots]
+
+# Paired gateway-vs-direct benchmark (requires --features server,cli)
+sidepull bench harness \
+  [--front http://127.0.0.1:8092] [--backend http://127.0.0.1:8091] \
+  [--backend-uds PATH] [--pairs 100] [--capture-pairs 10] \
+  [--mode automatic|manual] --output OUT.json
+
+# Two-stage micro-deliberation vs bounded micro-rider benchmark (lean --features cli)
+sidepull bench micro-deliberation \
+  [--suites SUITE ...] [--manifest build/api-snapshot-worker/build.json] \
+  [--model MODEL.gguf] [--profile full-v1|split18-30-v1] \
+  [--out REPORT.json] [--dry-run | --allow-gpu]
+```
+
+- **`sidepull::tetris` & `sidepull play-tetris`**:
+  - Pure deterministic Tetris engine, Pareto pruning, two-move lookahead
+    planning, NES real-time gravity/DAS/tapping physics, strict ADR 0010
+    one-preview information boundary (`one-preview-confirmed-board-v1`), and
+    exact JSONL replay trace writer live in the default crate.
+  - HTTP player (`SidepullTetrisClient`, reusing `validate::HttpClient` for
+    gateway `:8092`, native `/v2` `:8091`, and ordinary `/v1` `:8090` with
+    cookie-scoped automatic sessions and dynamic `/v2/models` readout block
+    discovery) and the `sidepull play-tetris` subcommand are gated behind
+    `#[cfg(feature = "server")]`.
+  - Emits the exact JSONL replay trace format consumed by
+    `scripts/unridden/tetris_replay.html`.
+
+```sh
+# Play Tetris via Sidepull gateway (:8092) or deterministic baseline (--features server,cli)
+sidepull play-tetris \
+  [--agent choice|strategy|score|heuristic|rules|pruned|random] \
+  [--api gateway|v2|v1] [--url URL] [--seed 0] [--max-pieces 200] \
+  [--realtime] [--start-level 0] [--nes-delays] [--pipeline] [--lookahead] \
+  [--prune] [--compact] [--static-state] [--dense-board] [--trace TRACE.jsonl]
+```
+
+- **Offline tests (`rust/tests/benchmarks.rs`)**: CPU-only, zero-network
+  coverage for CPython MT19937 PRNG parity, `bench_snapshots` ties-to-even vs
+  `bench_harness` interpolated quantiles, paired delta recomputation + bootstrap
+  controls, fake snapshot worker runs on both `split18-30-v1` (30 blocks) and
+  `full-v1` (42 blocks), in-process Axum `harness_router` end-to-end
+  `bench_harness` (automatic and manual modes), `benchmark_micro_deliberation`
+  empty arms / negative net gain / `--dry-run` / `--allow-gpu` / 5-arm offline
+  execution, comprehensive Tetris engine & ADR 0010 lookahead/information
+  boundary checks, mock Axum gateway/v1/v2 clients, exact JSONL replay trace
+  validation, and CLI `--help` / offline smoke tests.
+
+### Competitor benchmark boundaries (external Python ML runtimes)
+
+Outcome comparison across Sidepull and competitor observation runs is already
+fully Rust-native via `sidepull compare competitor-outcomes`
+(`rust/src/compare.rs`). The three external competitor benchmark drivers under
+`scripts/unridden/` remain explicitly at the Python ML ecosystem boundary rather
+than pulling external third-party ML runtimes into the Rust crate:
+
+- **`scripts/unridden/bench_competitor_kev.py`**: pure HTTP client targeting an
+  external Kev server (`POST <base-url>/v1/systemone`). Maps Kev's two-decimal
+  rounded probabilities (renormalized to match Kev's `RemotePredictor`),
+  preserves Kev's native confidence (`kev_confidence`) separately from
+  recomputed max-probability confidence, and stores derived `ln(p)` in
+  `raw_label_logits` only for `compare observations` compatibility (never
+  comparable to full-precision model logits). Because it uses pure HTTP with no
+  Python ML runtime imports, it remains an optional future Rust port if needed.
+- **`scripts/unridden/bench_competitor_laya.py`**: directly imports the
+  external Python `laya` library (`laya.Router().predict(...)`,
+  `laya.agent.Agent`, `laya.common.render_options`/`serialize_state`) and runs
+  Laya's own tokenizer truncation accounting in-process. Reported 4-decimal
+  distributions and native normalized-entropy confidences (`laya_confidence`)
+  remain distinct from local reader probabilities and max-probability
+  confidences, and derived log-probabilities (`ln(p)`) cannot substitute for
+  full-precision model logits.
+- **`scripts/unridden/bench_competitor_so1.py`**: wraps the native
+  `unridden/api/native/so1_probe.cpp` helper alongside external Python `so1`
+  (`so1.decider.Decider`, `ChatFormat`, `PromptBuilder`) and HuggingFace
+  `transformers.AutoTokenizer` chat-template probes (`GEMMA_FORMAT`, `separate`
+  and `packed` layouts) to evaluate `so1`'s prompt framing over Sidepull's exact
+  GGUF and `llama.cpp` runtime.
 
 ## Inspan transition path
 

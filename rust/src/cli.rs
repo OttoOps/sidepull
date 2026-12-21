@@ -4,6 +4,11 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use sidepull::{
     Engine, NativeConfig, Options,
+    bench::{
+        self, BenchError, BenchSnapshotsOptions, BenchmarkMicroDeliberationOptions,
+        DEFAULT_MICRO_DELIBERATION_SUITES, DEFAULT_SNAPSHOT_PREFIX_TOKENS,
+        DEFAULT_SNAPSHOT_REPEATS,
+    },
     build_base::{self, BaseBuildOptions, MAX_JOBS, UPSTREAM_REPOSITORY},
     build_worker::{self, SystemCommandRunner, UPSTREAM_LLAMA_REVISION},
     bundle, cache, compare,
@@ -80,6 +85,15 @@ enum Command {
         #[command(subcommand)]
         command: ResearchCommand,
     },
+    /// Benchmark drivers: snapshot timings, gateway harness paired overhead, and micro-deliberation.
+    Bench {
+        #[command(subcommand)]
+        command: BenchCommand,
+    },
+    /// Play Tetris with typed Sidepull decisions or deterministic baseline controllers.
+    #[cfg(feature = "server")]
+    #[command(name = "play-tetris")]
+    PlayTetris(Box<PlayTetrisArgs>),
 }
 
 #[derive(Args)]
@@ -652,6 +666,285 @@ struct RunUsecaseSuitesArgs {
     allow_gpu: bool,
 }
 
+#[derive(Subcommand)]
+enum BenchCommand {
+    /// Measure snapshot creation, promotion, host/disk restore, and branching timings.
+    Snapshots(BenchSnapshotsArgs),
+    /// Measure matched front-gateway vs direct /v2 latency over TCP or Unix socket.
+    #[cfg(feature = "server")]
+    Harness(BenchHarnessArgs),
+    /// Benchmark single-pass vs discrete two-stage vs bounded micro-rider deliberation.
+    #[command(name = "micro-deliberation")]
+    MicroDeliberation(BenchMicroDeliberationArgs),
+}
+
+#[derive(Args)]
+struct BenchSnapshotsArgs {
+    /// Snapshot worker bundle directory containing build.json.
+    #[arg(long)]
+    bundle: PathBuf,
+    /// Model GGUF path.
+    #[arg(long)]
+    model: PathBuf,
+    /// Enable GPU offload on the native snapshot worker.
+    #[arg(long)]
+    gpu: bool,
+    /// Explicit confirmation required before launching a real GPU snapshot worker.
+    #[arg(long)]
+    allow_gpu: bool,
+    /// Snapshot worker profile to benchmark.
+    #[arg(long, value_enum, default_value_t = SnapshotProfileArg::Split18_30V1)]
+    profile: SnapshotProfileArg,
+    /// Repeats measured per prefix length.
+    #[arg(long, default_value_t = DEFAULT_SNAPSHOT_REPEATS)]
+    repeats: usize,
+    /// Target prefix token lengths to measure.
+    #[arg(
+        long,
+        num_args = 1..,
+        default_values_t = DEFAULT_SNAPSHOT_PREFIX_TOKENS.to_vec()
+    )]
+    prefix_tokens: Vec<usize>,
+    /// Output directory where bench-<timestamp>.json is written.
+    #[arg(long, default_value = "outputs/snapshots")]
+    out: PathBuf,
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, ValueEnum)]
+enum BenchHarnessModeArg {
+    Automatic,
+    Manual,
+}
+
+#[cfg(feature = "server")]
+impl From<BenchHarnessModeArg> for bench::BenchHarnessMode {
+    fn from(value: BenchHarnessModeArg) -> Self {
+        match value {
+            BenchHarnessModeArg::Automatic => Self::Automatic,
+            BenchHarnessModeArg::Manual => Self::Manual,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+#[derive(Args)]
+struct BenchHarnessArgs {
+    /// Front gateway HTTP(S) origin.
+    #[arg(long, default_value = bench::DEFAULT_HARNESS_FRONT_URL)]
+    front: String,
+    /// Direct /v2 snapshot backend HTTP(S) origin.
+    #[arg(long, default_value = bench::DEFAULT_HARNESS_BACKEND_URL)]
+    backend: String,
+    /// Optional private Unix domain socket path for the direct /v2 backend.
+    #[arg(long)]
+    backend_uds: Option<PathBuf>,
+    /// Number of warm decision pairs to record per case (minimum 10).
+    #[arg(long, default_value_t = 100)]
+    pairs: usize,
+    /// Number of paired capture/delete operations per case (minimum 1).
+    #[arg(long, default_value_t = 10)]
+    capture_pairs: usize,
+    /// Front gateway mode (automatic cookie-scoped vs manual context_id).
+    #[arg(long, value_enum, default_value_t = BenchHarnessModeArg::Automatic)]
+    mode: BenchHarnessModeArg,
+    /// Output JSON path for raw samples and bootstrap statistics.
+    #[arg(long)]
+    output: PathBuf,
+    /// Path to hello.json fixture for the simple case.
+    #[arg(long, default_value = bench::DEFAULT_HARNESS_HELLO_PATH)]
+    hello: PathBuf,
+    /// Path to guardrail-policy-gates.json suite for the complex case.
+    #[arg(long, default_value = bench::DEFAULT_HARNESS_GUARDRAIL_SUITE)]
+    guardrail_suite: PathBuf,
+    /// Per-request HTTP timeout in seconds.
+    #[arg(long, default_value_t = 180.0)]
+    timeout: f64,
+}
+
+#[derive(Args)]
+struct BenchMicroDeliberationArgs {
+    /// Suite JSON paths or directories to evaluate.
+    #[arg(
+        long,
+        num_args = 1..,
+        default_values_t = DEFAULT_MICRO_DELIBERATION_SUITES.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()
+    )]
+    suites: Vec<String>,
+    /// Optional native snapshot worker executable path override.
+    #[arg(long)]
+    worker: Option<PathBuf>,
+    /// Snapshot worker build.json manifest path.
+    #[arg(long, default_value = "build/api-snapshot-worker/build.json")]
+    manifest: PathBuf,
+    /// Model GGUF path.
+    #[arg(long, default_value = "models/gemma-4-E4B-it-UD-Q4_K_XL.gguf")]
+    model: PathBuf,
+    /// Snapshot worker profile to launch.
+    #[arg(long, value_enum, default_value_t = SnapshotProfileArg::FullV1)]
+    profile: SnapshotProfileArg,
+    /// Context size passed to the native snapshot worker.
+    #[arg(long, default_value_t = 2048)]
+    context_size: usize,
+    /// Batch size passed to the native snapshot worker.
+    #[arg(long, default_value_t = 256)]
+    batch_size: usize,
+    /// Micro-batch size passed to the native snapshot worker.
+    #[arg(long, default_value_t = 256)]
+    ubatch_size: usize,
+    /// CPU threads passed to the native snapshot worker.
+    #[arg(long, default_value_t = 8)]
+    threads: usize,
+    /// Optional path to write the full JSON benchmark report.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Validate suites and report Stage-1/Stage-2 family plans on CPU without touching GPU.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly authorize launching the native snapshot worker on GPU.
+    #[arg(long)]
+    allow_gpu: bool,
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, ValueEnum)]
+enum TetrisAgentArg {
+    Choice,
+    Strategy,
+    Score,
+    Heuristic,
+    Rules,
+    Pruned,
+    Random,
+}
+
+#[cfg(feature = "server")]
+impl From<TetrisAgentArg> for sidepull::tetris::TetrisAgent {
+    fn from(value: TetrisAgentArg) -> Self {
+        match value {
+            TetrisAgentArg::Choice => Self::Choice,
+            TetrisAgentArg::Strategy => Self::Strategy,
+            TetrisAgentArg::Score => Self::Score,
+            TetrisAgentArg::Heuristic => Self::Heuristic,
+            TetrisAgentArg::Rules => Self::Rules,
+            TetrisAgentArg::Pruned => Self::Pruned,
+            TetrisAgentArg::Random => Self::Random,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, ValueEnum)]
+enum TetrisApiArg {
+    Gateway,
+    V2,
+    V1,
+}
+
+#[cfg(feature = "server")]
+impl From<TetrisApiArg> for sidepull::tetris::TetrisApi {
+    fn from(value: TetrisApiArg) -> Self {
+        match value {
+            TetrisApiArg::Gateway => Self::Gateway,
+            TetrisApiArg::V2 => Self::V2,
+            TetrisApiArg::V1 => Self::V1,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, ValueEnum)]
+enum TetrisMovementArg {
+    Das,
+    Charged,
+    Tap,
+}
+
+#[cfg(feature = "server")]
+impl From<TetrisMovementArg> for sidepull::tetris::MovementMode {
+    fn from(value: TetrisMovementArg) -> Self {
+        match value {
+            TetrisMovementArg::Das => Self::Das,
+            TetrisMovementArg::Charged => Self::Charged,
+            TetrisMovementArg::Tap => Self::Tap,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+#[derive(Args)]
+struct PlayTetrisArgs {
+    /// Controller policy.
+    #[arg(long, value_enum, default_value_t = TetrisAgentArg::Choice)]
+    agent: TetrisAgentArg,
+    /// Service base URL; defaults depend on --api (:8092 gateway, :8091 v2, :8090 v1).
+    #[arg(long)]
+    url: Option<String>,
+    /// API transport mode: gateway (:8092), native snapshots (:8091), or ordinary v1 (:8090).
+    #[arg(long, value_enum, default_value_t = TetrisApiArg::Gateway)]
+    api: TetrisApiArg,
+    /// Seed for the 7-bag randomizer.
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    seed: i64,
+    /// Maximum pieces to place before stopping.
+    #[arg(long, default_value_t = 200)]
+    max_pieces: usize,
+    /// Score agent: append outcome stats to each drawn board.
+    #[arg(long)]
+    hints: bool,
+    /// Strategy agent: apply the strategy's hard rules before asking.
+    #[arg(long)]
+    rules: bool,
+    /// Real-time mode: pieces fall at NES gravity while the agent decides.
+    #[arg(long)]
+    realtime: bool,
+    /// Starting NES level (gravity and scoring).
+    #[arg(long, default_value_t = 0)]
+    start_level: usize,
+    /// Ask only about Pareto non-dominated placements.
+    #[arg(long)]
+    prune: bool,
+    /// Shorter option text for choice descriptions.
+    #[arg(long)]
+    compact: bool,
+    /// Choice/pruned: choose among two-move plans using the visible next-piece preview.
+    #[arg(long)]
+    lookahead: bool,
+    /// Real-time lateral movement model: NES DAS, pre-charged DAS, or tapping.
+    #[arg(long, value_enum, default_value_t = TetrisMovementArg::Das)]
+    movement: TetrisMovementArg,
+    /// Presses per second when --movement tap is selected.
+    #[arg(long, default_value_t = 15.0)]
+    tap_hz: f64,
+    /// Choice agent: keep static rules as state and pass varying board in question instructions.
+    #[arg(long)]
+    static_state: bool,
+    /// Render board rows without spaces between cells.
+    #[arg(long)]
+    dense_board: bool,
+    /// Real-time mode: apply NES entry delay and line-clear pause between pieces.
+    #[arg(long)]
+    nes_delays: bool,
+    /// Real-time mode: plan during entry delay once the board is confirmed (ADR 0010).
+    #[arg(long)]
+    pipeline: bool,
+    /// Redraw the board on stdout after each move.
+    #[arg(long)]
+    watch: bool,
+    /// Seconds to sleep between moves when --watch is enabled.
+    #[arg(long, default_value_t = 0.0)]
+    delay: f64,
+    /// Print one summary line per move.
+    #[arg(long)]
+    verbose: bool,
+    /// Write every move and HTTP exchange as JSONL for tetris_replay.html.
+    #[arg(long)]
+    trace: Option<PathBuf>,
+    /// Per-request HTTP timeout in seconds.
+    #[arg(long, default_value_t = 60.0)]
+    timeout: f64,
+}
+
 fn load_requests(path: &Path) -> Result<Vec<Value>, String> {
     let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
     let is_jsonl = path
@@ -1144,6 +1437,110 @@ fn run_research(command: ResearchCommand) -> Result<(), ResearchError> {
     }
 }
 
+fn run_bench(command: BenchCommand) -> Result<(), BenchError> {
+    match command {
+        BenchCommand::Snapshots(args) => {
+            let options = BenchSnapshotsOptions {
+                bundle: args.bundle,
+                model: args.model,
+                gpu: args.gpu,
+                allow_gpu: args.allow_gpu,
+                profile: args.profile.as_str().to_owned(),
+                repeats: args.repeats,
+                prefix_tokens: args.prefix_tokens,
+                out: args.out,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| BenchError::config(err.to_string()))?;
+            let _ = runtime.block_on(bench::run_bench_snapshots(&options))?;
+            Ok(())
+        }
+        #[cfg(feature = "server")]
+        BenchCommand::Harness(args) => {
+            let options = bench::BenchHarnessOptions {
+                front: args.front,
+                backend: args.backend,
+                backend_uds: args.backend_uds,
+                pairs: args.pairs,
+                capture_pairs: args.capture_pairs,
+                mode: args.mode.into(),
+                output: args.output,
+                hello: args.hello,
+                guardrail_suite: args.guardrail_suite,
+                timeout_secs: args.timeout,
+            };
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| BenchError::config(err.to_string()))?;
+            let _ = runtime.block_on(bench::run_bench_harness(&options))?;
+            Ok(())
+        }
+        BenchCommand::MicroDeliberation(args) => {
+            let options = BenchmarkMicroDeliberationOptions {
+                suites: args.suites.into_iter().map(PathBuf::from).collect(),
+                worker: args.worker,
+                manifest: args.manifest,
+                model: args.model,
+                profile: args.profile.as_str().to_owned(),
+                context_size: args.context_size,
+                batch_size: args.batch_size,
+                ubatch_size: args.ubatch_size,
+                threads: args.threads,
+                out: args.out,
+                dry_run: args.dry_run,
+                allow_gpu: args.allow_gpu,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| BenchError::config(err.to_string()))?;
+            let _ = runtime.block_on(bench::run_benchmark_micro_deliberation(&options))?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+fn run_play_tetris(args: PlayTetrisArgs) -> Result<(), sidepull::tetris::TetrisError> {
+    let options = sidepull::tetris::PlayTetrisOptions {
+        agent: args.agent.into(),
+        url: args.url,
+        api: args.api.into(),
+        seed: args.seed,
+        max_pieces: args.max_pieces,
+        hints: args.hints,
+        rules: args.rules,
+        realtime: args.realtime,
+        start_level: args.start_level,
+        prune: args.prune,
+        compact: args.compact,
+        lookahead: args.lookahead,
+        movement: args.movement.into(),
+        tap_hz: args.tap_hz,
+        static_state: args.static_state,
+        dense_board: args.dense_board,
+        nes_delays: args.nes_delays,
+        pipeline: args.pipeline,
+        watch: args.watch,
+        delay: args.delay,
+        verbose: args.verbose,
+        trace: args.trace,
+        timeout_secs: args.timeout,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| sidepull::tetris::TetrisError::invalid(err.to_string()))?;
+    let result = runtime.block_on(sidepull::tetris::play_tetris(&options))?;
+    let rendered = serde_json::to_string(&result)
+        .map_err(|err| sidepull::tetris::TetrisError::invalid(format!("JSON error: {err}")))?;
+    println!("{rendered}");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     #[cfg(feature = "server")]
@@ -1171,6 +1568,29 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Command::Bench { command } = cli.command {
+        return match run_bench(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                if let Some(msg) = err.message() {
+                    eprintln!("error: {msg}");
+                } else if matches!(err, BenchError::Io(_)) {
+                    eprintln!("error: {err}");
+                }
+                ExitCode::from(err.exit_code())
+            }
+        };
+    }
+    #[cfg(feature = "server")]
+    if let Command::PlayTetris(args) = cli.command {
+        return match run_play_tetris(*args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(err.exit_code())
+            }
+        };
+    }
     let outcome = match cli.command {
         Command::Run(args) => run_decisions(args),
         #[cfg(feature = "server")]
@@ -1180,6 +1600,9 @@ fn main() -> ExitCode {
         #[cfg(feature = "server")]
         Command::Validate { .. } => unreachable!(),
         Command::Research { .. } => unreachable!(),
+        Command::Bench { .. } => unreachable!(),
+        #[cfg(feature = "server")]
+        Command::PlayTetris(_) => unreachable!(),
         Command::Semif(args) => run_semif(args),
         Command::Worker { command } => match command {
             WorkerCommand::Fetch(args) => run_worker_fetch(args),

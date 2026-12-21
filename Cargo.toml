@@ -70,6 +70,10 @@ name = "research_tools"
 path = "rust/tests/research_tools.rs"
 
 [[test]]
+name = "benchmarks"
+path = "rust/tests/benchmarks.rs"
+
+[[test]]
 name = "bundle_fetch"
 path = "rust/tests/bundle_fetch.rs"
 required-features = ["cli"]
