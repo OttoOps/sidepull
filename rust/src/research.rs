@@ -265,7 +265,7 @@ fn unix_now() -> f64 {
 }
 
 /// Format current UTC timestamp as `YYYYMMDDTHHMMSS` without external date crates.
-fn utc_timestamp_compact() -> String {
+pub(crate) fn utc_timestamp_compact() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -375,12 +375,12 @@ fn git_commit() -> Option<String> {
     (!commit.is_empty()).then_some(commit)
 }
 
-struct TempDirGuard {
+pub(crate) struct TempDirGuard {
     path: PathBuf,
 }
 
 impl TempDirGuard {
-    fn new(prefix: &str) -> Result<Self> {
+    pub(crate) fn new(prefix: &str) -> Result<Self> {
         let base = std::env::temp_dir()
             .canonicalize()
             .unwrap_or_else(|_| std::env::temp_dir());
@@ -389,7 +389,7 @@ impl TempDirGuard {
         Ok(Self { path })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -1840,14 +1840,14 @@ fn validate_snapshot_handshake(
     })
 }
 
-struct SnapshotWorkerClient {
+pub(crate) struct SnapshotWorkerClient {
     worker: Worker,
-    labels: Vec<Value>,
-    final_block: u64,
-    split_block: Option<u64>,
-    n_embd: u64,
-    model_sha256: String,
-    runtime_sha256: String,
+    pub(crate) labels: Vec<Value>,
+    pub(crate) final_block: u64,
+    pub(crate) split_block: Option<u64>,
+    pub(crate) n_embd: u64,
+    pub(crate) model_sha256: String,
+    pub(crate) runtime_sha256: String,
 }
 
 impl SnapshotWorkerClient {
@@ -1859,7 +1859,7 @@ impl SnapshotWorkerClient {
         }
     }
 
-    async fn start(
+    pub(crate) async fn start(
         bundle: &Path,
         model: &Path,
         profile: &str,
@@ -1959,7 +1959,7 @@ impl SnapshotWorkerClient {
         }
     }
 
-    async fn call(&mut self, request: Value) -> Result<Value> {
+    pub(crate) async fn call(&mut self, request: Value) -> Result<Value> {
         let req_type = request
             .get("type")
             .and_then(Value::as_str)
@@ -1999,7 +1999,7 @@ impl SnapshotWorkerClient {
         Ok(reply)
     }
 
-    async fn promote(&mut self, snapshot: &str, new_id: &str) -> Result<Value> {
+    pub(crate) async fn promote(&mut self, snapshot: &str, new_id: &str) -> Result<Value> {
         self.call(json!({
             "type": "promote",
             "snapshot_id": snapshot,
@@ -2145,7 +2145,7 @@ impl SnapshotWorkerClient {
         Ok((dir, hashes))
     }
 
-    async fn stop(self) {
+    pub(crate) async fn stop(self) {
         self.worker.stop().await;
     }
 }
