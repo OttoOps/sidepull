@@ -11,7 +11,7 @@ use sidepull::{
     },
     build_base::{self, BaseBuildOptions, MAX_JOBS, UPSTREAM_REPOSITORY},
     build_worker::{self, SystemCommandRunner, UPSTREAM_LLAMA_REVISION},
-    bundle, cache, compare,
+    bundle, cache, changelog, compare,
     competitors::{
         self, CompetitorError, CompetitorKevOptions, CompetitorLayaImportOptions,
         CompetitorSo1ImportOptions, So1Mode,
@@ -98,6 +98,9 @@ enum Command {
     #[cfg(feature = "server")]
     #[command(name = "play-tetris")]
     PlayTetris(Box<PlayTetrisArgs>),
+    /// Extract release notes for a single version from CHANGELOG.md.
+    #[command(name = "changelog-notes")]
+    ChangelogNotes(ChangelogNotesArgs),
 }
 
 #[derive(Args)]
@@ -379,6 +382,14 @@ struct EvictCacheArgs {
     /// One or more files or directories to advise the kernel to drop from page cache.
     #[arg(required = true)]
     paths: Vec<PathBuf>,
+}
+
+#[derive(Args)]
+struct ChangelogNotesArgs {
+    /// Path to CHANGELOG.md.
+    changelog: PathBuf,
+    /// Release version to extract, with or without a leading 'v'.
+    version: String,
 }
 
 #[derive(Args)]
@@ -1335,6 +1346,14 @@ fn run_evict_cache(args: EvictCacheArgs) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+fn run_changelog_notes(args: ChangelogNotesArgs) -> changelog::Result<()> {
+    let notes = changelog::extract_notes_from_file(&args.changelog, &args.version)?;
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(notes.as_bytes())?;
+    stdout.flush()?;
+    Ok(())
+}
+
 fn ensure_parent_dir(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -1773,6 +1792,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Command::ChangelogNotes(args) = cli.command {
+        return match run_changelog_notes(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let outcome = match cli.command {
         Command::Run(args) => run_decisions(args),
         #[cfg(feature = "server")]
@@ -1785,6 +1813,7 @@ fn main() -> ExitCode {
         Command::Bench { .. } => unreachable!(),
         #[cfg(feature = "server")]
         Command::PlayTetris(_) => unreachable!(),
+        Command::ChangelogNotes(_) => unreachable!(),
         Command::Semif(args) => run_semif(args),
         Command::Worker { command } => match command {
             WorkerCommand::Fetch(args) => run_worker_fetch(args),

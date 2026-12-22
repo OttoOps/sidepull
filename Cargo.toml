@@ -92,6 +92,11 @@ path = "rust/tests/cli_builder.rs"
 required-features = ["cli"]
 
 [[test]]
+name = "changelog"
+path = "rust/tests/changelog.rs"
+required-features = ["cli"]
+
+[[test]]
 name = "harness"
 path = "rust/tests/harness.rs"
 required-features = ["server"]

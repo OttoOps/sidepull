@@ -808,7 +808,7 @@ fn is_python_line_break(ch: char) -> bool {
     )
 }
 
-fn python_splitlines(text: &str) -> Vec<&str> {
+pub(crate) fn python_splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let bytes = text.as_bytes();
     let mut line_start = 0usize;
@@ -830,11 +830,11 @@ fn python_splitlines(text: &str) -> Vec<&str> {
     lines
 }
 
-fn is_python_whitespace(ch: char) -> bool {
+pub(crate) fn is_python_whitespace(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '\u{001C}'..='\u{001F}')
 }
 
-fn trim_python_whitespace(text: &str) -> &str {
+pub(crate) fn trim_python_whitespace(text: &str) -> &str {
     text.trim_matches(is_python_whitespace)
 }
 
