@@ -15,6 +15,7 @@ pub mod compare;
 pub mod competitors;
 mod compiler;
 mod error;
+pub mod evidence;
 #[doc(hidden)]
 pub mod fake_worker;
 #[cfg(feature = "fetch")]
@@ -90,6 +91,22 @@ struct Session {
     resident: Option<(String, u64)>,
 }
 
+#[derive(Clone, Copy)]
+enum Evaluation<'a> {
+    Ordinary,
+    Prepared(&'a PreparedDecision),
+    FirstTrue,
+}
+
+impl<'a> Evaluation<'a> {
+    fn handle(self) -> Option<&'a PreparedDecision> {
+        match self {
+            Self::Prepared(handle) => Some(handle),
+            _ => None,
+        }
+    }
+}
+
 pub struct Engine {
     config: NativeConfig,
     profile: Value,
@@ -108,7 +125,7 @@ impl Engine {
                 .map_err(|_| timeout())??;
         strict(
             &p,
-            "type protocol_version model_id model_name model_sha256 runtime_sha256 labels label_token_ids context_size batch_size ubatch_size threads max_questions batched_mode batched_context generated_tokens callbacks_enabled execution_mode prepared_capability prompt_version",
+            "type protocol_version model_id model_name model_sha256 runtime_sha256 labels label_token_ids context_size batch_size ubatch_size threads max_questions batched_mode batched_context generated_tokens callbacks_enabled execution_mode prepared_capability prompt_version first_true",
         )?;
         alphabet(&p)?;
         check(
@@ -127,6 +144,7 @@ impl Engine {
                 && p["execution_mode"] == "full"
                 && p["generated_tokens"] == 0
                 && p["callbacks_enabled"] == false
+                && (p.get("first_true").is_none() || (p["first_true"] == true && !config.batched))
                 && (p.get("prompt_version").is_none()
                     || (p["model_id"] == GLIMMER && p["prompt_version"] == GLIMMER_PROMPT_VERSION))
                 && (p.get("prepared_capability").is_none()
@@ -331,22 +349,24 @@ impl Engine {
         let state = render(&state, "body.state", false)?;
         let mut q = h.question.clone();
         q.id = id.to_owned();
-        self.run(&[q], &state, options, Some(h)).await
+        self.run(&[q], &state, options, Evaluation::Prepared(h))
+            .await
     }
 
     pub async fn decide(&self, request: Value, options: Options) -> Result<Value> {
-        self.bounds(&request)?;
-        let (state, qs) = decision(
-            &request,
-            alphabet(&self.profile)?,
-            self.config.max_questions,
-        )?;
+        let (state, qs) = self.compile(&request)?;
+        self.run(&qs, &state, options, Evaluation::Ordinary).await
+    }
+
+    fn compile(&self, request: &Value) -> Result<(String, Vec<Question>)> {
+        self.bounds(request)?;
+        let (state, qs) = decision(request, alphabet(&self.profile)?, self.config.max_questions)?;
         if let Some(model) = request.get("model")
             && model != &self.profile["model_id"]
         {
             return Err(unknown());
         }
-        self.run(&qs, &state, options, None).await
+        Ok((state, qs))
     }
 
     async fn run(
@@ -354,7 +374,7 @@ impl Engine {
         qs: &[Question],
         state: &str,
         options: Options,
-        h: Option<&PreparedDecision>,
+        evaluation: Evaluation<'_>,
     ) -> Result<Value> {
         if options.probe && !options.diagnostics {
             return Err(Error::new(
@@ -370,11 +390,11 @@ impl Engine {
             );
         }
         let mut slot = self.slot()?;
-        if let Some(handle) = h {
+        if let Some(handle) = evaluation.handle() {
             self.validate(handle)?
         }
         let mut s = slot.take().ok_or_else(unavailable)?;
-        let outcome = self.evaluate(&mut s, qs, state, options, h).await;
+        let outcome = self.evaluate(&mut s, qs, state, options, evaluation).await;
         if !outcome.as_ref().is_err_and(|e| e.fatal) {
             *slot = Some(s)
         } else {
@@ -389,9 +409,11 @@ impl Engine {
         qs: &[Question],
         state: &str,
         options: Options,
-        h: Option<&PreparedDecision>,
+        evaluation: Evaluation<'_>,
     ) -> Result<Value> {
-        let (mut body, raw) = self.pass(s, qs, state, options.diagnostics, h).await?;
+        let (mut body, raw) = self
+            .pass(s, qs, state, options.diagnostics, evaluation)
+            .await?;
         if options.diagnostics
             && let Some(cal) = &self.calibration
         {
@@ -404,7 +426,9 @@ impl Engine {
             }
             if !probes.is_empty() {
                 let (indices, reversed): (Vec<_>, Vec<_>) = probes.into_iter().unzip();
-                let (probe, rows) = self.pass(s, &reversed, state, true, None).await?;
+                let (probe, rows) = self
+                    .pass(s, &reversed, state, true, Evaluation::Ordinary)
+                    .await?;
                 body["usage"]["input_tokens"] = json!(
                     body["usage"]["input_tokens"]
                         .as_u64()
@@ -427,8 +451,10 @@ impl Engine {
         qs: &[Question],
         state: &str,
         diagnostics: bool,
-        h: Option<&PreparedDecision>,
+        evaluation: Evaluation<'_>,
     ) -> Result<(Value, Vec<Raw>)> {
+        let h = evaluation.handle();
+        let first_true = matches!(evaluation, Evaluation::FirstTrue);
         let rows: Vec<_> = qs
             .iter()
             .map(|q| {
@@ -440,7 +466,8 @@ impl Engine {
                 )
             })
             .collect();
-        let mut req = json!({"type": "evaluate", "questions": rows});
+        let mut req =
+            json!({"type": if first_true { "first_true" } else { "evaluate" }, "questions": rows});
         if let Some(handle) = h {
             req["prepared_id"] = json!(handle.identity)
         }
@@ -469,7 +496,7 @@ impl Engine {
         )?;
         let raw: Vec<Raw> =
             serde_json::from_value(r["questions"].clone()).map_err(|_| internal())?;
-        check(raw.len() == qs.len())?;
+        check(!raw.is_empty() && (raw.len() == qs.len() || first_true && raw.len() < qs.len()))?;
         let first = &raw[0];
         if let Some(handle) = h {
             let n = r["prefix_tokens"].as_u64().ok_or_else(internal)?;
@@ -494,18 +521,26 @@ impl Engine {
         let mut body =
             json!({"model": p["model_id"], "answers": {}, "usage": {"output_tokens": 0}});
         let mut tokens = 0u64;
-        for (q, row) in qs.iter().zip(&raw) {
+        for (index, (q, row)) in qs.iter().zip(&raw).enumerate() {
             check(
                 row.evaluation_mode == mode
                     && row.batch_sequences == if batch { qs.len() } else { 1 }
                     && (h.is_some()
                         || self.prompt_version() != GLIMMER_PROMPT_VERSION
-                        || row
-                            .reused_tokens
-                            .is_multiple_of(self.config.batch_size as u64))
+                        || row.reused_tokens == 0
+                        || row.reused_tokens >= 128
+                            && row
+                                .reused_tokens
+                                .is_multiple_of(self.config.batch_size as u64))
                     && (self.config.share_prefix || row.reused_tokens == 0),
             )?;
-            body["answers"][&q.id] = row.answer(q, p)?;
+            let answer = row.answer(q, p)?;
+            if first_true {
+                let hit = evidence::positive(answer["noul"].as_f64().ok_or_else(internal)?);
+                let must_stop = hit || index + 1 == qs.len();
+                check(must_stop == (index + 1 == raw.len()))?;
+            }
+            body["answers"][&q.id] = answer;
             tokens = tokens
                 .checked_add(row.processed_tokens)
                 .ok_or_else(internal)?;

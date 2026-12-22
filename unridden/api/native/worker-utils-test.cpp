@@ -56,6 +56,18 @@ int main() {
         check(unridden::rubric_prefix_tokens({}, prompt) == 0);
     }
     {
+        check(unridden::noul_true({0.0, 0.0}));
+        check(unridden::noul_true({1000.0, -1000.0}));
+        check(!unridden::noul_true({-1000.0, 1000.0}));
+        bool rejected = false;
+        try {
+            (void) unridden::noul_true({1.0, 0.0, 0.0});
+        } catch (const std::runtime_error &) {
+            rejected = true;
+        }
+        check(rejected);
+    }
+    {
         const auto probabilities = unridden::stable_softmax({0.0, std::log(3.0)});
         check(close(probabilities.at(0), 0.25));
         check(close(probabilities.at(1), 0.75));

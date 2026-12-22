@@ -65,6 +65,10 @@ malformed reply or provenance violation discards the v1 worker. Start a
 fresh engine and reprepare handles before accepting new work. An interrupted
 call can have run already. The engine never retries it automatically.
 
+Use [evidence policies](evidence.md) for passage presence, ranking or
+guardrail routing. `Engine::decide_with_evidence` accepts an explicit
+policy, and `Policy::resolve` works on saved answers without a worker.
+
 ## Opt in to a prepared question
 
 See the [complete embedded example](../rust/examples/embedded.rs). Run it

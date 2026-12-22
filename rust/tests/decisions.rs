@@ -1,4 +1,5 @@
 #![cfg(unix)]
+mod evidence;
 mod support;
 
 use serde_json::{Value, json};

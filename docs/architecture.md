@@ -167,6 +167,12 @@ matches what it asked for, including both hashes. `batched_mode` and
 `batched_context` are the worker's report of the mode it was started in; a
 sequential worker reports `false` and `0`.
 
+The host opts into additional handshake fields on the child process
+under [ADR 0025](adr/0025-glimmer-prefill.md). Only a sequential worker
+advertising `first_true: true` can accept the [presence operation](adr/0026-evidence-policies.md).
+It uses `type: "first_true"` and returns exactly the evaluated prefix.
+Ordinary `evaluate` calls still return every question.
+
 **Request.** One envelope per API request, carrying every compiled question:
 
 ```json
