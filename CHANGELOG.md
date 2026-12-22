@@ -11,6 +11,42 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/OttoOps/sidepull/compare/v0.8.0...v0.9.0) - 2026-12-22
+
+### Added
+
+- *(rust)* add bundle info and serve overrides
+- *(rust)* record build_worker.rs provenance
+- *(rust)* port changelog-notes to rust cli
+
+### Fixed
+
+- *(release)* preserve modes in archive verify
+- *(release)* normalize archive file modes
+- *(docker)* chmod example dirs 0755 and JSON 0644
+- *(docker)* set 0644 mode on example JSONs
+- *(rust)* harden v2 fields, store, serde guards
+- *(rust)* reject non-object calibration buckets
+- *(rust)* order worker hello logs and gate steering
+- *(rust)* prevent untrusted fixture worker lookup
+
+### Other
+
+- gate quick start recipe in subshell
+- use Rust CLI for Glimmer quick start
+- package default example JSONs in archives
+- address Phase 7b docs review findings
+- update gateway and harness docs for Rust
+- *(release)* ship full sidepull CLI in archives
+- record Phase 7b cutover in rust-migration
+- switch workflows and metal action to Rust
+- *(docker)* switch Dockerfile to Rust runtime
+- document phase 7b/7c cutover checklist
+- *(rust)* tighten Phase 6c review assertions
+- *(rust)* port v2 snapshots and coverage audit
+- *(rust)* port server parity and v1 contracts
+- *(rust)* remove Python deps from Rust tests
+
 ## [0.8.0](https://github.com/OttoOps/sidepull/compare/v0.7.0...v0.8.0) - 2026-12-22
 
 ### Added
