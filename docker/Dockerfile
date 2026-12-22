@@ -51,8 +51,8 @@ RUN ln -s sidepull-server /usr/local/bin/unridden-server
 
 WORKDIR /srv/sidepull
 COPY LICENSE NOTICE ./
-COPY unridden/examples/hello.json unridden/examples/api-v1-cases.json ./unridden/examples/
-COPY unridden/examples/usecases/guardrail-policy-gates.json \
+COPY --chmod=0644 unridden/examples/hello.json unridden/examples/api-v1-cases.json ./unridden/examples/
+COPY --chmod=0644 unridden/examples/usecases/guardrail-policy-gates.json \
      unridden/examples/usecases/candidate-span-and-date-extraction.json \
      unridden/examples/usecases/passage-rerank-and-line-search.json \
      ./unridden/examples/usecases/
