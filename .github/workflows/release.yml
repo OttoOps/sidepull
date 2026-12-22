@@ -86,20 +86,6 @@ jobs:
             echo "::error::tag ${RELEASE_TAG} does not match the Cargo.toml version ${VERSION} (expected v${VERSION})"
             exit 1
           fi
-      - name: The release notes come from CHANGELOG.md
-        if: github.event_name != 'pull_request'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 build --locked --features cli --bin sidepull
-          ./target/debug/sidepull changelog-notes CHANGELOG.md "$VERSION" > release-notes.md
-      - uses: actions/upload-artifact@v7
-        if: github.event_name != 'pull_request'
-        with:
-          name: release-notes
-          path: release-notes.md
-          if-no-files-found: error
 
   server:
     name: server (${{ matrix.target }})
@@ -126,19 +112,36 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       ARCHIVE: sidepull-server-${{ needs.version.outputs.version }}-${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: "14.0"
+      RUSTUP_TOOLCHAIN: "1.95.0"
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - run: .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
+      - name: Install mold linker
+        if: matrix.target != 'aarch64-apple-darwin'
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - name: Configure mold linker
+        if: matrix.target != 'aarch64-apple-darwin'
+        run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - if: matrix.target == 'aarch64-apple-darwin'
+        uses: ./.github/actions/macos-cross
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dist-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
       - if: matrix.target != 'aarch64-apple-darwin'
         run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server,cli --bin sidepull --bin sidepull-server
       - if: matrix.target == 'aarch64-apple-darwin'
-        uses: ./.github/actions/macos-cross
-      - if: matrix.target == 'aarch64-apple-darwin'
-        env:
-          RUSTUP_TOOLCHAIN: 1.95.0
         run: cargo-zigbuild zigbuild --profile dist --locked --target "$TARGET" --features server,cli --bin sidepull --bin sidepull-server
+      - name: Verify mold linked the binaries
+        if: matrix.target != 'aarch64-apple-darwin'
+        run: |
+          for name in sidepull sidepull-server; do
+            comment=$(readelf -p .comment "target/$TARGET/dist/$name")
+            printf '%s:\n%s\n' "$name" "$comment"
+            grep -q 'mold ' <<< "$comment"
+          done
       - name: Check what Linux compiled for macOS
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
@@ -152,6 +155,16 @@ jobs:
           "target/$TARGET/dist/sidepull" gateway --help >/dev/null
           "target/$TARGET/dist/sidepull" serve --help >/dev/null
           "target/$TARGET/dist/sidepull" bundle info --version "$VERSION" >/dev/null
+      - name: The release notes come from CHANGELOG.md
+        if: matrix.target != 'aarch64-apple-darwin' && github.event_name != 'pull_request'
+        run: |
+          "target/$TARGET/dist/sidepull" changelog-notes CHANGELOG.md "$VERSION" > release-notes.md
+      - uses: actions/upload-artifact@v7
+        if: matrix.target != 'aarch64-apple-darwin' && github.event_name != 'pull_request'
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
       - name: macOS signing happens on tags
         if: matrix.target == 'aarch64-apple-darwin' && github.event_name == 'pull_request'
         run: echo "::notice title=macOS signing skipped::$ARCHIVE holds unsigned binaries. The sign-macos job signs and notarizes them on v* tags only, in the release environment."
@@ -619,7 +632,7 @@ jobs:
       # is what `worker fetch` checks a download against.
       - name: Write SHA256SUMS
         working-directory: dist
-        run: sha256sum -- *.tar.gz > SHA256SUMS
+        run: printf '%s\0' *.tar.gz | xargs -0 -P4 -n1 sha256sum | LC_ALL=C sort -k2 > SHA256SUMS
 
       # Signs the tarballs with GitHub's own build provenance, which
       # `gh attestation verify` checks. v4 is the current major.
@@ -641,8 +654,8 @@ jobs:
 
   docker:
     name: docker (cuda13)
-    needs: bundle
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    needs: [version, server, bundle]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.version.result == 'success' && needs.server.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -654,6 +667,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: bundle-worker-cuda13
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: server-x86_64-unknown-linux-gnu
           path: dist
 
       - name: Resolve version
@@ -670,6 +688,17 @@ jobs:
             exit 1
           fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Unpack prebuilt Linux binaries
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          archive="dist/sidepull-server-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          stem="sidepull-server-${VERSION}-x86_64-unknown-linux-gnu"
+          mkdir -p dist/prebuilt-bin
+          tar -xzf "$archive" -C dist/prebuilt-bin --strip-components=1 \
+            "$stem/sidepull" "$stem/sidepull-server"
+          rm -f "$archive"
 
       - name: Image name
         id: image
@@ -691,6 +720,8 @@ jobs:
           file: docker/Dockerfile
           load: true
           build-args: |
+            BINARY_STAGE=prebuilt
+            PREBUILT_BIN_DIR=dist/prebuilt-bin
             BUNDLE=dist/unridden-worker-${{ steps.version.outputs.version }}-linux-x64-cuda13.tar.gz
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.version }}-cuda13
