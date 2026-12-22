@@ -786,6 +786,8 @@ int main(int argc, char ** argv) {
             : std::vector<llama_token>{};
         if (supports_rubric) hello["prepared_capability"] = "rubric-prefix-v1";
         if (extended && is_muse_glimmer) hello["prompt_version"] = prompt_version;
+        const bool supports_first_true = extended && !config.batched;
+        if (supports_first_true) hello["first_true"] = true;
         std::string resident_id;
         std::vector<llama_token> resident;
         auto clear_resident = [&]() {
@@ -801,6 +803,7 @@ int main(int argc, char ** argv) {
             std::string correlation_id = "unknown";
             std::vector<prepared_question> questions;
             std::string prepared_id;
+            bool first_true = false;
             try {
                 const json request = json::parse(line);
                 correlation_id = request.at("id").get<std::string>();
@@ -818,7 +821,10 @@ int main(int argc, char ** argv) {
                         continue;
                     }
                 }
-                if (correlation_id.empty() || request.at("type") != "evaluate") {
+                first_true = request.at("type") == "first_true";
+                if (correlation_id.empty() || (first_true
+                        ? !supports_first_true || !prepared_id.empty()
+                        : request.at("type") != "evaluate")) {
                     throw std::runtime_error("Invalid request envelope");
                 }
                 const auto & rows = request.at("questions");
@@ -832,6 +838,9 @@ int main(int argc, char ** argv) {
                         row, vocab, templates.get(), labels, token_ids,
                         config.context, is_muse_glimmer, alignment, prompt_version,
                         !prepared_id.empty(), answer_suffix);
+                    if (first_true && prepared.labels.size() != 2) {
+                        throw std::runtime_error("Expected binary questions for first_true");
+                    }
                     if (!ids.insert(prepared.id).second) {
                         throw std::runtime_error("Duplicate question id");
                     }
@@ -890,6 +899,8 @@ int main(int argc, char ** argv) {
                     results.push_back(evaluate_question(
                         context.get(), vocab, question, config.batch,
                         reuse_mode, cached_prefix));
+                    if (first_true && unridden::noul_true(
+                            results.back().at("label_logits").get<std::vector<double>>())) break;
                 }
             }
             json response = {

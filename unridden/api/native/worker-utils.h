@@ -77,6 +77,11 @@ inline std::vector<double> stable_softmax(const std::vector<double> & logits) {
     return probabilities;
 }
 
+inline bool noul_true(const std::vector<double> & logits) {
+    if (logits.size() != 2) throw std::runtime_error("Expected a binary question");
+    return stable_softmax(logits).front() >= 0.5;
+}
+
 inline vocabulary_summary summarize_vocabulary(
         const std::vector<double> & logits,
         const std::vector<int> & allowed_token_ids) {

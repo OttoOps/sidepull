@@ -210,6 +210,18 @@ Limits: Choice takes 2 to 255 options at the wire boundary and is then rejected
 above the backend's validated label capacity (26); Score takes 2 to 10 levels;
 Noul needs instructions or a true/false rubric. `output_tokens` is always 0.
 
+### Combine answers in code
+
+Use [evidence policies](docs/evidence.md) with `sidepull run --evidence`
+or Rust's `Engine::decide_with_evidence`. Presence stops at the first
+qualifying passage. Ranking keeps every score. Guardrails combine six
+hazard checks with a caller-owned permission check. You can also replay
+saved answers with `sidepull evidence` without loading a model.
+
+Rebuild the worker for early stopping and [reproducible Glimmer prefill](docs/adr/0025-glimmer-prefill.md).
+The template date is fixed at `2026-12-21`. Include any date the task
+depends on in the state.
+
 ## How it works
 
 ![A request is compiled into one prompt per question, the worker prefills it and reads the last-position logits at the A, B, C label tokens only, and a softmax over those labels becomes a Choice, Score or Noul answer](docs/images/decision-readout.svg)

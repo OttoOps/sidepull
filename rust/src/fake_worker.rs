@@ -286,6 +286,9 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
             return Err("missing extension negotiation".into());
         }
         hello.insert("prompt_version".into(), json!(version));
+        if !batched {
+            hello.insert("first_true".into(), json!(true));
+        }
     }
     if has_flag(args, "--prepared-rubric") && model == crate::GLIMMER {
         hello.insert("prepared_capability".into(), json!(crate::CAPABILITY));
@@ -616,7 +619,12 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                     row_obj.insert(k.clone(), v.clone());
                 }
             }
+            let hit = row["label_logits"][0].as_f64() >= row["label_logits"][1].as_f64();
             q_rows.push(row);
+            if req_type == "first_true" && ((hit && fault != "ignore-stop") || fault == "truncate")
+            {
+                break;
+            }
         }
 
         match fault {

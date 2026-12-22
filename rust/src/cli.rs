@@ -16,6 +16,7 @@ use sidepull::{
         self, CompetitorError, CompetitorKevOptions, CompetitorLayaImportOptions,
         CompetitorSo1ImportOptions, So1Mode,
     },
+    evidence::{self, Policy},
     fetch::{
         self, FetchOptions, RELEASE_REPOSITORY, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG,
         default_output,
@@ -49,6 +50,15 @@ struct Cli {
 enum Command {
     /// Evaluate JSON or JSONL decision requests into JSONL.
     Run(RunArgs),
+    /// Apply evidence policies to saved answers without loading a worker.
+    Evidence {
+        /// JSON or JSONL rows with evidence and answers.
+        #[arg(long)]
+        input: PathBuf,
+        /// Write one resolution per line to a new file.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Serve the Sidepull HTTP/UDS API.
     #[cfg(feature = "server")]
     Serve(Box<sidepull::server::ServerArgs>),
@@ -111,6 +121,9 @@ struct RunArgs {
     /// Output JSONL file; must not already exist.
     #[arg(long)]
     output: PathBuf,
+    /// Read envelopes containing a decision request and a host-side evidence policy.
+    #[arg(long)]
+    evidence: bool,
     /// Include per-question diagnostics in responses.
     #[arg(long)]
     diagnostics: bool,
@@ -1071,7 +1084,12 @@ struct PlayTetrisArgs {
     timeout: f64,
 }
 
-fn load_requests(path: &Path) -> Result<Vec<Value>, String> {
+fn load_rows(path: &Path, evidence_mode: bool) -> Result<Vec<Value>, String> {
+    let parse = if evidence_mode {
+        evidence::parse_json
+    } else {
+        semif::parse_strict_json
+    };
     let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
     let is_jsonl = path
         .extension()
@@ -1083,11 +1101,11 @@ fn load_requests(path: &Path) -> Result<Vec<Value>, String> {
             if line.trim().is_empty() {
                 continue;
             }
-            items.push(semif::parse_strict_json(line)?);
+            items.push(parse(line)?);
         }
         items
     } else {
-        match semif::parse_strict_json(&text)? {
+        match parse(&text)? {
             Value::Array(items) => items,
             other => vec![other],
         }
@@ -1095,10 +1113,31 @@ fn load_requests(path: &Path) -> Result<Vec<Value>, String> {
     if raw.is_empty() {
         return Err("input contains no requests".to_owned());
     }
-    for item in &raw {
-        semif::validate_decision_request(item).map_err(|err| err.to_string())?;
-    }
     Ok(raw)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceRequest {
+    request: Value,
+    evidence: Policy,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replay {
+    answers: Value,
+    evidence: Policy,
+}
+
+fn run_evidence(input: &Path, output: &Path) -> Result<(), String> {
+    let mut results = Vec::new();
+    for row in load_rows(input, true)? {
+        let Replay { answers, evidence } =
+            serde_json::from_value(row).map_err(|e| e.to_string())?;
+        results.push(evidence.resolve(&answers).map_err(|e| e.to_string())?);
+    }
+    write_responses(output, &results)
 }
 
 fn write_responses(path: &Path, responses: &[Value]) -> Result<(), String> {
@@ -1139,7 +1178,22 @@ fn run_decisions(args: RunArgs) -> Result<(), String> {
     if fs::symlink_metadata(&args.output).is_ok() {
         return Err("output exists; choose a new file".to_owned());
     }
-    let requests = load_requests(&args.input)?;
+    let mut requests = Vec::new();
+    for row in load_rows(&args.input, args.evidence)? {
+        let (request, policy) = if args.evidence {
+            let EvidenceRequest { request, evidence } =
+                serde_json::from_value(row).map_err(|e| e.to_string())?;
+            if args.batched && matches!(evidence, Policy::Presence { .. }) {
+                return Err("presence requires sequential evaluation".to_owned());
+            }
+            evidence.validate(&request).map_err(|e| e.to_string())?;
+            (request, Some(evidence))
+        } else {
+            (row, None)
+        };
+        semif::validate_decision_request(&request).map_err(|err| err.to_string())?;
+        requests.push((request, policy));
+    }
     let config = NativeConfig {
         manifest: args.manifest,
         worker: args.worker,
@@ -1171,11 +1225,12 @@ fn run_decisions(args: RunArgs) -> Result<(), String> {
         let engine = Engine::start(config).await.map_err(|err| err.to_string())?;
         let mut out = Vec::with_capacity(requests.len());
         let outcome: Result<(), String> = async {
-            for request in requests {
-                let response = engine
-                    .decide(request, options)
-                    .await
-                    .map_err(|err| err.to_string())?;
+            for (request, policy) in requests {
+                let response = match policy {
+                    Some(policy) => engine.decide_with_evidence(request, &policy, options).await,
+                    None => engine.decide(request, options).await,
+                }
+                .map_err(|err| err.to_string())?;
                 out.push(response);
             }
             Ok(())
@@ -1874,6 +1929,7 @@ fn main() -> ExitCode {
     }
     let outcome = match cli.command {
         Command::Run(args) => run_decisions(args),
+        Command::Evidence { input, output } => run_evidence(&input, &output),
         #[cfg(feature = "server")]
         Command::Serve(args) => run_serve(*args),
         #[cfg(feature = "server")]
