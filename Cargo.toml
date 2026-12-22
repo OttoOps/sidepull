@@ -101,6 +101,16 @@ name = "validate"
 path = "rust/tests/validate.rs"
 required-features = ["server"]
 
+[[test]]
+name = "parity_server"
+path = "rust/tests/parity_server.rs"
+required-features = ["server"]
+
+[[test]]
+name = "api_contracts"
+path = "rust/tests/api_contracts.rs"
+required-features = ["server"]
+
 [dependencies]
 base64 = "0.22"
 axum = {version = "0.8", optional = true}
