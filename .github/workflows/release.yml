@@ -713,7 +713,7 @@ jobs:
         with:
           context: .
           file: docker/Dockerfile
-          push: true
+          load: true
           build-args: |
             BUNDLE=dist/unridden-worker-${{ steps.version.outputs.version }}-linux-x64-cuda13.tar.gz
           tags: |
@@ -721,3 +721,17 @@ jobs:
             ${{ steps.image.outputs.name }}:latest-cuda13
             ${{ steps.image.outputs.legacy }}:${{ steps.version.outputs.version }}-cuda13
             ${{ steps.image.outputs.legacy }}:latest-cuda13
+
+      # ghcr.io can lose a layer while it is being uploaded ("unknown blob"). A
+      # second push sends only the layers that are missing.
+      - name: Push the image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          LEGACY: ${{ steps.image.outputs.legacy }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for tag in "$VERSION-cuda13" latest-cuda13; do
+            for image in "$IMAGE" "$LEGACY"; do
+              .github/scripts/retry.sh docker push "$image:$tag"
+            done
+          done
