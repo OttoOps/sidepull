@@ -21,6 +21,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/actions/macos-cross/**
+      - .github/scripts/publish-release.sh
       - .github/scripts/retry.sh
       - .github/scripts/verify-server-archive.sh
       - Cargo.toml
@@ -92,7 +93,13 @@ jobs:
         run: |
           .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
           cargo +1.95.0 build --locked --features cli --bin sidepull
-          ./target/debug/sidepull changelog-notes CHANGELOG.md "$VERSION" > /dev/null
+          ./target/debug/sidepull changelog-notes CHANGELOG.md "$VERSION" > release-notes.md
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
 
   server:
     name: server (${{ matrix.target }})
@@ -620,48 +627,17 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
 
-      # The tag may have moved or gone since this run started, so this step and
-      # the upload act only while it still names the commit the bundles came
-      # from. A pushed tag has no release yet; create one from the changelog
-      # section for that version so the assets have somewhere to land. An
-      # existing release (a dispatch rerun, or one made by hand) is left as it is.
-      - name: Ensure the release exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          tag="${{ steps.version.outputs.tag }}"
-          live="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${tag}" --jq .sha)"
-          if [ "${live}" != "${GITHUB_SHA}" ]; then
-            echo "::error::${tag} now names ${live}, not ${GITHUB_SHA}"
-            exit 1
-          fi
-          if gh release view "$tag" >/dev/null 2>&1; then
-            exit 0
-          fi
-          .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 build --locked --features cli --bin sidepull
-          version="${tag#v}"
-          if ! ./target/debug/sidepull changelog-notes CHANGELOG.md "$version" > notes.md; then
-            echo "No CHANGELOG section for ${version}; using generated notes"
-            gh release create "$tag" --verify-tag --title "Sidepull ${version}" --generate-notes
-          else
-            gh release create "$tag" --verify-tag --title "Sidepull ${version}" --notes-file notes.md
-          fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
 
-      - name: Upload to the release
+      # Nobody can see the release until every file is on it. Rerun this job if
+      # it fails part way: it carries on with the same draft.
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          tag="${{ steps.version.outputs.tag }}"
-          live="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${tag}" --jq .sha)"
-          if [ "${live}" != "${GITHUB_SHA}" ]; then
-            echo "::error::${tag} now names ${live}, not ${GITHUB_SHA}"
-            exit 1
-          fi
-          gh release upload "${tag}" \
-            dist/*.tar.gz dist/SHA256SUMS --clobber
+          TAG: ${{ steps.version.outputs.tag }}
+        run: .github/scripts/publish-release.sh "$TAG" release-notes.md dist
 
   docker:
     name: docker (cuda13)
