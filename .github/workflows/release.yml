@@ -20,6 +20,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/actions/macos-cross/**
+      - .github/scripts/verify-server-archive.sh
       - Cargo.toml
       - Cargo.lock
       - rust/**
@@ -109,8 +111,9 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-24.04
+          # Compiled on Linux, so a Mac only signs and runs it (ADR 0023).
           - target: aarch64-apple-darwin
-            os: macos-15
+            os: ubuntu-24.04-arm
     defaults:
       run:
         shell: bash
@@ -124,8 +127,21 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
-      - run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server,cli --bin sidepull --bin sidepull-server
+      - if: matrix.target != 'aarch64-apple-darwin'
+        run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server,cli --bin sidepull --bin sidepull-server
+      - if: matrix.target == 'aarch64-apple-darwin'
+        uses: ./.github/actions/macos-cross
+      - if: matrix.target == 'aarch64-apple-darwin'
+        env:
+          RUSTUP_TOOLCHAIN: 1.95.0
+        run: cargo-zigbuild zigbuild --profile dist --locked --target "$TARGET" --features server,cli --bin sidepull --bin sidepull-server
+      - name: Check what Linux compiled for macOS
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          rustup component add llvm-tools --toolchain 1.95.0
+          .github/actions/macos-cross/check.sh "target/$TARGET/dist" sidepull sidepull-server
       - name: The binaries run and report the version
+        if: matrix.target != 'aarch64-apple-darwin'
         run: |
           test "$("target/$TARGET/dist/sidepull-server" --version)" = "sidepull-server $VERSION"
           test "$("target/$TARGET/dist/sidepull" --version)" = "sidepull $VERSION"
@@ -133,7 +149,7 @@ jobs:
           "target/$TARGET/dist/sidepull" serve --help >/dev/null
           "target/$TARGET/dist/sidepull" bundle info --version "$VERSION" >/dev/null
       - name: macOS signing happens on tags
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        if: matrix.target == 'aarch64-apple-darwin' && github.event_name == 'pull_request'
         run: echo "::notice title=macOS signing skipped::$ARCHIVE holds unsigned binaries. The sign-macos job signs and notarizes them on v* tags only, in the release environment."
       - name: Package
         env:
@@ -166,83 +182,37 @@ jobs:
           ln -s sidepull-server "dist/$ARCHIVE/unridden-server"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
       - name: Verify the extracted archive
-        run: |
-          verify_dir="$RUNNER_TEMP/verify-$ARCHIVE"
-          rm -rf "$verify_dir"
-          mkdir -p "$verify_dir"
-          tar -C "$verify_dir" -xzpf "dist/$ARCHIVE.tar.gz"
-          extracted="$verify_dir/$ARCHIVE"
-          mode_of() {
-            if stat -c '%a' "$1" >/dev/null 2>&1; then
-              stat -c '%a' "$1"
-            else
-              stat -f '%Lp' "$1"
-            fi
-          }
-          test -L "$extracted/unridden-server"
-          test "$(readlink "$extracted/unridden-server")" = "sidepull-server"
-          for path in \
-            "$extracted" \
-            "$extracted/unridden" \
-            "$extracted/unridden/examples" \
-            "$extracted/unridden/examples/usecases" \
-            "$extracted/sidepull" \
-            "$extracted/sidepull-server"; do
-            got=$(mode_of "$path")
-            test "$got" = "755" || { echo "expected 755 on $path, got $got"; exit 1; }
-          done
-          for path in \
-            "$extracted/README.md" \
-            "$extracted/LICENSE" \
-            "$extracted/NOTICE" \
-            "$extracted/CHANGELOG.md" \
-            "$extracted/unridden/examples/hello.json" \
-            "$extracted/unridden/examples/api-v1-cases.json" \
-            "$extracted/unridden/examples/usecases/guardrail-policy-gates.json" \
-            "$extracted/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
-            "$extracted/unridden/examples/usecases/passage-rerank-and-line-search.json"; do
-            got=$(mode_of "$path")
-            test "$got" = "644" || { echo "expected 644 on $path, got $got"; exit 1; }
-          done
-          test "$("$extracted/sidepull-server" --version)" = "sidepull-server $VERSION"
-          test "$("$extracted/unridden-server" --version)" = "sidepull-server $VERSION"
-          test "$("$extracted/sidepull" --version)" = "sidepull $VERSION"
-          "$extracted/sidepull" gateway --help >/dev/null
-          "$extracted/sidepull" serve --help >/dev/null
-          "$extracted/sidepull" bundle info --version "$VERSION" >/dev/null
-          (
-            cd "$extracted"
-            for f in \
-              unridden/examples/hello.json \
-              unridden/examples/api-v1-cases.json \
-              unridden/examples/usecases/guardrail-policy-gates.json \
-              unridden/examples/usecases/candidate-span-and-date-extraction.json \
-              unridden/examples/usecases/passage-rerank-and-line-search.json; do
-              test -f "$f"
-            done
-            if out=$(./sidepull validate harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 1 2>&1); then
-              echo "expected connection failure from validate harness"; exit 1
-            fi
-            printf "%s\n" "$out" | grep -q "Connection refused"
-            if out=$(./sidepull validate harness-automatic --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
-              echo "expected connection failure from validate harness-automatic"; exit 1
-            fi
-            printf "%s\n" "$out" | grep -q "Connection refused"
-            if out=$(./sidepull bench harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 10 --output "$verify_dir/bench.json" 2>&1); then
-              echo "expected connection failure from bench harness"; exit 1
-            fi
-            printf "%s\n" "$out" | grep -q "Connection refused"
-            if out=$(./sidepull validate harness --hello "$verify_dir/nonexistent.json" --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
-              echo "expected missing --hello error"; exit 1
-            fi
-            printf "%s\n" "$out" | grep -q "cannot read .*nonexistent.json"
-          )
-          rm -rf "$verify_dir"
+        if: matrix.target != 'aarch64-apple-darwin'
+        run: .github/scripts/verify-server-archive.sh "dist/$ARCHIVE.tar.gz" "$VERSION"
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ (runner.os == 'macOS' && github.event_name != 'pull_request') && 'unsigned-' || '' }}server-${{ matrix.target }}
+          name: ${{ (matrix.target == 'aarch64-apple-darwin' && github.event_name != 'pull_request') && 'unsigned-' || '' }}server-${{ matrix.target }}
           path: dist/${{ env.ARCHIVE }}.tar.gz
           if-no-files-found: error
+
+  # The server job can't run what it compiled for macOS. On a tag, sign-macos
+  # makes these checks on the signed archive.
+  verify-macos:
+    name: verify (aarch64-apple-darwin)
+    if: github.event_name == 'pull_request'
+    needs: [version, server]
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: server-aarch64-apple-darwin
+          path: dist
+      - name: Verify the extracted archive
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: .github/scripts/verify-server-archive.sh "dist/sidepull-server-$VERSION-aarch64-apple-darwin.tar.gz" "$VERSION"
 
   sign-macos:
     name: sign (${{ matrix.target }})
