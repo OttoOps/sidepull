@@ -23,7 +23,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           token: ${{ steps.token.outputs.token }}
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        run: |
+          .github/scripts/retry.sh rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
       - uses: taiki-e/install-action@v2
         with:
           tool: release-plz@0.4
@@ -55,7 +58,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           token: ${{ steps.token.outputs.token }}
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        run: |
+          .github/scripts/retry.sh rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
       - uses: taiki-e/install-action@v2
         with:
           tool: release-plz@0.4
