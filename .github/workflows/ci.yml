@@ -34,14 +34,23 @@ jobs:
         run: PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py
 
   rust:
-    name: Rust library and CLI
+    name: Rust (${{ matrix.part }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, default features, all features]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
       - run: .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
-      - run: cargo +1.95.0 fmt --check
-      - run: cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
+      - if: matrix.part == 'lint'
+        run: cargo +1.95.0 fmt --check
+      - if: matrix.part == 'lint'
+        run: cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
       - name: Check lean CLI feature boundary
+        if: matrix.part == 'lint'
         run: |
           cargo +1.95.0 check --locked --features cli
           tree="$(cargo +1.95.0 tree --locked --features cli -e normal)"
@@ -50,10 +59,14 @@ jobs:
             echo "$tree"
             exit 1
           fi
-      - run: cargo +1.95.0 test --locked
-      - run: cargo +1.95.0 test --locked --all-features
-      - run: cargo +1.95.0 build --locked --features server --bins --examples
+      - if: matrix.part == 'default features'
+        run: cargo +1.95.0 test --locked
+      - if: matrix.part == 'all features'
+        run: cargo +1.95.0 test --locked --all-features
+      - if: matrix.part == 'default features'
+        run: cargo +1.95.0 build --locked --features server --bins --examples
       - name: Rust CLI fixture parity check
+        if: matrix.part == 'default features'
         run: |
           cargo +1.95.0 build --locked --features server,cli --bin sidepull --bin sidepull-fixture-worker
           ./target/debug/sidepull validate parity --fixture
