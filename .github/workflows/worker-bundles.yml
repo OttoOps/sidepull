@@ -1,0 +1,220 @@
+name: Worker bundles
+
+# Builds the Linux worker bundles. release.yml calls this with a tag and
+# publishes what it uploads. On main it runs without one, to fill the compiler
+# caches: a cold CUDA compile takes up to two hours, and a tag can read caches
+# saved on main but none saved on another tag (ADR 0022).
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "release tag to pack for; uploads nothing when empty"
+        type: string
+        required: true
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/worker-bundles.yml
+      - rust/src/build_base.rs
+      - rust/src/build_worker.rs
+      - unridden/api/native/patches/gemma4-layer-range.patch
+  # GitHub drops a cache nobody has read for seven days. A restore counts as a
+  # read, and a cache that was evicted anyway is filled again here.
+  schedule:
+    - cron: "23 5 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# On main a newer push replaces a compile that is still running for an older
+# one. A release run is never cancelled.
+concurrency:
+  group: worker-bundles-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+env:
+  # CUDA bundles cover Ampere (80, 86), Ada (89), Hopper (90) and Blackwell
+  # (100, 120). Results can differ from the native single-architecture builds
+  # used for the measurements in docs/results.
+  CUDA_ARCHITECTURES: "80;86;89;90;100;120"
+  CCACHE_DIR: /tmp/ccache
+  CCACHE_MAXSIZE: 1G
+
+jobs:
+  bundle:
+    name: ${{ matrix.kind }} (${{ matrix.flavor }})
+    runs-on: ubuntu-24.04
+    # llama.cpp's own ubuntu-cuda release job builds CUDA on a plain
+    # ubuntu-24.04 runner inside the devel container, with no GPU present.
+    # The cpu flavor runs in plain ubuntu:24.04 rather than bare on the runner,
+    # so all three bundles are built against the same glibc 2.39 floor and the
+    # container field is never empty. The digest is part of the ccache key, which
+    # covers what ccache does not hash: the assembler and the programs nvcc runs.
+    container: ${{ matrix.container }}
+    # Compiling ggml's CUDA kernels for six architectures is the slowest step.
+    # Cap the job at half the 360 minutes used upstream.
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # `snapshot-worker` is the experimental /v2 snapshot worker (ADR 0006). It
+      # links llama.cpp with gemma4-layer-range.patch applied, so it builds its
+      # own patched base in its own job: the v1 bundles never wait on it and a
+      # patch that stops applying cannot block them. CUDA only; the snapshot
+      # profile was only ever qualified on a GPU.
+      matrix:
+        include:
+          - kind: worker
+            flavor: cuda13
+            container: nvidia/cuda:13.4.1-devel-ubuntu24.04@sha256:a3f014424ccc86cf66c84d700d2896491424205dd9457e3116ed4f0e96381311
+            cuda: true
+          - kind: worker
+            flavor: cuda12
+            container: nvidia/cuda:12.8.2-devel-ubuntu24.04@sha256:7fc48a36965c6d0e5c9717dd899b2851cabb2dfef43d95dd12046a2d40bdc90f
+            cuda: true
+          - kind: worker
+            flavor: cpu
+            container: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+            cuda: false
+          - kind: snapshot-worker
+            flavor: cuda13
+            container: nvidia/cuda:13.4.1-devel-ubuntu24.04@sha256:a3f014424ccc86cf66c84d700d2896491424205dd9457e3116ed4f0e96381311
+            cuda: true
+          - kind: snapshot-worker
+            flavor: cuda12
+            container: nvidia/cuda:12.8.2-devel-ubuntu24.04@sha256:7fc48a36965c6d0e5c9717dd899b2851cabb2dfef43d95dd12046a2d40bdc90f
+            cuda: true
+    steps:
+      # The containers ship no git, and actions/checkout needs one to create a
+      # real repository. actions/cache compresses with zstd when it finds it.
+      # --no-upgrade keeps the compiler the pinned CUDA image came with.
+      - name: Install container dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends --no-upgrade \
+            git build-essential cmake ca-certificates curl patch zstd ccache
+
+      - uses: actions/checkout@v5
+
+      # checkout runs as the host user and in-container steps run as root, so
+      # git refuses to touch a repository it does not own.
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Resolve version
+        id: version
+        if: inputs.tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::not a release tag: ${TAG}"
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${TAG}" ]; then
+            echo "::error::run on the tag: gh workflow run release.yml --ref ${TAG} -f tag=${TAG}"
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust and build sidepull CLI
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain 1.95.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" +1.95.0 build --locked --release --features cli --bin sidepull
+
+      # ggml compiles through ccache whenever it is installed. ccache hashes the
+      # sources, flags and compiler of every file, so this key only has to
+      # change when the cache should be filled again. There are no restore-keys:
+      # a cache never crosses from one image or llama.cpp pin to the next.
+      - name: Name the compiler cache
+        id: ccache
+        shell: bash
+        env:
+          CONTAINER: ${{ matrix.container }}
+        run: |
+          {
+            echo "$CONTAINER $CUDA_ARCHITECTURES"
+            dpkg-query -W binutils ccache cmake g++-13 libc6-dev libstdc++-13-dev
+            sha256sum rust/src/build_base.rs rust/src/build_worker.rs \
+              unridden/api/native/patches/gemma4-layer-range.patch
+          } | tee "$RUNNER_TEMP/ccache-key"
+          digest="$(sha256sum "$RUNNER_TEMP/ccache-key" | cut -c1-32)"
+          echo "key=ccache-${{ matrix.kind }}-${{ matrix.flavor }}-${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the compiler cache
+        id: restore
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.ccache.outputs.key }}
+          path: /tmp/ccache
+
+      # GGML_NATIVE=OFF keeps the build machine's -march out of the published
+      # libraries. The CUDA flavors also copy libcudart/libcublas/libcublasLt
+      # out of the container into the bundle, so a user needs only the driver.
+      - name: Build the llama.cpp base runtime
+        shell: bash
+        run: |
+          args=(--out build/llama-base --no-native)
+          if [ "${{ matrix.cuda }}" = "true" ]; then
+            args+=(--cuda --cuda-architectures "${CUDA_ARCHITECTURES}")
+          fi
+          if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
+            args+=(--patch unridden/api/native/patches/gemma4-layer-range.patch)
+          fi
+          ccache --zero-stats
+          ./target/release/sidepull worker build-base "${args[@]}"
+          ccache --show-stats
+
+      - name: Save the compiler cache
+        if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          key: ${{ steps.ccache.outputs.key }}
+          path: /tmp/ccache
+
+      # The devel container has no NVIDIA driver. libggml-cuda's NEEDED entry
+      # is libcuda.so.1, and the linker resolves a shared library's undefined
+      # symbols when it links the worker, so it must find that soname. The
+      # toolkit ships only an unversioned stub, libcuda.so; a symlink under
+      # the soname plus -rpath-link (a link-time search path, recorded nowhere
+      # in the executable) lets the link finish. At runtime the real driver
+      # library provides the symbols.
+      - name: Build the worker bundle
+        shell: bash
+        run: |
+          if [ "${{ matrix.cuda }}" = "true" ]; then
+            stubs=/usr/local/cuda/lib64/stubs
+            [ -e "$stubs/libcuda.so.1" ] || ln -s libcuda.so "$stubs/libcuda.so.1"
+            export LDFLAGS="-Wl,-rpath-link,$stubs"
+          fi
+          subcommand=build
+          args=(--base build/llama-base --output build/api-worker)
+          if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
+            subcommand=build-snapshot
+          elif [ "${{ matrix.cuda }}" != "true" ]; then
+            args+=(--check-glimmer)
+          fi
+          ./target/release/sidepull worker "$subcommand" "${args[@]}"
+
+      - name: Pack the bundle
+        id: pack
+        if: inputs.tag
+        shell: bash
+        run: |
+          name="unridden-${{ matrix.kind }}-${{ steps.version.outputs.version }}-linux-x64-${{ matrix.flavor }}.tar.gz"
+          ./target/release/sidepull bundle pack \
+            --directory build/api-worker --output "dist/${name}"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.tag
+        with:
+          name: bundle-${{ matrix.kind }}-${{ matrix.flavor }}
+          path: dist/${{ steps.pack.outputs.name }}
+          if-no-files-found: error
+          compression-level: 0

@@ -42,10 +42,6 @@ env:
   # Every job builds and attests the run's own commit, so a dispatch must run on
   # the tag it publishes to; the resolve steps refuse any other ref.
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-  # CUDA bundles cover Ampere (80, 86), Ada (89), Hopper (90) and Blackwell
-  # (100, 120). Results can differ from the native single-architecture builds
-  # used for the measurements in docs/results.
-  CUDA_ARCHITECTURES: "80;86;89;90;100;120"
 
 jobs:
   version:
@@ -488,143 +484,17 @@ jobs:
           path: dist/${{ env.ARCHIVE }}.tar.gz
           if-no-files-found: error
 
+  # The Linux worker bundles: every CUDA leg, and the plain CPU one. The matrix
+  # lives in its own workflow because main runs it too, to compile the
+  # llama.cpp bases before a tag needs them (ADR 0022).
   bundle:
-    name: ${{ matrix.kind }} (${{ matrix.flavor }})
+    name: bundle
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    # llama.cpp's own ubuntu-cuda release job builds CUDA on a plain
-    # ubuntu-24.04 runner inside the devel container, with no GPU present.
-    # The cpu flavor runs in plain ubuntu:24.04 rather than bare on the runner,
-    # so all three bundles are built against the same glibc 2.39 floor and the
-    # container field is never empty.
-    container: ${{ matrix.container }}
-    # Compiling ggml's CUDA kernels for six architectures without ccache is
-    # the slowest step. Cap the job at half the 360 minutes used upstream.
-    timeout-minutes: 180
+    uses: ./.github/workflows/worker-bundles.yml
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      # `snapshot-worker` is the experimental /v2 snapshot worker (ADR 0006). It
-      # links llama.cpp with gemma4-layer-range.patch applied, so it builds its
-      # own patched base in its own job: the v1 bundles never wait on it and a
-      # patch that stops applying cannot block them. CUDA only; the snapshot
-      # profile was only ever qualified on a GPU.
-      matrix:
-        include:
-          - kind: worker
-            flavor: cuda13
-            container: nvidia/cuda:13.4.1-devel-ubuntu24.04
-            cuda: true
-          - kind: worker
-            flavor: cuda12
-            container: nvidia/cuda:12.8.2-devel-ubuntu24.04
-            cuda: true
-          - kind: worker
-            flavor: cpu
-            container: ubuntu:24.04
-            cuda: false
-          - kind: snapshot-worker
-            flavor: cuda13
-            container: nvidia/cuda:13.4.1-devel-ubuntu24.04
-            cuda: true
-          - kind: snapshot-worker
-            flavor: cuda12
-            container: nvidia/cuda:12.8.2-devel-ubuntu24.04
-            cuda: true
-    steps:
-      # The containers ship no git, and actions/checkout needs one to create a
-      # real repository.
-      - name: Install container dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            git build-essential cmake ca-certificates curl patch
-
-      - uses: actions/checkout@v5
-
-      # checkout runs as the host user and in-container steps run as root, so
-      # git refuses to touch a repository it does not own.
-      - name: Git safe directory
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Install Rust and build sidepull CLI
-        shell: bash
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.95.0
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" +1.95.0 build --locked --release --features cli --bin sidepull
-
-      - name: Resolve version
-        id: version
-        shell: bash
-        run: |
-          tag="${RELEASE_TAG}"
-          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
-            echo "::error::not a release tag: ${tag}"
-            exit 1
-          fi
-          if [ "${GITHUB_REF}" != "refs/tags/${tag}" ]; then
-            echo "::error::run on the tag: gh workflow run release.yml --ref ${tag} -f tag=${tag}"
-            exit 1
-          fi
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-
-      # GGML_NATIVE=OFF keeps the build machine's -march out of the published
-      # libraries. The CUDA flavors also copy libcudart/libcublas/libcublasLt
-      # out of the container into the bundle, so a user needs only the driver.
-      - name: Build the llama.cpp base runtime
-        shell: bash
-        run: |
-          args=(--out build/llama-base --no-native)
-          if [ "${{ matrix.cuda }}" = "true" ]; then
-            args+=(--cuda --cuda-architectures "${CUDA_ARCHITECTURES}")
-          fi
-          if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
-            args+=(--patch unridden/api/native/patches/gemma4-layer-range.patch)
-          fi
-          ./target/release/sidepull worker build-base "${args[@]}"
-
-      # The devel container has no NVIDIA driver. libggml-cuda's NEEDED entry
-      # is libcuda.so.1, and the linker resolves a shared library's undefined
-      # symbols when it links the worker, so it must find that soname. The
-      # toolkit ships only an unversioned stub, libcuda.so; a symlink under
-      # the soname plus -rpath-link (a link-time search path, recorded nowhere
-      # in the executable) lets the link finish. At runtime the real driver
-      # library provides the symbols.
-      - name: Build the worker bundle
-        shell: bash
-        run: |
-          if [ "${{ matrix.cuda }}" = "true" ]; then
-            stubs=/usr/local/cuda/lib64/stubs
-            [ -e "$stubs/libcuda.so.1" ] || ln -s libcuda.so "$stubs/libcuda.so.1"
-            export LDFLAGS="-Wl,-rpath-link,$stubs"
-          fi
-          subcommand=build
-          args=(--base build/llama-base --output build/api-worker)
-          if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
-            subcommand=build-snapshot
-          elif [ "${{ matrix.cuda }}" != "true" ]; then
-            args+=(--check-glimmer)
-          fi
-          ./target/release/sidepull worker "$subcommand" "${args[@]}"
-
-      - name: Pack the bundle
-        id: pack
-        shell: bash
-        run: |
-          name="unridden-${{ matrix.kind }}-${{ steps.version.outputs.version }}-linux-x64-${{ matrix.flavor }}.tar.gz"
-          ./target/release/sidepull bundle pack \
-            --directory build/api-worker --output "dist/${name}"
-          echo "name=${name}" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bundle-${{ matrix.kind }}-${{ matrix.flavor }}
-          path: dist/${{ steps.pack.outputs.name }}
-          if-no-files-found: error
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
 
   metal:
     name: worker (metal)
