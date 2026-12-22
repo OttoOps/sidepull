@@ -170,7 +170,7 @@ details.ex summary .ms { color: var(--muted); margin-left: auto; }
       </div>
 
       <div class="panel loadrow">
-        <label for="file">Open a trace (JSONL from <code>play_tetris.py --trace</code>):</label>
+        <label for="file">Open a trace (JSONL from <code>sidepull play-tetris --trace</code>):</label>
         <input type="file" id="file" accept=".jsonl,.json,application/json">
       </div>
     </div>
@@ -472,5 +472,5 @@ new MutationObserver(() => { drawBoard(); drawSpark(); }).observe(document.docum
 $("tabs").innerHTML = TRACES.map((t, i) => `<button class="tab" role="tab" aria-selected="false" data-i="${i}">${t.label}</button>`).join("");
 $("tabs").addEventListener("click", e => { const b = e.target.closest(".tab"); if (b) openTrace(+b.dataset.i); });
 if (TRACES.length) openTrace(0);
-else $("stats").innerHTML = `<span class="status">Open a trace written by play_tetris.py --trace with the file picker below.</span>`;
+else $("stats").innerHTML = `<span class="status">Open a trace written by sidepull play-tetris --trace with the file picker below.</span>`;
 </script>

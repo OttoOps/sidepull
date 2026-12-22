@@ -32,7 +32,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Contract and regression test suites (Python-free Rust suite + full Python coverage audit) | Rust (Phase 6a merged via PR #105 (`536e9a2`); Phase 6b merged via PR #107 (`bffb942`); Phase 6c merged via PR #108 (`2b486a6`), closing `#85` with `/v2` snapshots suite, 422 field-precision fixes, store/serde guards, and full 509-case coverage map; 22 ADR 0020 `test_ai_review.py` tests stay in Python) | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/parity_server.rs`, `rust/tests/api_contracts.rs`, `rust/tests/snapshots_contracts.rs`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a+6b+6c, closed) |
 | Phase 7a prerequisites (Rust builder provenance off `build.py`, `sidepull changelog-notes`, zero-`.py` Rust suite) | Rust (`build_worker.rs` compile-time provenance, `changelog` in default crate, `sidepull changelog-notes` behind `cli`; all 283+ Rust tests require zero `.py` files on disk) | `rust/src/build_worker.rs`, `rust/src/changelog.rs`, `rust/src/cli.rs`, `rust/tests/cli_builder.rs`, `rust/tests/changelog.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7a) |
 | Reversible Docker, CI & release cutover | Rust (Phase 7b complete: `docker/Dockerfile`, `.dockerignore`, `.github/actions/metal-bundle`, `.github/workflows/release.yml`, and non-Python jobs in `.github/workflows/ci.yml` switched to Rust; Python package, Python CI matrix, and Python parity step preserved until Phase 7c) | `docker/Dockerfile`, `.dockerignore`, `.github/workflows/`, `.github/actions/`, `rust/src/cli.rs`, `rust/src/server.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7b) |
-| Final Python package & script retirement | Complete (Phase 7c: retired the 93 application Python paths, `pyproject.toml`, and `uv.lock`; archived at tag `v0.9.0`; ADR 0020 AI-review gate and its 22 `unittest` tests stay in Python) | `.github/workflows/ci.yml`, `docs/`, `scripts/unridden/systemd/`, `docs/adr/0021-retire-application-python.md` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7c) |
+| Final Python package & script retirement | Complete (Phase 7c: retired the 95 application Python paths including `pyproject.toml`, `uv.lock`, and both `py.typed` markers; archived at tag `v0.9.0`; ADR 0020 AI-review gate and its 22 `unittest` tests stay in Python) | `.github/workflows/ci.yml`, `docs/`, `scripts/unridden/systemd/`, `docs/adr/0021-retire-application-python.md` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7c) |
 
 ### Cargo feature gating
 
@@ -911,12 +911,12 @@ so every change remains reversible until Phase 7c:
 
 ### Phase 7c: Final Python retirement (complete)
 
-Phase 7c ([ADR 0021](adr/0021-retire-application-python.md)) retired the 93
-application Python paths (`pyproject.toml`, `uv.lock`, `sidepull/*.py`,
-`unridden/` application Python modules and tests, `scripts/unridden/*.py`,
-`rust/tests/worker.py`, `rust/tests/test_parity.py`, and
-`.github/scripts/changelog_notes.py`), leaving legacy tag `v0.9.0` as the
-archived reference for application Python:
+Phase 7c ([ADR 0021](adr/0021-retire-application-python.md)) retired the 95
+application Python paths (`pyproject.toml`, `uv.lock`, `sidepull/` including
+`sidepull/py.typed`, `unridden/py.typed`, `unridden/` application Python
+modules and tests, `scripts/unridden/*.py`, `rust/tests/worker.py`,
+`rust/tests/test_parity.py`, and `.github/scripts/changelog_notes.py`),
+leaving legacy tag `v0.9.0` as the archived reference for application Python:
 
 - **Preserved ADR 0020 AI-review gate (byte-identical)**:
   `.github/scripts/ai_review.py`, `.github/workflows/ai-review-gate.yml`,
