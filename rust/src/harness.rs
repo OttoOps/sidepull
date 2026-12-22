@@ -8,12 +8,13 @@ use crate::{
     GEMMA,
     compiler::{clean, fields, render},
     native::hash,
+    request_body,
 };
 use axum::{
     Json, Router,
-    body::{Bytes, to_bytes},
+    body::Bytes,
     extract::{Path, Request, State},
-    http::{HeaderValue, Method, Request as HttpRequest, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, Request as HttpRequest, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -1912,8 +1913,7 @@ fn extract_session_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
     None
 }
 
-async fn read_json_body(req: Request, limit: usize) -> std::result::Result<Value, HarnessError> {
-    let headers = req.headers();
+fn check_body_headers(headers: &HeaderMap, limit: usize) -> std::result::Result<(), HarnessError> {
     if !headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1963,7 +1963,16 @@ async fn read_json_body(req: Request, limit: usize) -> std::result::Result<Value
             ));
         }
     }
-    let bytes = to_bytes(req.into_body(), limit).await.map_err(|_| {
+    Ok(())
+}
+
+async fn read_json_body(req: Request, limit: usize) -> std::result::Result<Value, HarnessError> {
+    let (head, body) = req.into_parts();
+    if let Err(error) = check_body_headers(&head.headers, limit) {
+        request_body::refuse(&head.headers, body);
+        return Err(error);
+    }
+    let bytes = request_body::read(body, limit).await.ok_or_else(|| {
         HarnessError::new(413, "request_too_large", "request body is too large", false)
     })?;
     if bytes.is_empty() {

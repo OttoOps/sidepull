@@ -29,6 +29,7 @@ use std::{
     },
     time::Duration,
 };
+use support::http::finish_sending_after_answer;
 use tokio::sync::Notify;
 
 fn sample_questions() -> Value {
@@ -1159,6 +1160,20 @@ async fn strict_body_bounds_media_type_json_schema_and_control_tokens() {
     )
     .await;
     assert_eq!(oversize_cl.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let rest = vec![b' '; 4 << 20];
+    let refused = finish_sending_after_answer(
+        tokio::net::TcpStream::connect(addr).await.unwrap(),
+        format!(
+            "POST /v1/contexts HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n ",
+            rest.len() + 1
+        )
+        .as_bytes(),
+        &rest,
+    )
+    .await;
+    assert!(refused.starts_with("HTTP/1.1 413"), "{refused}");
 
     // Verify zero requests reached the upstream backend!
     assert_eq!(h.backend.request_count(), 0);

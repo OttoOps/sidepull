@@ -58,7 +58,11 @@ pub mod http {
         process::{Child, ExitStatus},
         time::{Duration, Instant},
     };
-    use tokio::{net::TcpListener, task::JoinHandle};
+    use tokio::{
+        io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+        net::TcpListener,
+        task::JoinHandle,
+    };
 
     /// RAII guard that always kills and reaps a spawned child process on drop
     /// (including panic unwinding) so tests never leak background servers.
@@ -160,6 +164,32 @@ pub mod http {
         pub fn header(&self, name: &str) -> Option<&str> {
             self.headers.get(name).and_then(|v| v.to_str().ok())
         }
+    }
+
+    /// Sends `rest` only once the server has started answering `start`, the way
+    /// a slow upload meets an early refusal, and returns the whole answer.
+    pub async fn finish_sending_after_answer(
+        mut stream: impl AsyncRead + AsyncWrite + Unpin,
+        start: &[u8],
+        rest: &[u8],
+    ) -> String {
+        stream.write_all(start).await.expect("send the start");
+        let mut answer = vec![0; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut answer))
+            .await
+            .expect("the answer must not wait for the rest of the body")
+            .expect("read the answer");
+        answer.truncate(n);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stream
+            .write_all(rest)
+            .await
+            .expect("the server must let a refused client finish sending");
+        tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut answer))
+            .await
+            .expect("the server must close once the client is done")
+            .expect("read to end");
+        String::from_utf8(answer).expect("UTF-8 answer")
     }
 
     enum Transport {
