@@ -4,7 +4,7 @@ use crate::{
     error::*,
     gate::{
         CALIBRATED_CONFIDENCE_FORMULA, EscalationGateConfig, QuestionKind,
-        TemperatureCalibrationTable,
+        TemperatureCalibrationTable, decode_calibration_table_value, decode_gate_config_value,
     },
     mapping::*,
     native::read,
@@ -30,23 +30,11 @@ impl Calibration {
         };
         let bad = || config("invalid calibration table or gate config");
         let gate: EscalationGateConfig = match &c.gate_config {
-            Some(p) => {
-                let raw = read(p)?;
-                if !raw.is_object() {
-                    return Err(bad());
-                }
-                serde_json::from_value(raw).map_err(|_| bad())?
-            }
+            Some(p) => decode_gate_config_value(read(p)?).map_err(|_| bad())?,
             None => EscalationGateConfig::default(),
         };
-        gate.validate().map_err(|_| bad())?;
-        let raw_table = read(path)?;
-        if !raw_table.is_object() {
-            return Err(bad());
-        }
         let table: TemperatureCalibrationTable =
-            serde_json::from_value(raw_table).map_err(|_| bad())?;
-        table.validate().map_err(|_| bad())?;
+            decode_calibration_table_value(read(path)?).map_err(|_| bad())?;
         let binding = json!({
             "status": table.status,
             "path": path,

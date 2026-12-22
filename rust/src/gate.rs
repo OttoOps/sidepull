@@ -2362,28 +2362,47 @@ fn read_strict_json_file(path: &Path, what: &str) -> Result<Value> {
         .map_err(|_| GateError::invalid(format!("{what} {} is not valid JSON", path.display())))
 }
 
+pub(crate) fn decode_calibration_table_value(value: Value) -> Result<TemperatureCalibrationTable> {
+    let Some(obj) = value.as_object() else {
+        return Err(GateError::invalid("expected JSON object"));
+    };
+    if let Some(buckets) = obj.get("buckets") {
+        let Some(bucket_map) = buckets.as_object() else {
+            return Err(GateError::invalid("buckets must be a JSON object"));
+        };
+        for (key, entry) in bucket_map {
+            if !entry.is_object() {
+                return Err(GateError::invalid(format!(
+                    "bucket {key:?} must be a JSON object"
+                )));
+            }
+        }
+    }
+    let table: TemperatureCalibrationTable =
+        serde_json::from_value(value).map_err(|err| GateError::invalid(err.to_string()))?;
+    table.validate()?;
+    Ok(table)
+}
+
+pub(crate) fn decode_gate_config_value(value: Value) -> Result<EscalationGateConfig> {
+    if !value.is_object() {
+        return Err(GateError::invalid("expected JSON object"));
+    }
+    let config: EscalationGateConfig =
+        serde_json::from_value(value).map_err(|err| GateError::invalid(err.to_string()))?;
+    config.validate()?;
+    Ok(config)
+}
+
 /// Load and validate a `TemperatureCalibrationTable` JSON file.
 pub fn load_calibration_table(path: &Path) -> Result<TemperatureCalibrationTable> {
     let value = read_strict_json_file(path, "calibration table")?;
-    if !value.is_object() {
-        return Err(GateError::invalid(format!(
-            "calibration table {} does not match the table schema: expected JSON object",
-            path.display()
-        )));
-    }
-    let table: TemperatureCalibrationTable = serde_json::from_value(value).map_err(|err| {
+    decode_calibration_table_value(value).map_err(|err| {
         GateError::invalid(format!(
             "calibration table {} does not match the table schema: {err}",
             path.display()
         ))
-    })?;
-    table.validate().map_err(|err| {
-        GateError::invalid(format!(
-            "calibration table {} does not match the table schema: {err}",
-            path.display()
-        ))
-    })?;
-    Ok(table)
+    })
 }
 
 /// Load and validate an `EscalationGateConfig` JSON file, or defaults when `None`.
@@ -2392,25 +2411,12 @@ pub fn load_gate_config(path: Option<&Path>) -> Result<EscalationGateConfig> {
         return Ok(EscalationGateConfig::default());
     };
     let value = read_strict_json_file(path, "gate config")?;
-    if !value.is_object() {
-        return Err(GateError::invalid(format!(
-            "gate config {} does not match the gate schema: expected JSON object",
-            path.display()
-        )));
-    }
-    let config: EscalationGateConfig = serde_json::from_value(value).map_err(|err| {
+    decode_gate_config_value(value).map_err(|err| {
         GateError::invalid(format!(
             "gate config {} does not match the gate schema: {err}",
             path.display()
         ))
-    })?;
-    config.validate().map_err(|err| {
-        GateError::invalid(format!(
-            "gate config {} does not match the gate schema: {err}",
-            path.display()
-        ))
-    })?;
-    Ok(config)
+    })
 }
 
 // ---------------------------------------------------------------------------

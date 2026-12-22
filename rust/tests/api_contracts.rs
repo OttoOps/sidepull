@@ -456,7 +456,16 @@ async fn app_06_startup_failure_cleans_up_and_refuses_bad_calibration_early() {
     model["echo_path"] = json!(echo_file.to_string_lossy());
     let mut fx = build_v1_fixture(model, TESTED_LLAMA_REVISION, 2, false);
     let bad_table = fx.dir.path().join("bad-table.json");
-    for payload in ["[]", "{", r#"{"buckets": 3}"#] {
+    let array_bucket_table = json!({
+        "model_sha256": fx.model_sha,
+        "runtime_sha256": fx.runtime_sha,
+        "prompt_version": PROMPT_VERSION,
+        "buckets": {
+            "score:3": ["score", 3, 10, 1.5, 1.5, false, null, 1.2, 1.1]
+        }
+    })
+    .to_string();
+    for payload in ["[]", "{", r#"{"buckets": 3}"#, array_bucket_table.as_str()] {
         fs::write(&bad_table, payload).unwrap();
         assert!(
             sidepull::gate::load_calibration_table(&bad_table).is_err(),
@@ -477,6 +486,11 @@ async fn app_06_startup_failure_cleans_up_and_refuses_bad_calibration_early() {
 
     let good_table = fx.dir.path().join("good-table.json");
     write_calibration_table(&good_table, &fx.model_sha, &fx.runtime_sha);
+    let mut null_warning_table: Value =
+        serde_json::from_str(&fs::read_to_string(&good_table).unwrap()).unwrap();
+    null_warning_table["buckets"]["choice:2"]["warning"] = Value::Null;
+    fs::write(&good_table, null_warning_table.to_string()).unwrap();
+    assert!(sidepull::gate::load_calibration_table(&good_table).is_ok());
     let bad_gate = fx.dir.path().join("bad-gate.json");
     for payload in [
         "[]",
