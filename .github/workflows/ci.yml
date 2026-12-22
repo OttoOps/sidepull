@@ -18,31 +18,20 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v5
-      # v10 is the current major. setup-uv publishes no floating major tag, so
-      # this is pinned to the release; v6 ran on the deprecated Node 20.
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: actions/setup-python@v6
         with:
-          enable-cache: true
-      # GitHub-hosted runners have no GPU and no model file. Every check
-      # below runs on CPU against the test suite's fakes; nothing here
-      # starts the native worker or loads weights.
-      - name: Install dependencies
-        run: uv sync --dev --python ${{ matrix.python-version }}
-      - name: ruff format
-        run: uv run --no-sync ruff format --check .
-      - name: ruff check
-        run: uv run --no-sync ruff check .
-      - name: mypy
-        run: uv run --no-sync mypy --strict --explicit-package-bases sidepull unridden scripts
-      - name: pytest
-        run: uv run --no-sync pytest
+          python-version: ${{ matrix.python-version }}
+      # Standalone ADR 0020 AI-review gate tests (stdlib + git only, no uv or
+      # project dependencies). Preserves the required python (3.12) / (3.13)
+      # status check names.
+      - name: ADR 0020 ai-review tests
+        run: PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py
 
   rust:
-    name: Rust library and Python parity
+    name: Rust library and CLI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v10.2.0
       - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - run: cargo +1.95.0 fmt --check
       - run: cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
@@ -58,11 +47,12 @@ jobs:
       - run: cargo +1.95.0 test --locked
       - run: cargo +1.95.0 test --locked --all-features
       - run: cargo +1.95.0 build --locked --features server --bins --examples
-      - name: Compare Python and Rust with CPU fixtures
+      - name: Rust CLI fixture parity check
         run: |
-          uv sync --frozen --dev --python 3.12
-          uv run --no-sync python -m pytest -q rust/tests
-          uv run --no-sync python -m scripts.unridden.rust_parity --fixture
+          cargo +1.95.0 build --locked --features server,cli --bin sidepull --bin sidepull-fixture-worker
+          ./target/debug/sidepull validate parity --fixture
+          SIDEPULL_FIXTURE_WORKER=./target/debug/sidepull-fixture-worker \
+            ./target/debug/sidepull validate parity --fixture --binary ./target/debug/examples/parity
 
   native:
     name: native helper test
@@ -191,17 +181,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v10.2.0
-        with:
-          enable-cache: true
-      - name: Install dependencies
-        run: uv sync --dev
-      - name: Bundle tests on macOS
-        run: >-
-          uv run --no-sync pytest -q
-          unridden/tests/test_native_bundle.py
-          unridden/tests/test_native_fetch.py
-          unridden/tests/test_native_build.py
+      - name: Install Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Bundle and builder tests on macOS
+        run: cargo +1.95.0 test --locked --features cli --test bundle_fetch --test cli_builder
       - name: Build and run worker-utils test
         run: |
           mkdir -p build/citest
