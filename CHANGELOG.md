@@ -11,6 +11,17 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.10.3](https://github.com/OttoOps/sidepull/compare/v0.10.2...v0.10.3) - 2026-12-22
+
+### Fixed
+
+- relocate legacy container ccache on host
+- warm dist caches, add pipefail, fix gzip
+
+### Other
+
+- speed up release builds (ADR 0027)
+
 ## [0.10.2](https://github.com/OttoOps/sidepull/compare/v0.10.1...v0.10.2) - 2026-12-22
 
 ### Fixed
