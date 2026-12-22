@@ -59,6 +59,7 @@ fn append_json_line(path: &str, value: &Value) -> Result<(), String> {
 
 struct V1Config {
     model_id: Option<String>,
+    prompt_version: Option<String>,
     labels: Option<Vec<String>>,
     label_token_ids: Option<Vec<u64>>,
     stderr_hello: Option<String>,
@@ -77,6 +78,7 @@ impl Default for V1Config {
     fn default() -> Self {
         Self {
             model_id: None,
+            prompt_version: None,
             labels: None,
             label_token_ids: None,
             stderr_hello: None,
@@ -101,6 +103,10 @@ fn parse_v1_config(raw: &str, has_shard: bool) -> Result<(String, V1Config), Str
     let obj: Value =
         serde_json::from_str(trimmed).map_err(|err| format!("invalid model config JSON: {err}"))?;
     let mut cfg = V1Config {
+        prompt_version: obj
+            .get("prompt_version")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         model_id: obj
             .get("model_id")
             .and_then(Value::as_str)
@@ -275,6 +281,12 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
     hello.insert("generated_tokens".into(), json!(0));
     hello.insert("callbacks_enabled".into(), json!(false));
     hello.insert("execution_mode".into(), json!("full"));
+    if let Some(version) = &cfg.prompt_version {
+        if std::env::var("SIDEPULL_WORKER_EXTENSIONS").as_deref() != Ok("1") {
+            return Err("missing extension negotiation".into());
+        }
+        hello.insert("prompt_version".into(), json!(version));
+    }
     if has_flag(args, "--prepared-rubric") && model == crate::GLIMMER {
         hello.insert("prepared_capability".into(), json!(crate::CAPABILITY));
     }
@@ -503,7 +515,12 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
             if shared_prefix_bytes > text.len() {
                 return Err("shared_prefix_bytes exceeds content length".to_owned());
             }
-            let prefix = &text[..shared_prefix_bytes];
+            let prefix = if pid.is_none() && cfg.prompt_version.is_some() {
+                let whole = shared_prefix_bytes / batch_size * batch_size;
+                &text[..if whole >= 128 { whole } else { 0 }]
+            } else {
+                &text[..shared_prefix_bytes]
+            };
             let prompt_version = q
                 .get("prompt_version")
                 .and_then(Value::as_str)
@@ -518,7 +535,12 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 }
                 result.insert("prepared_id".into(), json!(pid_str));
                 result.insert("prefix_tokens".into(), json!(prefix.len()));
-            } else if prompt_version != crate::PROMPT_VERSION {
+            } else if prompt_version
+                != cfg
+                    .prompt_version
+                    .as_deref()
+                    .unwrap_or(crate::PROMPT_VERSION)
+            {
                 return Err(format!("unexpected prompt_version {prompt_version:?}"));
             }
 

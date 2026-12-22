@@ -59,7 +59,11 @@ impl Calibration {
             return Err(config("calibration provenance mismatch"));
         };
         self.table
-            .validate_provenance(model_sha, runtime_sha, PROMPT_VERSION)
+            .validate_provenance(
+                model_sha,
+                runtime_sha,
+                p["prompt_version"].as_str().unwrap_or(PROMPT_VERSION),
+            )
             .map_err(|err| config(format!("calibration provenance mismatch: {err}")))
     }
 

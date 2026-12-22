@@ -41,6 +41,14 @@ void require(bool pass, const char * detail) {
 }
 
 void check() {
+    const auto templates = common_chat_templates_init(nullptr,
+        "{{ current_date | default('unset') }} {{ messages[0].content }}");
+    const auto messages = nlohmann::ordered_json::array({{{"role", "user"}, {"content", "AB"}}});
+    const auto rendered = unridden::render_prompt(messages, templates.get(), "Answer:\n", true);
+    require(rendered == "2026-12-21 AB to=self<|message|><|eom|><|start|>assistant to=user<|message|>Answer:\n",
+            "Glimmer must render the pinned date and answer suffix");
+    require(unridden::render_prompt(messages, templates.get(), "Answer:\n", false) == "unset ABAnswer:\n",
+            "Other templates must retain their defaults");
     using namespace unridden;
     const auto model = fixture("<|end|>");
     const auto * vocab = llama_model_get_vocab(model.get());

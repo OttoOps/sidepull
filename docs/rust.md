@@ -96,8 +96,8 @@ cargo run --release --example embedded -- \
    The first call populates a single native slot. On subsequent calls the
    worker renders the complete prompt again and checks the actual tokens.
    It excludes the boundary token, trims the state suffix after scoring,
-   and verifies the retained length. Template changes, including a changed
-   date, can cause a cold call. The diagnostics report actual reused and
+   and verifies the retained length. A token mismatch causes a cold
+   call. The diagnostics report actual reused and
    processed tokens.
 4. Call `engine.invalidate(&handle).await?` when retiring a rubric. A
    different handle or ordinary request evicts the slot. Eviction allows
@@ -105,7 +105,14 @@ cargo run --release --example embedded -- \
    make the old handle stale. Dropping the handle alone does not synchronously
    erase worker memory. Close the engine to release the entire process.
 
-The ordinary compiler remains `unridden-gemma-choice-v1`. Prepared calls
+Check `engine.prompt_version()` for the ordinary profile. With a rebuilt
+Glimmer worker it is `sidepull-glimmer-choice-2026-12-21-v1`. Every Glimmer
+render uses that fixed date. Include current facts in the state and refit
+any calibration table. Ordinary Glimmer reuse ends on a full batch
+boundary. Legacy workers and other models report `unridden-gemma-choice-v1`.
+See [ADR 0025](adr/0025-glimmer-prefill.md) for upgrade behavior.
+
+Prepared calls
 use `unridden-rubric-first-v1`, which puts the question before the state.
 This changes the input and can change probabilities. Compare warm calls to
 cold calls of **that same prompt**. Validate application thresholds again

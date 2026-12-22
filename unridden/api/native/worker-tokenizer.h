@@ -1,15 +1,63 @@
 #pragma once
 
+#include "chat.h"
 #include "llama.h"
+#include "nlohmann/json.hpp"
 #include "worker-utils.h"
 
 #include <algorithm>
+#include <chrono>
+#include <type_traits>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace unridden {
+
+inline constexpr const char * GLIMMER_TEMPLATE_DATE = "2026-12-21";
+
+template <typename PromptT>
+std::string prompt_to_string(const PromptT & prompt) {
+    if constexpr (std::is_same_v<std::decay_t<PromptT>, std::string>) {
+        return prompt;
+    } else {
+        return prompt.str();
+    }
+}
+
+inline std::string render_prompt(
+        const nlohmann::ordered_json & messages,
+        const common_chat_templates * templates,
+        const std::string & answer_prefix,
+        bool is_muse_glimmer = false) {
+    common_chat_templates_inputs inputs;
+    // llama.cpp v0.4.1 moved the common library off nlohmann and onto its own
+    // common_json. The protocol stays nlohmann, so the already-validated message
+    // array is handed over verbatim through its serialization: the template sees
+    // exactly the messages it saw before.
+    inputs.messages = common_chat_msgs_parse_oaicompat(
+        common_json::parse(messages.dump()));
+    inputs.enable_thinking = false;
+    inputs.chat_template_kwargs["enable_thinking"] = "false";
+    if (is_muse_glimmer) {
+        inputs.chat_template_kwargs["current_date"] = nlohmann::json(GLIMMER_TEMPLATE_DATE).dump();
+        inputs.chat_template_kwargs["reasoning_effort"] = "\"low\"";
+    }
+    inputs.now = std::chrono::system_clock::time_point{};
+    const std::string rendered =
+        prompt_to_string(common_chat_templates_apply(templates, inputs).prompt);
+    if (is_muse_glimmer) {
+        // Muse Glimmer's template ends with "<|start|>assistant" and emits
+        // " to=self<|message|>...<|eom|><|start|>assistant to=user<|message|>".
+        // An empty self-turn before to=user matches its chat layout without
+        // generating tokens.
+        return rendered +
+            " to=self<|message|><|eom|><|start|>assistant to=user<|message|>" +
+            answer_prefix;
+    }
+    return rendered + answer_prefix;
+}
 
 inline std::vector<llama_token> tokenize(
         const llama_vocab * vocab, const std::string & text, bool add_special = true) {

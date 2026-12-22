@@ -10,6 +10,25 @@
 
 namespace unridden {
 
+inline size_t prefill_boundary(size_t verified, size_t alignment) {
+    if (alignment == 0) throw std::runtime_error("Invalid prefill alignment");
+    const size_t prefix = verified - verified % alignment;
+    return prefix < 128 ? 0 : prefix;
+}
+
+template <typename Token>
+size_t state_prefix_tokens(
+        const std::vector<Token> & head,
+        const std::vector<Token> & prompt,
+        size_t alignment) {
+    if (head.empty() || prompt.empty()) return 0;
+    // The last head token can merge with whatever follows it.
+    const size_t limit = std::min(head.size(), prompt.size()) - 1;
+    size_t common = 0;
+    while (common < limit && head[common] == prompt[common]) ++common;
+    return prefill_boundary(common, alignment);
+}
+
 template <typename Token>
 size_t rubric_prefix_tokens(
         const std::vector<Token> & head,

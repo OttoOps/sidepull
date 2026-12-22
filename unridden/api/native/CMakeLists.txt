@@ -96,8 +96,10 @@ option(UNRIDDEN_CHECK_GLIMMER "Test the linked Muse Glimmer tokenizer" OFF)
 if(UNRIDDEN_CHECK_GLIMMER)
     add_executable(unridden-glimmer-vocab-test glimmer-vocab-test.cpp)
     target_include_directories(unridden-glimmer-vocab-test SYSTEM PRIVATE
-        "${LLAMA_SOURCE}/include" "${LLAMA_SOURCE}/ggml/include")
-    target_link_libraries(unridden-glimmer-vocab-test PRIVATE ${LIB_llama} ${LIB_ggml-base})
+        "${LLAMA_SOURCE}/include" "${LLAMA_SOURCE}/ggml/include"
+        "${LLAMA_SOURCE}/common" "${LLAMA_SOURCE}/vendor")
+    target_link_libraries(unridden-glimmer-vocab-test PRIVATE
+        ${LIB_llama-common} ${LIB_llama} ${LIB_ggml-base})
     add_test(NAME glimmer-vocab COMMAND unridden-glimmer-vocab-test)
 endif()
 
