@@ -957,6 +957,10 @@ unprepared fallback.
 
 ### Preserved unprepared fallback contract
 
+This migration checklist records the original `unridden-gemma-choice-v1`
+profile. For current Glimmer builds, use `engine.prompt_version()` for the
+ordinary path and calibration binding per [ADR 0025](adr/0025-glimmer-prefill.md).
+
 `Engine::prepared_capability()` returns `Some(sidepull::CAPABILITY)`
 (`"rubric-prefix-v1"`) only when every precondition holds. It returns `None`
 (and `Engine::prepare` fails with `capability_unavailable`) in all five

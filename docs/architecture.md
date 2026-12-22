@@ -80,6 +80,10 @@ same state object always produces the same prompt. The prompt text is hashed
 into `prompt_sha256`, and a `prompt_version` string is checked by the worker,
 which refuses a prompt shape it was not built for.
 
+Glimmer uses a fixed template date of `2026-12-21` in current worker builds.
+Include any task-specific date in the state. The host and worker negotiate
+the ordinary prompt version as described in [ADR 0025](adr/0025-glimmer-prefill.md).
+
 ## The readout
 
 The worker tokenizes the prompt with special-token parsing (the chat template
@@ -113,7 +117,8 @@ question must not depend on which other questions travelled with it.
 3. The shared-prefix split point is computed from the question's own prompt
    only, and the prefix is reused only when the cached tokens equal it exactly.
    The prefix is therefore always prefilled in the same chunks.
-4. A shared prefix under 128 tokens is not split at all.
+4. Glimmer rounds the verified ordinary prefix down to a complete prefill
+   batch (256 tokens by default). All models skip prefixes under 128 tokens.
 5. The cached prefix lives in a local variable for the duration of one request.
    Nothing survives into the next request, so no caller's state can leak into
    another's.
@@ -125,9 +130,9 @@ reversed, renamed, and repeated differ by exactly 0.0 in probability and in raw
 logits, while a negative-control worker with the context clear removed fails the
 same harness. See [results/api-validation.md](results/api-validation.md).
 
-Determinism holds per configuration. Changing the prefill batch size or turning
-reuse on or off changes batch shapes, and about 1% of borderline questions move;
-see [results/prefix-reuse.md](results/prefix-reuse.md).
+Determinism holds per configuration. The [original prefix-reuse measurements](results/prefix-reuse.md)
+used partial batches at the split. Current sequential Glimmer builds preserve
+the uncached batch boundaries when sharing a state.
 
 Rules 3 and 4 describe the default sequential worker. The opt-in batched mode of
 [0004](adr/0004-optional-batched-question-evaluation.md) gives up rule 3

@@ -59,6 +59,108 @@ fn question() -> Value {
 fn request(id: &str) -> Value {
     json!({"state": "note", "questions": {(id):question()}})
 }
+
+fn configure_worker(config: &mut NativeConfig, model: Value) {
+    let data = model.to_string();
+    fs::write(&config.model, &data).unwrap();
+    config.model_sha256 = Some(hash(data));
+}
+
+#[tokio::test]
+async fn pinned_glimmer_binds_calibration_and_preserves_prepared_rubrics() {
+    let (dir, mut config) = fixture(true);
+    let version = sidepull::GLIMMER_PROMPT_VERSION;
+    configure_worker(
+        &mut config,
+        json!({"model_id": GLIMMER, "prompt_version": version}),
+    );
+    config.batch_size = 192;
+    let engine = Engine::start(config.clone()).await.unwrap();
+    let body = json!({"state":"x".repeat(530),"questions":{"x":question(),"y":question()}});
+    let warm = engine.decide(body.clone(), DIAG).await.unwrap();
+    let diag = &warm["diagnostics"]["y"];
+    assert_eq!(diag["prompt_version"], version);
+    assert_eq!(diag["reused_tokens"], 576);
+    let handle = engine.prepare("owner", question()).unwrap();
+    for i in 0..2 {
+        let r = engine
+            .decide_prepared(&handle, "q", json!("state"), DIAG)
+            .await
+            .unwrap();
+        assert_eq!(
+            r["diagnostics"]["q"]["prompt_version"],
+            sidepull::PREPARED_VERSION
+        );
+        assert_eq!(
+            r["diagnostics"]["q"]["reused_tokens"].as_u64().unwrap() > 0,
+            i == 1
+        );
+    }
+    engine.close().await;
+    config.share_prefix = false;
+    let engine = Engine::start(config.clone()).await.unwrap();
+    let cold = engine.decide(body, DIAG).await.unwrap();
+    assert_eq!(cold["answers"], warm["answers"]);
+    assert_eq!(cold["diagnostics"]["y"]["reused_tokens"], 0);
+    for key in ["raw_label_logits", "prompt_sha256"] {
+        assert_eq!(cold["diagnostics"]["y"][key], diag[key]);
+    }
+    engine.close().await;
+
+    let table = dir.path().join("table.json");
+    config.calibration_table = Some(table.clone());
+    for expected in [sidepull::PROMPT_VERSION, version] {
+        fs::write(
+            &table,
+            json!({
+                "model_sha256": diag["model_sha256"], "runtime_sha256": diag["runtime_sha256"],
+                "prompt_version": expected
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let result = Engine::start(config.clone()).await;
+        if expected == version {
+            result.unwrap().close().await;
+        } else {
+            assert!(
+                result
+                    .err()
+                    .unwrap()
+                    .message
+                    .contains("provenance mismatch")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reject_unknown_prompt_profiles_and_unaligned_reuse() {
+    let (_dir, mut config) = fixture(false);
+    for (model, version) in [
+        (GLIMMER, "unknown"),
+        (sidepull::QWEN4, sidepull::GLIMMER_PROMPT_VERSION),
+    ] {
+        configure_worker(
+            &mut config,
+            json!({"model_id":model,"prompt_version":version}),
+        );
+        assert!(Engine::start(config.clone()).await.is_err());
+    }
+    configure_worker(
+        &mut config,
+        json!({
+            "model_id": GLIMMER, "prompt_version":sidepull::GLIMMER_PROMPT_VERSION,
+            "question_overrides": {"y":{"prompt_tokens":350,"reused_tokens":255,
+                "processed_tokens":95,"cache_cleared":false}}
+        }),
+    );
+    let engine = Engine::start(config).await.unwrap();
+    let body = json!({"state":"test","questions":{"x":question(),"y":question()}});
+    assert_eq!(engine.decide(body, DIAG).await.unwrap_err().status, 500);
+    assert!(engine.health().is_err());
+}
+
 #[tokio::test]
 async fn prepared_cold_warm_reverse_and_eviction() {
     let (_dir, c) = fixture(true);

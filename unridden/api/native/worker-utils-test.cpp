@@ -15,6 +15,30 @@ static void check(bool condition) {
 
 int main() {
     {
+        check(unridden::prefill_boundary(0, 256) == 0);
+        check(unridden::prefill_boundary(255, 256) == 0);
+        check(unridden::prefill_boundary(256, 256) == 256);
+        check(unridden::prefill_boundary(511, 256) == 256);
+        check(unridden::prefill_boundary(512, 256) == 512);
+        check(unridden::prefill_boundary(513, 192) == 384);
+        check(unridden::prefill_boundary(127, 64) == 0);
+        check(unridden::prefill_boundary(128, 64) == 128);
+        check(unridden::prefill_boundary(193, 1) == 193);
+        std::vector<int> head(513, 1);
+        std::vector<int> prompt(700, 1);
+        check(unridden::state_prefix_tokens(head, prompt, 256) == 512);
+        head.pop_back();
+        check(unridden::state_prefix_tokens(head, prompt, 256) == 256);
+        check(unridden::state_prefix_tokens(head, prompt, 1) == 511);
+        check(unridden::rubric_prefix_tokens(head, prompt) == 511);
+        prompt[320] = 2;
+        check(unridden::state_prefix_tokens(head, prompt, 256) == 256);
+        prompt[255] = 2;
+        check(unridden::state_prefix_tokens(head, prompt, 256) == 0);
+        check(unridden::state_prefix_tokens({}, prompt, 256) == 0);
+        check(unridden::state_prefix_tokens(head, {}, 256) == 0);
+    }
+    {
         const std::vector<int> head{1, 2, 3, 4};
         const std::vector<int> prompt{1, 2, 3, 42, 6};
         const std::vector<int> next_state{1, 2, 3, 8, 7};

@@ -298,6 +298,7 @@ impl Worker {
             }
             cmd.args(extra);
         } else {
+            cmd.env("SIDEPULL_WORKER_EXTENSIONS", "1");
             cmd.args(["--max-questions", &c.max_questions.to_string()]);
             if install.prepared {
                 cmd.arg("--prepared-rubric");

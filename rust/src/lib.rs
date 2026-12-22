@@ -37,7 +37,7 @@ pub mod tetris;
 #[cfg(feature = "server")]
 pub mod validate;
 
-pub use compiler::{PREPARED_VERSION, PROMPT_VERSION};
+pub use compiler::{GLIMMER_PROMPT_VERSION, PREPARED_VERSION, PROMPT_VERSION};
 pub use error::{Error, Result};
 #[cfg(feature = "server")]
 pub use gateway::gateway_router;
@@ -108,7 +108,7 @@ impl Engine {
                 .map_err(|_| timeout())??;
         strict(
             &p,
-            "type protocol_version model_id model_name model_sha256 runtime_sha256 labels label_token_ids context_size batch_size ubatch_size threads max_questions batched_mode batched_context generated_tokens callbacks_enabled execution_mode prepared_capability",
+            "type protocol_version model_id model_name model_sha256 runtime_sha256 labels label_token_ids context_size batch_size ubatch_size threads max_questions batched_mode batched_context generated_tokens callbacks_enabled execution_mode prepared_capability prompt_version",
         )?;
         alphabet(&p)?;
         check(
@@ -127,6 +127,8 @@ impl Engine {
                 && p["execution_mode"] == "full"
                 && p["generated_tokens"] == 0
                 && p["callbacks_enabled"] == false
+                && (p.get("prompt_version").is_none()
+                    || (p["model_id"] == GLIMMER && p["prompt_version"] == GLIMMER_PROMPT_VERSION))
                 && (p.get("prepared_capability").is_none()
                     || (p["prepared_capability"] == CAPABILITY
                         && p["model_id"] == GLIMMER
@@ -153,6 +155,12 @@ impl Engine {
 
     pub fn profile(&self) -> &Value {
         &self.profile
+    }
+
+    pub fn prompt_version(&self) -> &str {
+        self.profile["prompt_version"]
+            .as_str()
+            .unwrap_or(PROMPT_VERSION)
     }
 
     pub async fn worker_pid(&self) -> Option<u32> {
@@ -428,6 +436,7 @@ impl Engine {
                     state,
                     self.config.share_prefix,
                     h.map(|a| a.header.as_str()),
+                    self.prompt_version(),
                 )
             })
             .collect();
@@ -489,6 +498,11 @@ impl Engine {
             check(
                 row.evaluation_mode == mode
                     && row.batch_sequences == if batch { qs.len() } else { 1 }
+                    && (h.is_some()
+                        || self.prompt_version() != GLIMMER_PROMPT_VERSION
+                        || row
+                            .reused_tokens
+                            .is_multiple_of(self.config.batch_size as u64))
                     && (self.config.share_prefix || row.reused_tokens == 0),
             )?;
             body["answers"][&q.id] = row.answer(q, p)?;
@@ -502,7 +516,7 @@ impl Engine {
                     if h.is_some() {
                         PREPARED_VERSION
                     } else {
-                        PROMPT_VERSION
+                        self.prompt_version()
                     },
                 );
             }

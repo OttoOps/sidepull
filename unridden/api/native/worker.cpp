@@ -19,7 +19,6 @@ extern "C" {
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 using json = nlohmann::ordered_json;
@@ -35,9 +34,6 @@ constexpr const char * MUSE_GLIMMER_MODEL_ID = "local-muse-glimmer-unridden-v1";
 constexpr const char * PROMPT_VERSION = "unridden-gemma-choice-v1";
 constexpr const char * ANSWER_PREFIX = "Answer:\n";
 constexpr const char * LABEL_CANDIDATES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-// Splitting a prefill costs one extra decode (about 13 ms measured on the RTX
-// 5090), which a shorter shared prefix does not repay across a few questions.
-constexpr size_t MIN_SHARED_PREFIX_TOKENS = 128;
 
 struct settings {
     std::string model_path;
@@ -164,6 +160,7 @@ void reject_incompatible_environment() {
     }
 }
 
+using unridden::render_prompt;
 using unridden::tokenize;
 
 struct control_token_error : std::runtime_error {
@@ -195,47 +192,6 @@ void require_single_bos(
     if (bos != LLAMA_TOKEN_NULL && tokens.size() > 1 && tokens.at(0) == bos && tokens.at(1) == bos) {
         throw std::runtime_error("Rendered prompt starts with a doubled BOS");
     }
-}
-
-template <typename PromptT>
-std::string prompt_to_string(const PromptT & prompt) {
-    if constexpr (std::is_same_v<std::decay_t<PromptT>, std::string>) {
-        return prompt;
-    } else {
-        return prompt.str();
-    }
-}
-
-std::string render_prompt(
-        const json & messages,
-        const common_chat_templates * templates,
-        const std::string & answer_prefix,
-        bool is_muse_glimmer = false) {
-    common_chat_templates_inputs inputs;
-    // llama.cpp v0.4.1 moved the common library off nlohmann and onto its own
-    // common_json. The protocol stays nlohmann, so the already-validated message
-    // array is handed over verbatim through its serialization: the template sees
-    // exactly the messages it saw before.
-    inputs.messages = common_chat_msgs_parse_oaicompat(
-        common_json::parse(messages.dump()));
-    inputs.enable_thinking = false;
-    inputs.chat_template_kwargs["enable_thinking"] = "false";
-    if (is_muse_glimmer) {
-        inputs.chat_template_kwargs["reasoning_effort"] = "\"low\"";
-    }
-    inputs.now = std::chrono::system_clock::time_point{};
-    const std::string rendered =
-        prompt_to_string(common_chat_templates_apply(templates, inputs).prompt);
-    if (is_muse_glimmer) {
-        // Muse Glimmer's template ends with "<|start|>assistant" and emits
-        // " to=self<|message|>...<|eom|><|start|>assistant to=user<|message|>".
-        // An empty self-turn before to=user matches its chat layout without
-        // generating tokens.
-        return rendered +
-            " to=self<|message|><|eom|><|start|>assistant to=user<|message|>" +
-            answer_prefix;
-    }
-    return rendered + answer_prefix;
 }
 
 std::string sha256_hex(const std::string & value) {
@@ -273,7 +229,8 @@ size_t shared_prefix_tokens(
         const json & row,
         const llama_vocab * vocab,
         const prepared_question & prepared,
-        bool rubric_first) {
+        bool rubric_first,
+        size_t alignment) {
     const size_t bytes = row.value("shared_prefix_bytes", size_t{0});
     if (bytes == 0) return 0;
     const std::string content =
@@ -284,13 +241,8 @@ size_t shared_prefix_tokens(
     const size_t start = prepared.prompt.find(rubric_first ? content : content.substr(0, bytes));
     if (start == std::string::npos) return 0;
     const auto head = tokenize(vocab, prepared.prompt.substr(0, start + bytes));
-    // The last head token can merge with whatever follows it, so it never counts.
-    if (head.empty() || prepared.tokens.empty()) return 0;
     if (rubric_first) return unridden::rubric_prefix_tokens(head, prepared.tokens);
-    const size_t limit = std::min(head.size(), prepared.tokens.size()) - 1;
-    size_t common = 0;
-    while (common < limit && head.at(common) == prepared.tokens.at(common)) ++common;
-    return common < MIN_SHARED_PREFIX_TOKENS ? 0 : common;
+    return unridden::state_prefix_tokens(head, prepared.tokens, alignment);
 }
 
 prepared_question prepare_question(
@@ -301,12 +253,14 @@ prepared_question prepare_question(
         const std::vector<int> & supported_token_ids,
         int context_size,
         bool is_muse_glimmer,
+        size_t alignment,
+        const std::string & prompt_version,
         bool rubric_first,
         const std::vector<llama_token> & answer_suffix) {
     prepared_question prepared;
     prepared.id = row.at("id").get<std::string>();
     if (prepared.id.empty()) throw std::runtime_error("Empty question id");
-    const auto version = rubric_first ? "unridden-rubric-first-v1" : PROMPT_VERSION;
+    const auto & version = rubric_first ? "unridden-rubric-first-v1" : prompt_version;
     if (row.at("prompt_version").get<std::string>() != version) {
         throw std::runtime_error("Unsupported prompt version");
     }
@@ -330,7 +284,7 @@ prepared_question prepare_question(
     if (prepared.tokens.size() > static_cast<size_t>(context_size)) {
         throw budget_error("Prompt exceeds context size");
     }
-    prepared.prefix_tokens = shared_prefix_tokens(row, vocab, prepared, rubric_first);
+    prepared.prefix_tokens = shared_prefix_tokens(row, vocab, prepared, rubric_first, alignment);
     if (rubric_first && is_muse_glimmer &&
             unridden::matches_answer_suffix(prepared.tokens, answer_suffix)) {
         prepared.label_token_ids.assign(
@@ -543,7 +497,7 @@ json evaluate_question(
 // a question computed from its own prompt. Unlike the sequential split this one
 // does look at the siblings: batched mode has already given up sibling
 // independence (ADR 0004), and one request-wide prefix is what seq_cp needs.
-size_t batched_prefix_tokens(const std::vector<prepared_question> & questions) {
+size_t batched_prefix_tokens(const std::vector<prepared_question> & questions, size_t alignment) {
     size_t prefix = questions.front().prefix_tokens;
     for (const auto & question : questions) {
         prefix = std::min(prefix, question.prefix_tokens);
@@ -556,7 +510,7 @@ size_t batched_prefix_tokens(const std::vector<prepared_question> & questions) {
         while (common < limit && first.at(common) == other.at(common)) ++common;
         prefix = common;
     }
-    return prefix < MIN_SHARED_PREFIX_TOKENS ? 0 : prefix;
+    return unridden::prefill_boundary(prefix, alignment);
 }
 
 // KV cells a batched request occupies. The cache is unified, so seq_cp only
@@ -755,6 +709,12 @@ int main(int argc, char ** argv) {
         }
         const bool is_qwen4 = arch == "qwen4exp";
         const bool is_muse_glimmer = arch == "muse-glimmer";
+        const size_t alignment = is_muse_glimmer ? static_cast<size_t>(config.batch) : 1;
+        const char * extensions = std::getenv("SIDEPULL_WORKER_EXTENSIONS");
+        const bool extended = extensions && std::string(extensions) == "1";
+        const std::string prompt_version = extended && is_muse_glimmer
+            ? std::string("sidepull-glimmer-choice-") + unridden::GLIMMER_TEMPLATE_DATE + "-v1"
+            : PROMPT_VERSION;
         if (is_qwen4 && config.batched) {
             throw std::runtime_error("Batched mode is not supported for recurrent architecture qwen4exp");
         }
@@ -825,6 +785,7 @@ int main(int argc, char ** argv) {
             ? unridden::verified_answer_suffix(vocab, ANSWER_PREFIX, labels, token_ids)
             : std::vector<llama_token>{};
         if (supports_rubric) hello["prepared_capability"] = "rubric-prefix-v1";
+        if (extended && is_muse_glimmer) hello["prompt_version"] = prompt_version;
         std::string resident_id;
         std::vector<llama_token> resident;
         auto clear_resident = [&]() {
@@ -869,7 +830,8 @@ int main(int argc, char ** argv) {
                 for (const auto & row : rows) {
                     auto prepared = prepare_question(
                         row, vocab, templates.get(), labels, token_ids,
-                        config.context, is_muse_glimmer, !prepared_id.empty(), answer_suffix);
+                        config.context, is_muse_glimmer, alignment, prompt_version,
+                        !prepared_id.empty(), answer_suffix);
                     if (!ids.insert(prepared.id).second) {
                         throw std::runtime_error("Duplicate question id");
                     }
@@ -910,7 +872,7 @@ int main(int argc, char ** argv) {
             }
             std::string fallback;
             if (config.batched) {
-                const size_t prefix = batched_prefix_tokens(questions);
+                const size_t prefix = batched_prefix_tokens(questions, alignment);
                 if (batched_cell_count(questions, prefix) >
                         static_cast<size_t>(config.batched_context)) {
                     // Honest fallback: the sequential path below answers the

@@ -9,7 +9,7 @@
 //! - `rust_parity` (Muse Glimmer ordinary + prepared cold/warm/reversed parity checks)
 
 use crate::{
-    CAPABILITY, Engine, GEMMA, GLIMMER, NativeConfig, Options, PREPARED_VERSION, PROMPT_VERSION,
+    CAPABILITY, Engine, GEMMA, GLIMMER, NativeConfig, Options, PREPARED_VERSION,
     harness::{DEFAULT_BACKEND_URL, SESSION_COOKIE, parse_origin},
     router,
 };
@@ -4891,7 +4891,7 @@ fn write_parity_fixture(root: &Path) -> Result<(PathBuf, PathBuf), ValidateError
     Ok((manifest, model))
 }
 
-fn verify_ordinary_diagnostics(ordinary: &[Value]) -> Result<(), ValidateError> {
+fn verify_ordinary_diagnostics(ordinary: &[Value], version: &str) -> Result<(), ValidateError> {
     for (idx, resp) in ordinary.iter().enumerate() {
         if resp["usage"]["output_tokens"].as_u64() != Some(0) {
             return Err(ValidateError::failed(format!(
@@ -4904,7 +4904,7 @@ fn verify_ordinary_diagnostics(ordinary: &[Value]) -> Result<(), ValidateError> 
         for (q_id, d) in diag {
             if d["generated_tokens"].as_u64() != Some(0)
                 || d["callbacks_enabled"].as_bool() != Some(false)
-                || d["prompt_version"].as_str() != Some(PROMPT_VERSION)
+                || d["prompt_version"].as_str() != Some(version)
             {
                 return Err(ValidateError::failed(format!(
                     "ordinary[{idx}].{q_id}: invalid ordinary diagnostics"
@@ -5021,6 +5021,7 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
         }
     }
 
+    verify_ordinary_diagnostics(&oracle_ordinary, engine.prompt_version())?;
     let (cold, warm) = if let Some(binary) = &args.binary {
         engine.close().await;
         let payload = json!({
@@ -5076,7 +5077,6 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
             .as_array()
             .ok_or_else(|| ValidateError::failed("missing warm array in parity binary output"))?
             .clone();
-        verify_ordinary_diagnostics(&oracle_ordinary)?;
         verify_parity_prepared(&cold_out, &warm_out)?;
         (cold_out, warm_out)
     } else {
@@ -5130,7 +5130,6 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
         }
         let _ = engine.invalidate(&h).await;
         engine.close().await;
-        verify_ordinary_diagnostics(&oracle_ordinary)?;
         verify_parity_prepared(&cold_out, &warm_out)?;
         (cold_out, warm_out)
     };

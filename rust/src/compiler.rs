@@ -2,6 +2,7 @@ use crate::error::*;
 use serde_json::{Map, Value, json};
 
 pub const PROMPT_VERSION: &str = "unridden-gemma-choice-v1";
+pub const GLIMMER_PROMPT_VERSION: &str = "sidepull-glimmer-choice-2026-12-21-v1";
 pub const PREPARED_VERSION: &str = "unridden-rubric-first-v1";
 const SYSTEM: &str = "Use the supplied state to answer one finite decision question. Select exactly one listed label. Do not explain or produce other text.";
 const REPLY: &str = "\n\nReply with one option label only.";
@@ -193,7 +194,13 @@ impl Question {
         format!("{SYSTEM}\n\n{}\n\nSTATE:", self.block)
     }
 
-    pub fn payload(&self, state: &str, share: bool, rubric: Option<&str>) -> Value {
+    pub fn payload(
+        &self,
+        state: &str,
+        share: bool,
+        rubric: Option<&str>,
+        prompt_version: &str,
+    ) -> Value {
         let (content, bytes, version) = if let Some(h) = rubric {
             (format!("{h}\n{state}{REPLY}"), h.len(), PREPARED_VERSION)
         } else {
@@ -203,7 +210,7 @@ impl Question {
             } else {
                 0
             };
-            (prefix + &self.full_block(), n, PROMPT_VERSION)
+            (prefix + &self.full_block(), n, prompt_version)
         };
         json!({
             "id": self.id,
