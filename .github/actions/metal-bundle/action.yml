@@ -26,16 +26,56 @@ runs:
         if ! rustup run 1.95.0 rustc --version >/dev/null 2>&1; then
           rustup toolchain install 1.95.0 --profile minimal
         fi
-        cargo +1.95.0 build --locked --release --features cli --bin sidepull
-        echo "bin=$PWD/target/release/sidepull" >> "$GITHUB_OUTPUT"
+        cargo +1.95.0 build --locked --features cli --bin sidepull
+        echo "bin=$PWD/target/debug/sidepull" >> "$GITHUB_OUTPUT"
+
+    # ggml compiles through ccache whenever it is installed. ccache hashes the
+    # sources, headers and flags of every file, and COMPILERCHECK the version of
+    # the compiler, because /usr/bin/c++ only looks up the real one. So the key
+    # just has to change when the cache should be filled again (ADR 0024).
+    - name: Install ccache and name its cache
+      id: ccache
+      shell: bash
+      env:
+        CCACHE_VERSION: 4.14.4
+        CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
+      run: |
+        name="ccache-${CCACHE_VERSION}-darwin"
+        curl --fail --silent --show-error --location --retry 3 \
+          --output "$RUNNER_TEMP/$name.tar.gz" \
+          "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/$name.tar.gz"
+        echo "$CCACHE_SHA256  $RUNNER_TEMP/$name.tar.gz" | shasum -a 256 --check
+        tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$name.tar.gz"
+        echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+        {
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+          echo "CCACHE_COMPILERCHECK=%compiler% --version"
+        } >> "$GITHUB_ENV"
+        {
+          echo "$name"
+          c++ --version
+          xcrun --show-sdk-build-version
+          shasum -a 256 rust/src/build_base.rs rust/src/build_worker.rs rust/src/bundle.rs
+          find unridden/api/native -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256
+        } | tee "$RUNNER_TEMP/ccache-key"
+        echo "key=ccache-metal-$(shasum -a 256 "$RUNNER_TEMP/ccache-key" | cut -c1-32)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the compiler cache
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        key: ${{ steps.ccache.outputs.key }}
+        restore-keys: ccache-metal-
+        path: ${{ runner.temp }}/ccache
 
     - name: Build the llama.cpp base runtime with Metal
       shell: bash
       env:
         SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
-      run: >-
-        "$SIDEPULL_BIN" worker build-base
-        --out build/llama-base --metal --no-native
+      run: |
+        ccache --zero-stats
+        "$SIDEPULL_BIN" worker build-base \
+          --out build/llama-base --metal --no-native
 
     # The worker build runs ctest, which is the worker-utils test again, this
     # time through the CMake project linked against the Metal base.
@@ -43,9 +83,19 @@ runs:
       shell: bash
       env:
         SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
-      run: >-
-        "$SIDEPULL_BIN" worker build
-        --base build/llama-base --output build/api-worker --check-glimmer
+        CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      run: |
+        "$SIDEPULL_BIN" worker build \
+          --base build/llama-base --output build/api-worker --check-glimmer
+        ccache --show-stats
+
+    # A tag can only read a cache that main saved.
+    - name: Save the compiler cache
+      if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        key: ${{ steps.ccache.outputs.key }}
+        path: ${{ runner.temp }}/ccache
 
     - name: Pack the bundle
       id: pack
