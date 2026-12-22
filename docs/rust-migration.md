@@ -1,13 +1,15 @@
 # Sidepull Python-to-Rust Migration and Inspan Transition
 
-Epic [OttoOps/sidepull#79](https://github.com/OttoOps/sidepull/issues/79) migrates
-Sidepull's remaining first-party Python code to Rust so the repository can retire
-Python while keeping the `llama.cpp` C++ native worker boundary
-(`unridden/api/native/*.cpp`, `*.h`, `CMakeLists.txt`, and patches) unchanged.
+Epic [OttoOps/sidepull#79](https://github.com/OttoOps/sidepull/issues/79)
+migrated Sidepull's first-party Python code to Rust and retired the application
+Python package and scripts in Phase 7c ([ADR 0021](adr/0021-retire-application-python.md)),
+while keeping the `llama.cpp` C++ native worker boundary
+(`unridden/api/native/*.cpp`, `*.h`, `CMakeLists.txt`, and patches) and the
+isolated [ADR 0020](adr/0020-ai-review-status.md) AI-review gate unchanged.
 
-During migration, the existing Python implementation (`sidepull/`, `unridden/`,
-`scripts/unridden/`) stays intact as the reference oracle until downstream
-consumers move over and equivalence is verified.
+The final release carrying the legacy Python implementation (`sidepull/`,
+`unridden/`, `scripts/unridden/`, `pyproject.toml`, `uv.lock`) is archived at
+tag `v0.9.0`.
 
 ## Current Rust vs. Python inventory
 
@@ -30,7 +32,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Contract and regression test suites (Python-free Rust suite + full Python coverage audit) | Rust (Phase 6a merged via PR #105 (`536e9a2`); Phase 6b merged via PR #107 (`bffb942`); Phase 6c merged via PR #108 (`2b486a6`), closing `#85` with `/v2` snapshots suite, 422 field-precision fixes, store/serde guards, and full 509-case coverage map; 22 ADR 0020 `test_ai_review.py` tests stay in Python) | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/parity_server.rs`, `rust/tests/api_contracts.rs`, `rust/tests/snapshots_contracts.rs`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a+6b+6c, closed) |
 | Phase 7a prerequisites (Rust builder provenance off `build.py`, `sidepull changelog-notes`, zero-`.py` Rust suite) | Rust (`build_worker.rs` compile-time provenance, `changelog` in default crate, `sidepull changelog-notes` behind `cli`; all 283+ Rust tests require zero `.py` files on disk) | `rust/src/build_worker.rs`, `rust/src/changelog.rs`, `rust/src/cli.rs`, `rust/tests/cli_builder.rs`, `rust/tests/changelog.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7a) |
 | Reversible Docker, CI & release cutover | Rust (Phase 7b complete: `docker/Dockerfile`, `.dockerignore`, `.github/actions/metal-bundle`, `.github/workflows/release.yml`, and non-Python jobs in `.github/workflows/ci.yml` switched to Rust; Python package, Python CI matrix, and Python parity step preserved until Phase 7c) | `docker/Dockerfile`, `.dockerignore`, `.github/workflows/`, `.github/actions/`, `rust/src/cli.rs`, `rust/src/server.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7b) |
-| Final Python package & script retirement | Pending Phase 7c (gated on [Inspan #1499](https://github.com/OttoOps/inspan/issues/1499) + explicit cutover approval; ADR 0020 AI-review gate stays in Python) | `pyproject.toml`, `uv.lock`, `sidepull/`, `unridden/`, `scripts/unridden/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7c) |
+| Final Python package & script retirement | Complete (Phase 7c: retired the 93 application Python paths, `pyproject.toml`, and `uv.lock`; archived at tag `v0.9.0`; ADR 0020 AI-review gate and its 22 `unittest` tests stay in Python) | `.github/workflows/ci.yml`, `docs/`, `scripts/unridden/systemd/`, `docs/adr/0021-retire-application-python.md` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7c) |
 
 ### Cargo feature gating
 
@@ -72,7 +74,7 @@ sidepull worker fetch \
   [--require-attestation]
 ```
 
-Defaults and behavior match `sidepull-api worker fetch`:
+Defaults and behavior match the retired `sidepull-api worker fetch` CLI (tag `v0.9.0`):
 
 - `--output`: `build/api-worker` for `worker`, `build/api-snapshot-worker` for `snapshot-worker`. Must not already exist.
 - `--flavor`: `metal` on Apple Silicon macOS (requires macOS `14.0` or newer; Intel macOS is refused); on Linux, auto-detected from `nvidia-smi` (`>= 580.65` -> `cuda13`, `>= 525.60` -> `cuda12`, otherwise `cpu`).
@@ -224,12 +226,12 @@ sidepull gateway \
 
 ### Sample systemd units (`scripts/unridden/systemd/`)
 
-The repository sample units are updated to invoke `%h/.cargo/bin/sidepull`
-while keeping live host units untouched until cutover and documenting the
-one-line Python rollback directly above each `ExecStart`:
+The repository sample units invoke `%h/.cargo/bin/sidepull` while keeping live
+host units untouched until cutover (the legacy Python implementation was
+retired after tag `v0.9.0`):
 
-- `scripts/unridden/systemd/localai-unridden-gateway.service`: runs `%h/.cargo/bin/sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto` (rollback: `.venv/bin/python -m unridden.harness ...`), preserving unit name, dependencies, `UMask=0077`, `NoNewPrivileges=true`, and restart policy.
-- `scripts/unridden/systemd/90-private-backend.conf`: drop-in override running `%h/.cargo/bin/sidepull serve --gpu --snapshots --no-v1 --uds %t/unridden-backend/api.sock` (rollback: `.venv/bin/python -m unridden.api.cli serve ...`), preserving `RuntimeDirectory=unridden-backend`, `RuntimeDirectoryMode=0700`, and `UMask=0077` (when paired with the drop-in, pass `--backend-uds %t/unridden-backend/api.sock` to `sidepull gateway`).
+- `scripts/unridden/systemd/localai-unridden-gateway.service`: runs `%h/.cargo/bin/sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto`, preserving unit name, dependencies, `UMask=0077`, `NoNewPrivileges=true`, and restart policy.
+- `scripts/unridden/systemd/90-private-backend.conf`: drop-in override running `%h/.cargo/bin/sidepull serve --gpu --snapshots --no-v1 --uds %t/unridden-backend/api.sock`, preserving `RuntimeDirectory=unridden-backend`, `RuntimeDirectoryMode=0700`, and `UMask=0077` (when paired with the drop-in, pass `--backend-uds %t/unridden-backend/api.sock` to `sidepull gateway`).
 
 Live host services under `~/.config/systemd/user/` are NOT modified automatically; operators install the compiled `--features server,cli` binary and cut over units explicitly.
 
@@ -310,7 +312,7 @@ sidepull validate parity [--fixture | --allow-gpu --manifest PATH --model PATH] 
 
 - **GPU & worker safety guards**: `api-v1`, `api-failures`, and live `parity` require explicit `--allow-gpu` (exiting with code `2` when omitted), run preflight `systemctl --user list-units --state=running unridden-*.service` and `nvidia-smi --query-gpu=memory.free` checks, and route real worker stderr to `/tmp/llama-server.log` (copying newly written lines into `<out>/native-worker.log` and optional `--extra-log`).
 - **Exit codes**: `0` when all checks pass, `1` when any validation assertion or check fails, and `2` on invalid flags, missing guards, out-of-range parameters (`--pairs` outside `1..=100`), or unreadable config/fixture paths.
-- **Offline tests (`rust/tests/validate.rs`)**: cover pure `/v1` audit/distribution/tolerance/diagnostics helpers, in-process `/v1` and failure-path scenarios against CPU `worker.py`, `/v2` validation on both `split18-30-v1` (30 blocks) and `full-v1` (42 blocks), `harness` (TCP and UDS) and `harness-automatic` end-to-end against real `harness_router`, parity comparison/prepared verification, and CLI help/exit-code smoke tests with zero GPU or network access.
+- **Offline tests (`rust/tests/validate.rs`)**: cover pure `/v1` audit/distribution/tolerance/diagnostics helpers, in-process `/v1` and failure-path scenarios against the pure-Rust CPU fixture worker, `/v2` validation on both `split18-30-v1` (30 blocks) and `full-v1` (42 blocks), `harness` (TCP and UDS) and `harness-automatic` end-to-end against real `harness_router`, parity comparison/prepared verification, and CLI help/exit-code smoke tests with zero GPU or network access.
 
 ## Phase 5a Library: `sidepull::snapshots::lens` and `sidepull::snapshots::deliberation`
 
@@ -593,14 +595,13 @@ sidepull bench competitor-so1-import \
 ```
 
 - **External third-party inference boundaries remaining outside Rust**:
-  only the external third-party ML inference runtimes remain outside Rust:
+  only the external third-party ML inference runtimes remain outside Rust (the
+  historical Python benchmark wrapper scripts remain archived at tag `v0.9.0`):
   - Python `laya` library runtime (`laya.Router().predict(...)`,
-    `laya.agent.Agent`, `laya.common` tokenizer truncation replay in
-    `scripts/unridden/bench_competitor_laya.py`).
+    `laya.agent.Agent`, `laya.common` tokenizer truncation replay).
   - Python `so1` (`so1.decider.Decider`, `ChatFormat`, `PromptBuilder`),
     HuggingFace `transformers.AutoTokenizer` chat-template rendering, and the
-    native `unridden/api/native/so1_probe.cpp` probe binary invoked by
-    `scripts/unridden/bench_competitor_so1.py`.
+    native `unridden/api/native/so1_probe.cpp` probe binary.
 - **Offline tests (`rust/tests/competitors.rs`)**: CPU-only, zero-network,
   zero-vendor-runtime coverage verifying Kev mapping/renormalization/scoring/calibration,
   offline replay + `--dry-run`, mock Axum `/v1/systemone` HTTP retries/4xx/unreachable
@@ -908,62 +909,48 @@ so every change remains reversible until Phase 7c:
     preserved Python `.venv` rollback instructions while deferring `README.md`
     and exclusive Rust docs until Phase 7c.
 
-### Phase 7c: Final Python retirement prerequisites and preserved boundaries
+### Phase 7c: Final Python retirement (complete)
 
-Do not delete the Python distribution or scripts until Phase 7b has been
-verified green through CI and release packaging, the downstream blocker
-below is closed, and explicit user cutover approval is given:
+Phase 7c ([ADR 0021](adr/0021-retire-application-python.md)) retired the 93
+application Python paths (`pyproject.toml`, `uv.lock`, `sidepull/*.py`,
+`unridden/` application Python modules and tests, `scripts/unridden/*.py`,
+`rust/tests/worker.py`, `rust/tests/test_parity.py`, and
+`.github/scripts/changelog_notes.py`), leaving legacy tag `v0.9.0` as the
+archived reference for application Python:
 
-- **Downstream blocker - [OttoOps/inspan#1499](https://github.com/OttoOps/inspan/issues/1499)**:
-  Inspan `main` (`3859479`) still provisions `uv` and gates linked startup on
-  `venv/bin/python`. Removing `pyproject.toml`, `uv.lock`, `sidepull/`, or
-  `unridden/` before Inspan `#1499` lands would break Inspan's checksum-pinned
-  source install.
-- **Preserve the isolated ADR 0020 AI-review gate**:
-  Keep `.github/scripts/ai_review.py`, `.github/workflows/ai-review-gate.yml`,
-  `.github/workflows/ai-review-relay.yml`, and its 22 unit tests in
-  `unridden/tests/test_ai_review.py` intact. Those 22 tests run standalone
-  from just those 4 files with zero project dependencies via
+- **Preserved ADR 0020 AI-review gate (byte-identical)**:
+  `.github/scripts/ai_review.py`, `.github/workflows/ai-review-gate.yml`,
+  `.github/workflows/ai-review-relay.yml`, and the 22 stdlib unit tests in
+  `unridden/tests/test_ai_review.py` remain untouched. The `python (3.12)` and
+  `python (3.13)` CI jobs use `actions/setup-python@v6` and run
   `PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py`
-  on Python 3.12 and 3.13 (with `git` on `PATH`). Both exact status names
-  `python (3.12)` and `python (3.13)` are required by repository ruleset
-  `23795499`, so preserve those check names for the isolated gate at final
-  cutover unless the repository owner updates the ruleset.
-- **Preserve native C++ worker sources and parity fixture lifecycle**:
-  Keep all C++ sources, headers, `CMakeLists.txt`, and patches under
-  `unridden/api/native/` (`worker.cpp`, `worker-tokenizer.h`,
-  `worker-utils.h`, `worker-utils-test.cpp`, `glimmer-vocab-test.cpp`,
-  `snapshots/snapshot-worker.cpp`, `patches/gemma4-layer-range.patch`,
-  `so1_probe.cpp`). Keep `rust/tests/worker.py` and `rust/tests/test_parity.py`
-  until the CI `pytest rust/tests` cross-language parity step retires.
-- **Preserve external third-party ML inference boundaries outside Rust**:
-  Only the external third-party competitor inference runtimes remain outside
-  Rust: the Python `laya` runtime (`laya.Router`, `laya.agent.Agent`,
-  `laya.common`), the Python `so1` runtime (`so1.decider.Decider`,
-  `ChatFormat`, `PromptBuilder`) with HuggingFace `transformers.AutoTokenizer`,
-  and the native `unridden/api/native/so1_probe.cpp` probe binary. All
-  Sidepull-owned import, mapping, scoring, and calibration stay in Rust
-  (`sidepull bench competitor-*`).
-- **Final retirement scope (only after Phase 7b green + Inspan #1499 closed + explicit user approval)**:
-  Retire `pyproject.toml`, `uv.lock`, `sidepull/`, the Python modules under
-  `unridden/` (preserving `unridden/api/native/` C++/CMake/patches,
-  `unridden/examples/`, and `unridden/tests/test_ai_review.py` or its relocated
-  home), `scripts/unridden/*.py`, `rust/tests/worker.py`,
-  `rust/tests/test_parity.py`, and `.github/scripts/changelog_notes.py`; switch
-  `macos-metal`'s remaining bundle test step to
-  `cargo +1.95.0 test --locked --features cli --test bundle_fetch --test cli_builder`;
-  retire the `python (3.12)`/`python (3.13)` matrix and Python parity step; and
-  update `README.md` and `docs/` to point exclusively at the Rust binaries.
+  with zero `uv` or project dependencies, preserving the required check names.
+- **Rust-only CI jobs**:
+  The `rust` job (`Rust library and CLI`) drops `setup-uv` and Python parity in
+  favor of `sidepull validate parity --fixture` (standalone self-dispatch and
+  with `sidepull-fixture-worker` + `examples/parity`). The `macos-metal` job
+  replaces `setup-uv`/`pytest` with
+  `cargo +1.95.0 test --locked --features cli --test bundle_fetch --test cli_builder`
+  before running `worker-utils-test.cpp` and `./.github/actions/metal-bundle`.
+- **Preserved native C++ workers, fixtures, and compatibility**:
+  All C++ sources, headers, `CMakeLists.txt`, and patches under
+  `unridden/api/native/`, all JSON fixtures under `unridden/examples/`, all
+  Rust binaries/aliases, wire contracts, model/protocol IDs, and schema 2
+  manifest compatibility (including historical `build.py` provenance) remain
+  intact.
+- **Active docs, templates, and sample systemd units updated**:
+  No active instruction in `README.md`, `docs/`, `unridden/api/README.md`,
+  `.github/`, `NOTICE`, or `scripts/unridden/systemd/` requires application
+  Python or a `.venv`. Historical results and research reports retain their
+  original measurements intact while labeling legacy Python transcripts and
+  linking tag `v0.9.0`.
 
 ## Inspan transition path
 
-Inspan embeds the Sidepull Rust crate for local Muse Glimmer decisions and
-currently runs a Python virtual-environment startup/install check alongside its
-checksum-pinned source install (tracked in
-[OttoOps/inspan#1499](https://github.com/OttoOps/inspan/issues/1499) - Inspan
-`main` `3859479` still provisions `uv` and gates linked startup on
-`venv/bin/python`, blocking Phase 7c Python retirement). Moving Inspan off
-Python must keep two guarantees intact: verified release integrity (ADR 0019 /
+Inspan embeds the Sidepull Rust crate for local Muse Glimmer decisions.
+Moving Inspan off any Python virtual-environment startup or install check
+(tracked in [OttoOps/inspan#1499](https://github.com/OttoOps/inspan/issues/1499))
+must keep two guarantees intact: verified release integrity (ADR 0019 /
 [Inspan #1476](https://github.com/OttoOps/inspan/issues/1476) /
 [Inspan #1479](https://github.com/OttoOps/inspan/issues/1479)) and fail-closed
 unprepared fallback.

@@ -283,10 +283,11 @@ question batches. That API migration preserved game policy. The subsequent
 [information-timing correction](tetris-information-correction.md) changes
 real-time scheduling independently of the gateway, on all three API routes.
 
-With the native snapshot backend and gateway already healthy:
+With the native snapshot backend and gateway already healthy (built with
+`cargo build --locked --release --features server,cli --bin sidepull`):
 
 ```bash
-uv run python scripts/unridden/play_tetris.py --agent choice --seed 0 \
+target/release/sidepull play-tetris --agent choice --seed 0 \
   --max-pieces 100 --compact --prune --static-state \
   --trace outputs/tetris/gateway-seed0.jsonl
 ```
@@ -322,6 +323,10 @@ gateway results. See the [gateway guide](../gateway-deployment.md) for the
 current client-facing API.
 
 ## Reproduce the historical native path
+
+Historical Python command transcript recorded with the original run (archived
+at legacy tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0); on
+`main`, use `sidepull serve` and `sidepull play-tetris` with the same flags):
 
 ```bash
 uv run python -m unridden.api.cli serve --gpu --snapshots --no-v1 --port 8091 &

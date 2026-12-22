@@ -1,5 +1,9 @@
 # Survey of open decision-readout projects
 
+*Historical September 2026 survey: references to Sidepull/Unridden Python
+modules and scripts below correspond to the retired Python tree archived at
+legacy tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0).*
+
 Eight public projects that answer typed questions by reading logits, or by
 reading a trained decision head, were read against unridden in September 2026.
 Each was cloned read-only, at depth 1, and read as source; nothing was installed

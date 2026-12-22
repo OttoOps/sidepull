@@ -116,10 +116,13 @@ can coordinate with you. New bug reports and feature requests start with
 
 ## Development setup
 
-Use Linux or macOS, Git, Python 3.12 or newer, and
-[uv](https://docs.astral.sh/uv/). The native worker additionally needs a C++17
-compiler and CMake 3.16 or newer; the GPU path needs your own llama.cpp build
-and a Gemma GGUF, which this repository does not ship.
+Use Linux or macOS, Git, and Rust 1.95 or newer (`rustup toolchain install
+1.95.0 --profile minimal --component rustfmt --component clippy`). The native
+worker additionally needs a C++17 compiler and CMake 3.16 or newer; the GPU
+path needs your own llama.cpp build (or prebuilt bundle) and a GGUF model,
+which this repository does not ship. Python 3.12+ (standard library only, no
+`uv` or packages) is only needed when editing the standalone ADR 0020 AI-review
+gate under `.github/scripts/ai_review.py`.
 
 Fork the repository, clone your fork, and create a branch for your change:
 
@@ -128,32 +131,37 @@ git clone https://github.com/YOUR_USERNAME/sidepull.git
 cd sidepull
 git remote add upstream https://github.com/OttoOps/sidepull.git
 git switch -c fix/describe-the-change
-uv sync --dev
 ```
 
 You do not need a GPU, a model, or a llama.cpp build to work on most of the
-project. The Python test suite runs entirely against fakes, and the C++ helper
-test links nothing but the standard library. Only end-to-end validation
-against a real model needs hardware; loading the default Gemma GGUF takes
-roughly 18 GiB of VRAM, so check your free VRAM before opting in with `--gpu`.
+project. The Rust test suite runs entirely against pure-Rust deterministic
+fixture workers, and the C++ helper test links nothing but the standard
+library. Only end-to-end validation against a real model needs hardware;
+loading the default Gemma GGUF takes roughly 18 GiB of VRAM, so check your
+free VRAM before opting in with `--gpu`.
 
 ## Make and check your change
 
 Keep a pull request focused on one change. Match the surrounding style. For a
 behavior change, add a regression that exercises what a caller can observe
 through the HTTP API, the CLI, or the worker protocol; the tests in
-`unridden/tests` show the pattern.
+`rust/tests` show the pattern.
 
 Run the checks CI runs, from the repository root:
 
 ```sh
-uv run ruff format --check .
-uv run ruff check .
-uv run mypy --strict --explicit-package-bases sidepull unridden scripts
-uv run pytest
+cargo +1.95.0 fmt --check
+cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
+cargo +1.95.0 test --locked
+cargo +1.95.0 test --locked --all-features
+cargo +1.95.0 build --locked --features server --bins --examples
+cargo +1.95.0 build --locked --features server,cli --bin sidepull --bin sidepull-fixture-worker
+./target/debug/sidepull validate parity --fixture
+SIDEPULL_FIXTURE_WORKER=./target/debug/sidepull-fixture-worker \
+  ./target/debug/sidepull validate parity --fixture --binary ./target/debug/examples/parity
 ```
 
-`uv run ruff format .` applies the formatting rather than just reporting it.
+`cargo +1.95.0 fmt` applies the formatting rather than just reporting it.
 
 The C++ helper test for `unridden/api/native/worker-utils.h` is
 self-contained and needs no llama.cpp:
@@ -240,5 +248,5 @@ PRs opened by `ottoops-release-bot[bot]` or `dependabot[bot]` are exempt.
 When changing the [evaluator](scripts/ai_review.py), update `SCRIPT_BLOB`
 in the [gate workflow](workflows/ai-review-gate.yml) with the output of
 `git hash-object .github/scripts/ai_review.py`. Run
-`uv run pytest -q unridden/tests/test_ai_review.py` to check the verdicts
-and pin. See [ADR 0020](../docs/adr/0020-ai-review-status.md).
+`PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py`
+to check the verdicts and pin. See [ADR 0020](../docs/adr/0020-ai-review-status.md).

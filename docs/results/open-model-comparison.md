@@ -398,9 +398,12 @@ The remaining five projects in the survey were not benchmarked.
 
 ## Evidence
 
-`outputs/` is not committed. The three benchmark drivers, the so1 helper and
-the outcome-diff tool are committed with this page. Every figure here comes
-from these run directories and the drivers that produced them.
+`outputs/` is not committed. The `so1_probe.cpp` helper remains in this
+repository; the historical Python benchmark drivers and diff script listed below
+are archived at legacy tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0)
+(replaced on `main` by `sidepull bench competitor-*` and
+`sidepull compare competitor-outcomes`). Every figure here comes from these run
+directories and the drivers that produced them.
 
 | Item | Path |
 | --- | --- |

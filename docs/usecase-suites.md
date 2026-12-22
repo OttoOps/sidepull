@@ -65,8 +65,11 @@ omits is treated as worse than every listed one when pairs are counted.
 
 ## Running them
 
+Build the `sidepull` CLI (`cargo build --locked --release --features cli --bin sidepull`),
+then run:
+
 ```bash
-PYTHONPATH=. python scripts/unridden/run_usecase_suites.py \
+target/release/sidepull research run-usecase-suites \
   --suites unridden/examples/usecases \
   --out runs/usecase-suites-001 \
   --worker build/api-worker/build/unridden-worker \
@@ -86,7 +89,7 @@ PYTHONPATH=. python scripts/unridden/run_usecase_suites.py \
   `--batched-context` sizes its KV cache. It too changes the batch shape, so it
   is a third configuration to hold fixed, not a free speedup. The run records
   all four settings in `run.json`.
-- `scripts/unridden/compare_observations.py --left <a>/observations.jsonl
+- `target/release/sidepull compare observations --left <a>/observations.jsonl
   --right <b>/observations.jsonl` reduces two runs to answer changes, the
   largest probability and raw logit moves, tokens, and latency.
 - One backend serves all 241 requests, with one model load.

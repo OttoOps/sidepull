@@ -9,45 +9,47 @@ auditable. Decisions behind it: [0001](adr/0001-full-depth-label-readout-in-an-o
 ## Process model
 
 ```
-HTTP client  ->  FastAPI app (unridden/api/app.py)
-                   ApiService: single-flight guard, timeouts
-                     compiler.py   -> one prompt per question
-                     native_backend.py -> JSONL over stdio
-                       native/worker.cpp (one owned child, llama.cpp linked)
-                     mapping.py    -> typed answers and diagnostics
+HTTP client  ->  Axum server (rust/src/http.rs, `sidepull serve` / `sidepull-server`)
+                   Engine (rust/src/lib.rs): single-flight guard, timeouts
+                     compiler.rs  -> one prompt per question
+                     native.rs    -> JSONL over stdio
+                       unridden/api/native/worker.cpp (one owned child, llama.cpp linked)
+                     mapping.rs   -> typed answers and diagnostics
 ```
 
-- **Importing the package starts nothing.** `create_app()` builds the app
-  without loading a model or touching the GPU. The ASGI lifespan owns the
-  child: it starts on startup and is closed on shutdown. The batch CLI does the
-  same thing around one batch.
-- **Exactly one child process.** `NativeBackend` spawns the worker executable
+- **Linking or configuring the crate starts nothing.** Constructing
+  `NativeConfig` does not load a model or touch the GPU. `Engine::start()`
+  owns the child: it starts on startup and `Engine::close()` tears it down.
+  The HTTP server (`sidepull serve` / `sidepull-server`) and batch CLI
+  (`sidepull run`) manage the same lifecycle around a server run or one batch.
+- **Exactly one child process.** `Engine` spawns the worker executable
   with the model path, both provenance hashes, and the runtime sizes as
   arguments, passes the runtime directory it just verified as `--runtime-dir`,
-  and sets `LD_LIBRARY_PATH` to the same directory. The worker dlopens its ggml
+  and sets `LD_LIBRARY_PATH` (or `DYLD_LIBRARY_PATH` on macOS) to the same
+  directory. The worker dlopens its ggml
   backends from there, so it loads exactly the files the manifest vouched for;
-  `LD_LIBRARY_PATH` covers the libraries those pull in, whose own `DT_RUNPATH`
+  the library path covers the libraries those pull in, whose own `DT_RUNPATH`
   would otherwise point at the machine that built them. `GPU` is an explicit
   opt-in flag; without it the worker runs on CPU.
-- **One request at a time.** `ApiService` holds a busy flag; a second concurrent
+- **One request at a time.** `Engine` holds a busy guard; a second concurrent
   request gets 429 without reaching the backend. The worker context is created
   with a single sequence.
 - **No automatic restart.** Any ambiguous transport failure, timeout,
-  cancellation, protocol violation, or unknown exception reaps that exact child
+  cancellation, protocol violation, or unknown error reaps that exact child
   and marks the backend unavailable. `/health` and every later request answer
-  529 until the app is restarted. This is deliberate: a silent restart would
+  529 until the process is restarted. This is deliberate: a silent restart would
   reload about 17 GiB onto a GPU with nobody checking headroom.
-- **Worker stderr never reaches a client.** It is drained into a bounded tail of
-  the last 200 lines and logged at DEBUG under the `unridden.api.native`
-  logger. HTTP error bodies carry a code, a message, an optional field name, and
-  a retryable flag, and nothing else.
-- **A hostile environment is refused at startup.** Both the Python side and the
+- **Worker stderr never reaches a client.** It is drained into the configured
+  native worker log (`/tmp/llama-server.log` by default). HTTP error bodies
+  carry a code, a message, an optional field name, and a retryable flag, and
+  nothing else.
+- **A hostile environment is refused at startup.** Both the Rust host and the
   worker reject environment variables that would change the computation, such as
   an early-exit layer override or the CUDA fusion and graph disables.
 
 ## Prompt compilation
 
-`compiler.py` turns each question into a standalone prompt:
+`rust/src/compiler.rs` turns each question into a standalone prompt:
 
 ```
 <system instruction>
@@ -140,7 +142,7 @@ measures both facts; see
 
 One JSON object per line in each direction over the child's stdin and stdout.
 Every line is bounded at 4 MiB on both sides; a longer line is a protocol error
-that reaps the child. The Python side clamps its outgoing envelope to the same
+that reaps the child. The Rust host clamps its outgoing envelope to the same
 constant that the worker enforces.
 
 **Handshake.** The worker's first line is a `hello`:
@@ -214,13 +216,15 @@ reaps the child.
 
 ## Provenance manifests
 
-The worker is built by `python -m unridden.api.native.build`, which is
-create-only: it refuses an output directory that already exists, so a build can
-never be silently overwritten. Before compiling it validates the base runtime:
-the base manifest must name a llama.cpp revision, the headers and shared
-libraries must be present, and every library must hash to the value recorded in
-the base manifest. It then compiles, and runs the CPU unit test for the worker
-helpers, which loads no model and does no GPU work.
+The worker is built by `sidepull worker build` (`rust/src/build_worker.rs`),
+which is create-only: it refuses an output directory that already exists, so a
+build can never be silently overwritten. Before compiling it validates the base
+runtime: the base manifest must name a llama.cpp revision, the headers and
+shared libraries must be present, and every library must hash to the value
+recorded in the base manifest. It then compiles, and runs the CPU unit test for
+the worker helpers, which loads no model and does no GPU work. Historical
+manifests built by the retired Python builder (`build.py`, archived at tag
+`v0.9.0`) remain accepted alongside manifests recording `build_worker.rs`.
 
 The resulting `build.json` records:
 
@@ -254,7 +258,7 @@ manifest saying 2048 and raises no mismatch. The source and helper hashes are a
 build record and are not rechecked at startup.
 
 The model file is hashed at startup either way. It is pinned only if you
-configure a SHA-256 (`ApiConfig.model_sha256`, CLI `--model-sha256`); with a pin
+configure a SHA-256 (`NativeConfig.model_sha256`, CLI `--model-sha256`); with a pin
 set, any other file is refused before the model is loaded, and unset (the
 default) the backend accepts whatever `model_path` points at.
 

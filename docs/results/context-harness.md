@@ -130,6 +130,11 @@ final implementation checks.
 
 ## Reproduction and local artifacts
 
+Historical Python command transcript from the September 27, 2026 run (archived
+at legacy tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0); on
+`main`, use `sidepull validate harness-automatic`, `sidepull validate harness`,
+and `sidepull bench harness`):
+
 ```bash
 .venv/bin/python scripts/unridden/validate_harness_automatic.py
 .venv/bin/python scripts/unridden/validate_harness.py \

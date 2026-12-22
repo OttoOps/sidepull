@@ -25,10 +25,10 @@ The standalone context gateway (`sidepull gateway`), model server
 **Versioned release archive availability:** Published release archives through
 `v0.8.0` predate `70e98ca` (PR #110) and package only `sidepull-server` (with
 the `unridden-server` symlink) inside `sidepull-server-<version>-<target>.tar.gz`.
-The full `sidepull` binary (`--features server,cli`) is packaged alongside
-`sidepull-server` inside `sidepull-server-<version>-<target>.tar.gz` starting
-with the first release cut after `70e98ca`. Until you are using a release cut
-after `70e98ca`, build `sidepull` from source with Rust 1.95+:
+Starting with `v0.9.0`, the full `sidepull` binary (`--features server,cli`) is
+packaged alongside `sidepull-server` inside
+`sidepull-server-<version>-<target>.tar.gz`. You can also build `sidepull` from
+source with Rust 1.95+:
 
 ```bash
 # Option 1: build from source with the release/dist profile and install to ~/.cargo/bin
@@ -62,9 +62,9 @@ The repository checks in two sample user systemd unit files:
   for `localai-unridden-snapshots.service` switching the `/v2` snapshot backend
   from TCP to a private Unix socket (`%t/unridden-backend/api.sock`).
 
-Building `sidepull`, updating repository docs or sample units, or importing the
-Python package does **not** install, enable, modify, or restart live user units
-under `~/.config/systemd/user/`. Live host units remain under operator control;
+Building `sidepull` or updating repository docs and sample units does **not**
+install, enable, modify, or restart live user units under
+`~/.config/systemd/user/`. Live host units remain under operator control;
 inspect `systemctl --user status` and review checkout, binary, and backend unit
 paths before installing or modifying any unit on a host.
 
@@ -232,21 +232,15 @@ an installed front unit completely, delete only
 `localai-unridden-gateway.service` from `~/.config/systemd/user/` and run
 `systemctl --user daemon-reload`.
 
-### Python `.venv` rollback
+### Legacy Python implementation (tag `v0.9.0`)
 
-During Phase 7b, the Python implementation remains installed as a reversible
-rollback path matching the `# Python rollback:` lines in
-`scripts/unridden/systemd/`:
-
-```ini
-# Gateway unit rollback (scripts/unridden/systemd/localai-unridden-gateway.service):
-ExecStart=%h/src/ottomation/unridden/.venv/bin/python -m unridden.harness --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto
-
-# Private UDS backend drop-in rollback (scripts/unridden/systemd/90-private-backend.conf):
-ExecStart=%h/src/ottomation/unridden/.venv/bin/python -m unridden.api.cli serve --gpu --snapshots --no-v1 --uds %t/unridden-backend/api.sock
-```
-
-For manual CLI fallback from the repository root, `.venv/bin/python -m unridden.harness ...` (or `.venv/bin/sidepull-gateway ...`) and `.venv/bin/python -m unridden.api.cli serve ...` accept the same transport and policy flags (replacing `--backend-url` with `--backend-uds` when paired with the UDS drop-in). After switching `ExecStart=` in any installed unit, run `systemctl --user daemon-reload` and restart the unit.
+Application Python (including the retired `unridden.harness` gateway and
+`unridden.api.cli` server) was retired from `main` after tag
+[`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0)
+([ADR 0021](adr/0021-retire-application-python.md)). If an operator needs the
+legacy Python implementation, check out tag `v0.9.0` separately. After any
+`ExecStart=` change in an installed user unit, run
+`systemctl --user daemon-reload` and restart the unit.
 
 ## Historical transport measurements (Gemma 4 snapshots only)
 

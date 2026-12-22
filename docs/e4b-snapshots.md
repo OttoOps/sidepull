@@ -16,7 +16,8 @@ measured on a source build.
 
 ## Install
 
-Use Linux or WSL2 with an NVIDIA GPU, Python 3.12+, uv and Git. The qualified
+Use Linux or WSL2 with an NVIDIA GPU, Rust 1.95+, and Git (plus `curl` and `jq`
+for the verification commands below; no Python or `uv` is needed). The qualified
 setup used an RTX 5090, and a minimum E4B GPU size has not been established.
 The model download is 5.13 GB. The worker download is about 630 MB for
 `cuda13` and 790 MB for `cuda12`, and the
@@ -29,12 +30,16 @@ does not build for GPUs older than Turing, so those need a CUDA 12 toolkit.
 From a clone of this repository, run:
 
 ```bash
-uv sync
-uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
-  gemma-4-E4B-it-UD-Q4_K_XL.gguf --local-dir models
+cargo build --locked --release --features server,cli --bin sidepull
+
+# Download E4B into models/ (5.13 GB, Apache-2.0, not gated; you can also use
+# the external third-party huggingface_hub CLI `hf download` if installed).
+mkdir -p models
+curl -fL -o models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
+  https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-UD-Q4_K_XL.gguf
 
 # The output directory must be new.
-uv run sidepull-api worker fetch --kind snapshot-worker \
+target/release/sidepull worker fetch --kind snapshot-worker \
   --version 0.5.0 --output build/api-snapshot-worker
 ```
 
@@ -47,10 +52,10 @@ replaces the `worker fetch` command above:
 ```bash
 # Use your GPU's compute capability: 120 for an RTX 5090, 89 for an RTX 4090.
 # Both output directories must be new; choose new names if they already exist.
-uv run python scripts/unridden/build_base_runtime.py \
+target/release/sidepull worker build-base \
   --out build/llama-base-e4b-full --cuda --cuda-architectures 120 \
   --patch unridden/api/native/patches/gemma4-layer-range.patch
-uv run python -m unridden.api.native.snapshots.build \
+target/release/sidepull worker build-snapshot \
   --base build/llama-base-e4b-full --output build/api-snapshot-worker
 ```
 
@@ -65,20 +70,14 @@ Either route leaves the manifest in the same place. Check it before loading the
 model:
 
 ```bash
-uv run python - <<'PY'
-import json
-from pathlib import Path
-
-manifest = json.loads(Path("build/api-snapshot-worker/build.json").read_text())
-assert manifest.get("profiles", {}).get("full-v1") == "full", "This bundle predates full-v1"
-print("E4B full-v1 profile is available")
-PY
+jq -e '.profiles["full-v1"] == "full"' build/api-snapshot-worker/build.json >/dev/null \
+  && echo "E4B full-v1 profile is available"
 ```
 
 ## Start the server
 
 ```bash
-uv run sidepull-api serve --gpu --snapshots --no-v1 \
+target/release/sidepull serve --gpu --snapshots --no-v1 \
   --snapshot-profile full-v1 \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
   --snapshot-worker build/api-snapshot-worker/build/unridden-snapshot-worker \
@@ -99,43 +98,31 @@ advertised profile, creates a context snapshot from the bundled hello message,
 and asks the same three questions through `/v2/decisions`:
 
 ```bash
-uv run python - <<'PY'
-import json
-from pathlib import Path
+curl -fsS http://127.0.0.1:8091/v2/models \
+  | jq -e '.models[0] | .profile == "full-v1" and .limits.checkpoints == [42]' >/dev/null
 
-import httpx
+snapshot_id=$(
+  jq -c '{input: {kind: "context", state: .state}, checkpoints: [42], ttl_seconds: 3600}' \
+    unridden/examples/hello.json \
+  | curl -fsS -X POST http://127.0.0.1:8091/v2/snapshots \
+      -H 'content-type: application/json' --data-binary @- \
+  | jq -r '.snapshots[0].id'
+)
 
-hello = json.loads(Path("unridden/examples/hello.json").read_text())
-with httpx.Client(base_url="http://127.0.0.1:8091", timeout=120) as client:
-    response = client.get("/v2/models")
-    response.raise_for_status()
-    model = response.json()["models"][0]
-    assert model["profile"] == "full-v1", "Expected the E4B full-v1 server"
-    assert model["limits"]["checkpoints"] == [42], "Expected E4B's 42 blocks"
-
-    response = client.post("/v2/snapshots", json={
-        "input": {"kind": "context", "state": hello["state"]},
-        "checkpoints": [42],
-        "ttl_seconds": 3600,
-    })
-    response.raise_for_status()
-    snapshot_id = response.json()["snapshots"][0]["id"]
-
-    response = client.post("/v2/decisions", json={
-        "snapshot": {"id": snapshot_id, "relationship": "followup"},
-        "questions": hello["questions"],
-        "readout": {"completed_blocks": 42},
-    })
-    response.raise_for_status()
-    print(json.dumps(response.json(), indent=2))
-PY
+jq -c --arg id "$snapshot_id" \
+  '{snapshot: {id: $id, relationship: "followup"}, questions: .questions, readout: {completed_blocks: 42}}' \
+  unridden/examples/hello.json \
+| curl -fsS -X POST http://127.0.0.1:8091/v2/decisions \
+    -H 'content-type: application/json' --data-binary @- \
+| jq .
 ```
 
 The response contains `route`, `urgency`, and `duplicate_charge` answers,
 `usage.output_tokens: 0`, and snapshot usage with profile `full-v1`. Reuse the
 snapshot id for more questions about that state until it expires. This example
-uses in-memory persistence with a one-hour lifetime; see `/docs` on the
-running server for the request schema and persistence options.
+uses in-memory persistence with a one-hour lifetime; see
+[docs/rust.md](rust.md#run-the-standalone-server) and `sidepull serve --help`
+for persistence and server options.
 
 The published E4B tests verify exact identity after snapshot restore. They do
 not promise identical answers between `/v1` and `/v2`: token chunking can move

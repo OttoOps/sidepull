@@ -14,17 +14,17 @@ directory can keep its current name.
 
 | Surface | Sidepull | Compatibility |
 | --- | --- | --- |
-| Python distribution | `sidepull` from this checkout | Old modules remain in `unridden` |
-| CLI | `sidepull-api`, `sidepull-semif`, `sidepull-gateway` | `unridden-api`, `unridden-semif` and `python -m unridden.harness` still work |
+| Rust CLI | `sidepull` (`--features server,cli` or `--features cli`) | Replaces retired Python CLIs (`sidepull-api`, `sidepull-semif`, `sidepull-gateway`, available at legacy tag `v0.9.0`) |
 | Rust crate | `sidepull` | Tags through v0.7.0 contain `unridden` |
 | Rust server | `sidepull-server` | `unridden-server` remains a binary target and an alias in new archives |
-| CUDA container | `ghcr.io/ottoops/sidepull` starting with the next release | The same image also gets the previous `ghcr.io/ottoops/unridden` tags |
+| CUDA container | `ghcr.io/ottoops/sidepull` starting with v0.8.0 | The same image also gets the previous `ghcr.io/ottoops/unridden` tags |
 | Public replay | [ottoops.com/sidepull](https://ottoops.com/sidepull/) | Update bookmarks separately from Git remotes |
 
-Run `uv sync` from the updated checkout or install it into a fresh virtual
-environment. Avoid installing the two distributions together since they
-own overlapping files. Check the install with `sidepull-api --help`.
-New applications can use `from sidepull import ApiConfig, create_app`.
+Build the Rust CLI from the updated checkout with
+`cargo build --locked --release --features server,cli --bin sidepull` and check
+the install with `target/release/sidepull --help`. The legacy Python
+distribution (`sidepull` / `unridden`) was retired after tag `v0.9.0`
+([ADR 0021](adr/0021-retire-application-python.md)).
 
 Rust consumers that stay on a historical tag should keep their existing
 dependency name. Consult the [embedding guide](rust.md) when upgrading.

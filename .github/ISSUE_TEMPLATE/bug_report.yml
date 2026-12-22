@@ -25,7 +25,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include your OS, Python version, how you installed the project, the llama.cpp revision and model file if the native worker is involved, and whether you ran on CPU or with `--gpu`.
+      description: Include your OS, Rust version (or release archive version), how you installed the project, the llama.cpp revision and model file if the native worker is involved, and whether you ran on CPU or with `--gpu`.
     validations:
       required: true
   - type: textarea

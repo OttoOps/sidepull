@@ -96,23 +96,14 @@ rejects the GGUF, [update the worker](#build-details). Passing
 path still points to Gemma 4 26B-A4B for existing installations.
 
 <details>
-<summary>Python rollback (legacy <code>uv</code> and <code>huggingface_hub</code> workflow)</summary>
+<summary>Legacy Python CLI (retired after tag <code>v0.9.0</code>)</summary>
 
-If you need the legacy Python CLI (Python 3.12+ and `uv`) for fetching the
-worker and weights, run from the repository root:
-
-```bash
-uv run sidepull-api worker fetch --version 0.7.0 --output build/api-worker
-
-file=Muse-Glimmer-1.5-30B-NVFP4.gguf
-uv run --with huggingface_hub hf download unsloth/Muse-Glimmer-1.5-30B-GGUF \
-  "$file" --revision 2dd5a0f81302c37277e463196ef0f0fe71d331ee --local-dir models
-
-cargo build --locked --release --features server --bin sidepull-server
-target/release/sidepull-server --model-path "models/$file" --gpu
-```
-
-Or serve via Python with `uv run sidepull-api serve --model-path "models/$file" --gpu`.
+Application Python (`sidepull-api`, `pyproject.toml`, and `uv.lock`) was
+retired after tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0)
+([ADR 0021](docs/adr/0021-retire-application-python.md)). If you need the
+legacy Python workflow, check out tag `v0.9.0`. If you prefer downloading model
+weights with the external third-party `huggingface_hub` CLI (`hf download`)
+instead of `curl`, install and run it separately from Sidepull.
 
 </details>
 
@@ -279,13 +270,12 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   runs on Linux only; a gateway on a Mac needs a snapshot backend on a Linux
   machine.
 - For the Rust CLI (`sidepull`) commands in this README: Git and Rust 1.95+
-  (plus `curl` and `sha256sum` on Linux or `shasum` on macOS for the verified
-  [Muse Glimmer quick start](#quick-start) download) - no Python or `uv` is
-  needed. Python 3.12 or newer and `uv` are only needed if you use the
-  `huggingface_hub` CLI helper for Gemma downloads or the legacy Python
-  rollback commands. A source build also needs CMake, a C++ toolchain and, for
-  an NVIDIA GPU, the CUDA toolkit; on a Mac it builds with `--metal` instead
-  of `--cuda` and needs no CUDA toolkit.
+  (plus `curl` and `sha256sum` on Linux or `shasum` on macOS for verified
+  GGUF downloads) - no Python or `uv` is needed. Optional external ML download
+  helpers such as `huggingface_hub` (`hf download`) are separate third-party
+  tools and are not required by Sidepull. A source build also needs CMake, a
+  C++ toolchain and, for an NVIDIA GPU, the CUDA toolkit; on a Mac it builds
+  with `--metal` instead of `--cuda` and needs no CUDA toolkit.
   Both workers build from the same [upstream llama.cpp revision](docs/adr/0017-current-llama-runtime.md).
   The snapshot build also needs `patch`.
 - For the prebuilt `cuda13` bundle, an NVIDIA driver of 580.65 or newer; for
@@ -303,9 +293,8 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
 ## Gemma 4 setup
 
 For **Gemma 4 E4B**, use the 5.13 GB GGUF and the released v0.7.0 worker
-through the standalone Rust CLI (`sidepull`). Python and `uv` are only needed
-if you use the Hugging Face CLI download helper below or the legacy Python
-rollback. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
+through the standalone Rust CLI (`sidepull`) - no Python or `uv` is needed.
+See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
 for the measured speed and accuracy tradeoff. These commands run from the
 repository root:
 
@@ -324,10 +313,11 @@ cargo build --locked --release --features server,cli --bin sidepull
 #    provenance (--require-attestation requires both).
 target/release/sidepull worker fetch --version 0.7.0 --output build/api-worker
 
-# 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated; uses uv
-#    and huggingface_hub if chosen, or download the GGUF into models/ directly).
-uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
-  gemma-4-E4B-it-UD-Q4_K_XL.gguf --local-dir models
+# 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated; you can also
+#    use the external third-party huggingface_hub CLI `hf download` if installed).
+mkdir -p models
+curl -fL -o models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
+  https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-UD-Q4_K_XL.gguf
 
 # 4. Answer the bundled hello request.
 target/release/sidepull run \
@@ -371,26 +361,12 @@ bundle. **Snapshots need Linux and an NVIDIA GPU; there is no snapshot worker
 for macOS.** The `run` command evaluates `/v1` requests only.
 
 <details>
-<summary>Python rollback (legacy <code>uv</code> workflow)</summary>
+<summary>Legacy Python CLI (retired after tag <code>v0.9.0</code>)</summary>
 
-If you need the legacy Python CLI (Python 3.12+ and `uv`, no compiler required),
-run from the repository root after downloading the E4B GGUF into `models/`:
-
-```bash
-uv sync
-uv run sidepull-api worker fetch --version 0.7.0 --output build/api-worker
-uv run sidepull-api run \
-  --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
-  --input unridden/examples/hello.json --output hello-answers.jsonl --gpu
-```
-
-Or serve via Python:
-
-```bash
-uv run sidepull-api serve --gpu \
-  --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
-  --host 127.0.0.1 --port 8090
-```
+Application Python (`sidepull-api`, `pyproject.toml`, and `uv.lock`) was
+retired after tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0)
+([ADR 0021](docs/adr/0021-retire-application-python.md)). Check out tag `v0.9.0`
+if you need the legacy Python workflow.
 
 </details>
 
@@ -411,8 +387,6 @@ Once a compatible snapshot backend is healthy on the loopback model endpoint:
 target/release/sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092
 ```
 
-(Python rollback: `uv run sidepull-gateway --backend-url http://127.0.0.1:8091 --port 8092`.)
-
 Applications then call the gateway on port 8092. The backend stays available on
 its own loopback port. [Deployment and rollback](docs/gateway-deployment.md)
 also cover remote HTTP and optional Unix sockets. There is no snapshot worker
@@ -427,13 +401,13 @@ To run it with the same prebuilt worker, download its GGUF and omit `--model-pat
 (the API's default still points to 26B-A4B):
 
 ```bash
-uv run --with huggingface_hub hf download unsloth/gemma-4-26B-A4B-it-GGUF \
-  gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf --local-dir models
+# Download 26B-A4B into models/ (or use external third-party `hf download` from huggingface_hub).
+mkdir -p models
+curl -fL -o models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
+  https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
 target/release/sidepull run \
   --input unridden/examples/hello.json --output hello-26b-answers.jsonl --gpu
 ```
-
-(Python rollback: `uv run sidepull-api run --input unridden/examples/hello.json --output hello-26b-answers.jsonl --gpu`.)
 
 The recorded 26B-A4B hello run on an RTX 5090 takes about 11 seconds, nearly
 all of it loading the model; this is not an E4B timing claim.
@@ -449,7 +423,7 @@ docker run --gpus all -p 8090:8090 -v "$PWD/models:/models:ro" \
   ghcr.io/ottoops/unridden:0.7.0-cuda13
 ```
 
-The E4B commands override the model path. Both models use `ApiConfig`'s
+The E4B commands override the model path. Both models use the default
 worker (`build/api-worker/build/unridden-worker`) and manifest
 (`build/api-worker/build.json`) defaults; the default model remains
 `models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`. Pass `--worker`, `--manifest`
@@ -553,25 +527,18 @@ before 0.2.0 recorded absolute paths (manifest schema 1); it still starts, but
 it cannot be moved or packed, so rebuild it if you want either.
 
 <details>
-<summary>Python rollback (legacy build and bundle scripts)</summary>
+<summary>Legacy Python build scripts (retired after tag <code>v0.9.0</code>)</summary>
 
-If you need the legacy Python build and bundle commands (Python 3.12+ and `uv`):
-
-```bash
-uv run python scripts/unridden/build_base_runtime.py \
-  --out build/llama-base --cuda --cuda-architectures 120
-uv run python -m unridden.api.native.build \
-  --base build/llama-base --output build/api-worker
-```
-
-And for archiving or extracting bundles: `python -m unridden.api.native.bundle pack|unpack`.
+The legacy Python worker-build and bundle scripts were retired after tag
+[`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0)
+([ADR 0021](docs/adr/0021-retire-application-python.md)).
 
 </details>
 
 ## API routes
 
-Both servers expose `POST /v1/decisions`, `GET /v1/models` and `GET /health`.
-The Python server also exposes `/openapi.json`. Add `?diagnostics=true` to a request for a per-question readout
+The server (`sidepull serve` or `sidepull-server`) exposes
+`POST /v1/decisions`, `GET /v1/models` and `GET /health`. Add `?diagnostics=true` to a request for a per-question readout
 (raw label logits, token mapping, allowed-label coverage, full-vocabulary
 argmax, prompt hash and version, prompt/processed/reused token counts, timing,
 model and runtime hashes, and the `generated_tokens: 0` and
@@ -585,7 +552,7 @@ interoperability path for clients written against that request shape.
 
 The batch CLI creates its output file only if the path does not exist, and
 starts one backend for the whole batch. A JSONL adapter for SemIf-style rows
-(`sidepull-semif to-api|from-api`) preserves row ids and option
+(`sidepull semif to-api|from-api`) preserves row ids and option
 order.
 
 ## Errors

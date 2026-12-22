@@ -10,15 +10,16 @@ deployment only and claims no parity with any hosted service.
 
 ## Install the native worker
 
-Either download a published bundle or compile one. They produce the same
-directory and are verified identically at startup.
+Either download a published bundle or compile one with the Rust `sidepull` CLI
+(`cargo build --locked --release --features server,cli --bin sidepull`). Both
+produce the same directory and are verified identically at startup.
 
 ```bash
 # Picks metal on an Apple Silicon Mac, and cuda13, cuda12 or cpu from the
 # NVIDIA driver on Linux, and says which. Checks the download against the
 # release SHA256SUMS and (with gh installed) GitHub's build provenance, then
 # unpacks into a directory that must not already exist.
-sidepull-api worker fetch --output build/api-worker
+target/release/sidepull worker fetch --output build/api-worker
 ```
 
 ## Build the native worker
@@ -28,11 +29,11 @@ The build is create-only and verifies the base runtime before compiling:
 ```bash
 # 1. Build the pinned llama.cpp headers and shared libraries for your GPU.
 #    Both workers accept --revision and --repository for custom builds.
-python scripts/unridden/build_base_runtime.py \
+target/release/sidepull worker build-base \
   --out build/llama-base --cuda --cuda-architectures 120
 
 # 2. Compile the worker against it.
-python -m unridden.api.native.build \
+target/release/sidepull worker build \
   --base build/llama-base \
   --output build/api-worker
 ```
@@ -44,7 +45,7 @@ the worker source, executable, bundled sha256 helper, linked runtime, and
 llama.cpp revision hashes, with the executable and runtime directory relative
 to the manifest. Startup enforces the executable, runtime files, and runtime
 bundle hashes; the source and helper hashes are a build record and are not
-rechecked at startup. `python -m unridden.api.native.bundle pack|unpack`
+rechecked at startup. `target/release/sidepull bundle pack|unpack`
 moves a bundle between machines
 ([ADR 0005](../../docs/adr/0005-relocatable-prebuilt-worker-bundles.md)).
 
@@ -54,40 +55,24 @@ the historical Gemma measurements and is false for current builds. See
 [ADR 0018](../../docs/adr/0018-llama-release-pin.md) for the shared
 release pin and [ADR 0017](../../docs/adr/0017-current-llama-runtime.md)
 for the snapshot build. The model is pinned separately by
-`ApiConfig.model_sha256` (CLI `--model-sha256`): set it to your GGUF's sha256
+`NativeConfig.model_sha256` (CLI `--model-sha256`): set it to your GGUF's sha256
 and startup refuses any other file. Building and running the CPU helper test
 does not load the model or start GPU work.
 
-## Create the ASGI app
+## Embed in Rust or run the HTTP server
 
-Importing the package or creating the app does not start a child process. The
-ASGI lifespan owns startup and shutdown:
+See [docs/rust.md](../../docs/rust.md) to embed `sidepull::Engine` directly in
+a Rust process without binding a port (`sidepull::router(Arc<Engine>)` mounts
+the same HTTP routes in an Axum 0.8 host). `NativeConfig` defaults are context
+2048, batch and ubatch 256, 8 threads, at most 32 questions, a 1 MiB HTTP
+request, a 4 MiB worker response, a 120 second request timeout, and a 600 second
+startup timeout. `gpu` defaults to `false` and must be opted into explicitly.
+`batched` defaults to `false`; see "Batched evaluation" below.
 
-```python
-from pathlib import Path
-
-from unridden.api.app import ApiConfig, create_app
-
-app = create_app(
-    ApiConfig(
-        model_path=Path("models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"),
-        worker_path=Path("build/api-worker/build/unridden-worker"),
-        manifest_path=Path("build/api-worker/build.json"),
-        gpu=True,
-    )
-)
-```
-
-`ApiConfig` defaults are context 2048, batch and ubatch 256, 8 threads, at
-most 32 questions, a 1 MiB HTTP request, a 4 MiB worker response, a 120 second
-request timeout, and a 600 second startup timeout. `gpu` defaults to `False` and
-must be opted into explicitly. `batched` defaults to `False`; see "Batched
-evaluation" below.
-
-Run a loopback server with the same factory:
+Run a loopback server with the CLI:
 
 ```bash
-sidepull-api serve \
+target/release/sidepull serve \
   --worker build/api-worker/build/unridden-worker \
   --manifest build/api-worker/build.json \
   --model-path models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
@@ -96,15 +81,18 @@ sidepull-api serve \
 
 `serve` binds a loopback port and runs in the foreground; put it behind a
 process supervisor before any standing use. Validation and batch work need no
-port at all: use the ASGI harness or `run` below. With `--gpu` and the default
+port at all: use the Rust crate or `run` below. With `--gpu` and the default
 2048-token context the worker holds about 18 GiB of device memory (roughly
 16 GiB of weights plus KV and compute buffers), so confirm the card has that
 much free before starting it.
 
 The supported routes are `POST /v1/decisions`, `GET /v1/models`, and
-`GET /health`. FastAPI also exposes machine-readable OpenAPI at `/openapi.json`.
+`GET /health`. A copy of the validated OpenAPI schema is at
+[docs/openapi.json](../../docs/openapi.json).
 `POST /v1/systemone` is a compatibility alias for `POST /v1/decisions`, offered
 as an interoperability path for clients written against that request shape.
+The retired Python ASGI package remains available at legacy tag `v0.9.0`
+([ADR 0021](../../docs/adr/0021-retire-application-python.md)).
 
 ## HTTP request and result
 
@@ -182,7 +170,7 @@ diagnostics entry also carries:
   `table_status` (`fitted_requires_held_out_validation` or
   `validated_on_held_out`).
 - `gate`: `action` (`accept_primary`, `run_permutation_probe`, `escalate`)
-  and `reason` from the calibrated-margin policy in `unridden.api.gate`.
+  and `reason` from the calibrated-margin policy in `sidepull::gate`.
 
 Add `?probe=true` (with `?diagnostics=true`) and the service re-asks every
 question whose action is `run_permutation_probe` with its options reversed,
@@ -196,26 +184,26 @@ primary answers are never replaced by the probe.
 The table binds to `model_sha256`, `runtime_sha256` and the compiler's
 prompt version; startup refuses a table fitted on anything else, and
 `GET /v1/models` reports the loaded binding under `calibration`. Fit one from
-a `run_usecase_suites.py --diagnostics` run:
+a `sidepull research run-usecase-suites` run:
 
 ```bash
-python scripts/unridden/fit_calibration_table.py \
+target/release/sidepull fit-calibration \
   --observations outputs/suites/<run>/observations.jsonl \
   --out models/calibration/<model>.json
-sidepull-api serve ... --calibration-table models/calibration/<model>.json
+target/release/sidepull serve ... --calibration-table models/calibration/<model>.json
 ```
 
 The fitter writes `status: fitted_requires_held_out_validation`; run
-`scripts/unridden/evaluate_escalation_gate.py` for the held-out numbers. The
+`sidepull evaluate-gate` for the held-out numbers. The
 gate thresholds default to `high_margin_threshold: 0.60`,
 `low_margin_threshold: 0.20`, `min_coverage: 0.10`, `max_tvd_threshold: 0.25`
 and `post_probe_margin_threshold: 0.35`; `--gate-config thresholds.json`
 overrides any of them.
 
-Native stderr is never copied into HTTP errors. Operators can enable the
-`unridden.api.native` logger at DEBUG or inspect the bounded
-`app.state.service.backend.stderr_tail`. The exact owned child is available as
-`app.state.service.backend.pid`, and its validated handshake as `.profile`.
+Native stderr is never copied into HTTP errors. It is routed to the configured
+worker log file (`/tmp/llama-server.log` by default) and drained in-process.
+In Rust library callers, `engine.profile()` exposes the validated handshake and
+`engine.worker_pid()` exposes the owned child PID.
 
 ## Batch CLI
 
@@ -224,7 +212,7 @@ It starts one backend for the complete batch and creates the output JSONL only
 when the path does not already exist:
 
 ```bash
-sidepull-api run \
+target/release/sidepull run \
   --input requests.jsonl --output results.jsonl \
   --worker build/api-worker/build/unridden-worker \
   --manifest build/api-worker/build.json \
@@ -240,9 +228,9 @@ Choice question and keeps the row id and option order. SemIf is an unrelated
 open-source project; this is an interchange convenience, not an integration.
 
 ```bash
-sidepull-semif to-api \
+target/release/sidepull semif to-api \
   --input semif.jsonl --output requests.jsonl
-sidepull-semif from-api \
+target/release/sidepull semif from-api \
   --input requests.jsonl --output semif-roundtrip.jsonl
 ```
 
@@ -290,7 +278,7 @@ returns a successful partial result.
 
 ## Batched evaluation
 
-`ApiConfig.batched` (CLI and runner `--batched`) turns on the opt-in mode of
+`NativeConfig.batched` (CLI and runner `--batched`) turns on the opt-in mode of
 [ADR 0004](../../docs/adr/0004-optional-batched-question-evaluation.md).
 It is chosen when the worker starts, never per request, because it changes how
 the context is built. The worker then gives every question of a request its own
@@ -310,7 +298,7 @@ far, and the harness fails if an adversarial sibling moves the target further
 than a neutral one of the same length). Measurements and the recommendation are
 in [the batched-mode results](../../docs/results/batched-mode.md).
 
-`ApiConfig.batched_context` (default 8192) sizes the unified KV cache. Each cell
+`NativeConfig.batched_context` (default 8192) sizes the unified KV cache. Each cell
 costs about 0.21 MiB of KV on this model, so the default costs about 1.3 GiB
 more VRAM than the sequential context; the value may not exceed
 `max_questions * context_size`, the most any request could need. A request needs

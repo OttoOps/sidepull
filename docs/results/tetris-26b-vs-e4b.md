@@ -172,7 +172,10 @@ as the models.
 
 ## Reproduce
 
-One game, with the server for the setup on port 8091 (v2) or 8090 (v1):
+Historical Python command transcript from the September 2026 run (archived at
+legacy tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0); on
+`main`, run `sidepull play-tetris` with the same flags). One game, with the
+server for the setup on port 8091 (v2) or 8090 (v1):
 
 ```bash
 uv run python scripts/unridden/play_tetris.py --agent choice --seed 0 \
