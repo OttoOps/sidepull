@@ -1,5 +1,7 @@
 //! Offline integration tests for the standalone HTTP/UDS gateway (`sidepull::harness`).
 
+mod support;
+
 use axum::{
     Json, Router,
     body::Bytes,
@@ -2094,17 +2096,13 @@ async fn ttl_expiry_lru_eviction_cleanup_debt_and_shutdown_close() {
 #[cfg(unix)]
 #[tokio::test]
 async fn prepared_and_unprepared_startup_transition_contract() {
-    use std::os::unix::fs::PermissionsExt;
-
-    const WORKER_SCRIPT: &[u8] = include_bytes!("worker.py");
     let sha256 = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
 
     let make_fixture = |model_id: &str, prepared_manifest: bool| {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let worker = root.join("worker");
-        std::fs::write(&worker, WORKER_SCRIPT).unwrap();
-        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        support::install_fixture_worker(&worker);
         let model = root.join("model");
         std::fs::write(&model, model_id).unwrap();
         let inventory = json!({"lib": sha256(b"fixture")});
@@ -2113,7 +2111,7 @@ async fn prepared_and_unprepared_startup_transition_contract() {
         let mut manifest = json!({
             "schema_version": 2,
             "executable": "worker",
-            "executable_sha256": sha256(WORKER_SCRIPT),
+            "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": "runtime",
             "runtime_sha256": inventory,
             "runtime_bundle_sha256": sha256(inventory.to_string().as_bytes()),

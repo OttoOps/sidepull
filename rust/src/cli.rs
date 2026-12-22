@@ -1716,6 +1716,14 @@ fn run_play_tetris(args: PlayTetrisArgs) -> Result<(), sidepull::tetris::TetrisE
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "server")]
+    {
+        if sidepull::fake_worker::is_self_parity_worker_invocation() {
+            let code = sidepull::fake_worker::run_v1_from_env();
+            return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        }
+        sidepull::validate::enable_self_parity_fixture_worker();
+    }
     let cli = Cli::parse();
     #[cfg(feature = "server")]
     if let Command::Validate { command } = cli.command {

@@ -8,6 +8,8 @@
 //!
 //! CPU-only, deterministic, zero GPU, zero external network.
 
+mod support;
+
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sidepull::{
@@ -237,19 +239,25 @@ fn write_fake_snapshot_worker_bundle_with_fault(
     split_block: Option<u64>,
     fault: &str,
 ) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-
     let bundle_dir = dir.join(format!("bundle-{profile}-{n_layer}-{fault}"));
     let build_dir = bundle_dir.join("build");
     let runtime_dir = bundle_dir.join("runtime");
     fs::create_dir_all(&build_dir).unwrap();
     fs::create_dir_all(&runtime_dir).unwrap();
 
-    let model_path = dir.join("fake-model.gguf");
-    if !model_path.exists() {
-        fs::write(&model_path, b"fake-gguf-content-for-bench-snapshots").unwrap();
-    }
-    let model_sha = sha256_hex(fs::read(&model_path).unwrap());
+    let model_path = dir.join(format!("model-{profile}-{n_layer}-{fault}.json"));
+    fs::write(
+        &model_path,
+        json!({
+            "mode": "bench",
+            "profile": profile,
+            "n_layer": n_layer,
+            "split_block": split_block,
+            "fault": fault,
+        })
+        .to_string(),
+    )
+    .unwrap();
 
     let lib_path = runtime_dir.join("libfake.so");
     fs::write(&lib_path, b"fake-runtime-lib").unwrap();
@@ -257,247 +265,9 @@ fn write_fake_snapshot_worker_bundle_with_fault(
     let runtime_map = json!({"libfake.so": lib_sha});
     let runtime_bundle_sha = sha256_hex(serde_json::to_string(&runtime_map).unwrap());
 
-    let split_py = match split_block {
-        Some(b) => b.to_string(),
-        None => "None".to_owned(),
-    };
-    let worker_script = format!(
-        r#"#!/usr/bin/env python3
-import hashlib, json, os, sys
-from pathlib import Path
-
-profile = {profile:?}
-n_layer = {n_layer}
-split_block = {split_py}
-model_sha = {model_sha:?}
-runtime_sha = {runtime_bundle_sha:?}
-fault = {fault:?}
-reference = "--reference" in sys.argv
-
-hello = {{
-    "type": "hello",
-    "protocol": "unridden-snapshot-v1",
-    "profile": profile,
-    "model_id": "local-gemma-unridden-v1",
-    "model_name": "fake-gemma",
-    "model_sha256": model_sha,
-    "runtime_sha256": runtime_sha,
-    "labels": ["A", "B", "C", "D"],
-    "label_token_ids": [1, 2, 3, 4],
-    "context_size": 2048,
-    "batch_size": 256,
-    "ubatch_size": 256,
-    "threads": 8,
-    "n_layer": n_layer,
-    "n_embd": 8,
-    "split_block": split_block,
-    "reference_context": reference,
-    "context_prompt_version": "unridden-gemma-context-v1",
-    "generated_tokens": 0,
-    "rider_mode": False,
-    "early_head": "none",
-    "steering_mode": False,
-    "callbacks_enabled": False,
-}}
-print(json.dumps(hello), flush=True)
-
-resident = None
-snaps = {{}}
-
-for raw in sys.stdin:
-    raw = raw.strip()
-    if not raw:
-        continue
-    req = json.loads(raw)
-    rid = req.get("id", "0")
-    op = req["type"]
-    if op == "create":
-        rows = []
-        cps = req["checkpoints"]
-        has_labels = req.get("labels") is not None
-        toks = 80 if has_labels else 64
-        for k, sid in cps.items():
-            blk = int(k)
-            snaps[sid] = blk
-            rows.append({{
-                "snapshot_id": sid,
-                "completed_blocks": blk,
-                "tokens": toks,
-                "prompt_sha256": "a" * 64,
-                "parent": None,
-                "bytes": {{"lower_kv": 1024, "upper_kv": 512 if blk == n_layer and split_block else 0, "h18": 0, "h30": 256}},
-            }})
-            if blk == n_layer:
-                resident = sid
-        if split_block is not None and str(n_layer) not in cps:
-            resident = None
-        reply = {{
-            "type": "created",
-            "id": rid,
-            "prompt_sha256": "a" * 64,
-            "tokens": toks,
-            "snapshots": rows,
-            "readout": {{"label_logits": [1.5, 0.2]}} if has_labels else None,
-            "block_tokens": {{"lower": toks, "upper": toks if (split_block and str(n_layer) in cps) else 0}},
-            "timing_ms": {{"lower": 1.2, "upper": 0.8, "total": 2.0}},
-            "generated_tokens": 0,
-        }}
-        if fault == "bad-id":
-            reply["snapshots"][0]["snapshot_id"] = "other_888"
-        elif fault == "bad-block":
-            reply["snapshots"][0]["completed_blocks"] = 99
-        elif fault == "empty-meta" and not has_labels:
-            reply["snapshots"] = []
-        elif fault == "missing-bytes":
-            reply["snapshots"][0].pop("bytes")
-        elif fault == "generation":
-            reply["generated_tokens"] = 1
-        elif fault == "fresh-bad-logits" and has_labels:
-            reply["readout"]["label_logits"] = [1.5]
-    elif op == "promote":
-        new_id = req["new_id"]
-        snaps[new_id] = n_layer
-        resident = new_id
-        reply = {{
-            "type": "promoted",
-            "id": rid,
-            "snapshot": {{
-                "snapshot_id": new_id,
-                "completed_blocks": n_layer,
-                "tokens": 64,
-                "prompt_sha256": "a" * 64,
-                "bytes": {{"lower_kv": 1024, "upper_kv": 512, "h18": 0, "h30": 256}},
-            }},
-            "block_tokens": {{"lower": 0, "upper": 64}},
-            "timing_ms": {{"upper": 1.5, "total": 1.5}},
-            "generated_tokens": 0,
-        }}
-        if fault == "bad-promote":
-            reply["generated_tokens"] = 2
-    elif op == "evaluate":
-        sid = req["snapshot_id"]
-        rb = req["readout_blocks"]
-        assert rb == n_layer, f"expected dynamic readout_blocks={{n_layer}}, got {{rb}}"
-        restore = "resident" if resident == sid else "host"
-        resident = sid
-        q_rows = []
-        for q in req["questions"]:
-            q_rows.append({{
-                "id": q["id"],
-                "prompt_tokens": 80,
-                "reused_tokens": 64,
-                "processed_tokens": 16,
-                "label_logits": [1.5, 0.2],
-                "timing_ms": 0.7 if restore == "resident" else 1.4,
-                "snapshot": {{
-                    "parent": sid,
-                    "suffix_tokens": 16,
-                    "restore": restore,
-                    "restored_bytes": 0 if restore == "resident" else 1024,
-                    "restore_ms": 0.0 if restore == "resident" else 0.5,
-                    "inference_ms": 0.7,
-                    "block_tokens": {{"lower": 16, "upper": 16 if split_block else 0}},
-                }},
-            }})
-        reply = {{
-            "type": "result",
-            "id": rid,
-            "model_sha256": model_sha,
-            "runtime_sha256": runtime_sha,
-            "generated_tokens": 0,
-            "callbacks_enabled": False,
-            "execution_mode": "split18-30" if split_block else "full",
-            "questions": q_rows,
-        }}
-        q0 = reply["questions"][0]
-        if fault == "wrong-qid":
-            q0["id"] = "other"
-        elif fault == "missing-row":
-            reply["questions"] = []
-        elif fault == "extra-row":
-            reply["questions"].append(q0.copy())
-        elif fault == "wrong-parent":
-            q0["snapshot"]["parent"] = "unrelated"
-        elif fault == "missing-logits":
-            q0.pop("label_logits")
-        elif fault == "short-logits":
-            q0["label_logits"] = q0["label_logits"][:1]
-        elif fault == "long-logits":
-            q0["label_logits"] = [1.5, 0.2, 0.1]
-        elif fault == "nonfinite-logits":
-            q0["label_logits"] = [1.5, "nan"]
-        elif fault == "nonzero-tokens":
-            reply["generated_tokens"] = 1
-        elif fault == "eval-callbacks":
-            reply["callbacks_enabled"] = True
-        elif fault == "eval-mode":
-            reply["execution_mode"] = "other"
-        elif fault == "eval-model":
-            reply["model_sha256"] = "1" * 64
-        elif fault == "eval-runtime":
-            reply["runtime_sha256"] = "2" * 64
-        elif fault == "wrong-disk-restore" and sid.endswith("_disk"):
-            q0["snapshot"]["restore"] = "resident"
-        elif fault == "wrong-host-restore":
-            q0["snapshot"]["restore"] = "resident"
-        elif fault == "wrong-processed-tokens":
-            q0["processed_tokens"] = 999
-        elif fault == "wrong-prompt-tokens":
-            q0["prompt_tokens"] = 999
-        elif fault == "wrong-reused-tokens":
-            q0["reused_tokens"] = 12
-    elif op == "save":
-        d = Path(req["directory"])
-        blob = d / "kv.bin"
-        blob.write_bytes(b"snapshot-blob")
-        h = hashlib.sha256(b"snapshot-blob").hexdigest()
-        reply = {{
-            "type": "saved",
-            "id": rid,
-            "files": {{"kv.bin": {{"sha256": h, "bytes": 13}}}},
-        }}
-    elif op == "load":
-        sid = req["snapshot_id"]
-        snaps[sid] = n_layer
-        resident = None
-        reply = {{"type": "loaded", "id": rid, "snapshot_id": sid}}
-    elif op == "reference":
-        reply = {{
-            "type": "reference",
-            "id": rid,
-            "tokens": 80,
-            "label_logits": [1.5, 0.2],
-            "timing_ms": 3.2,
-            "generated_tokens": 0,
-        }}
-        if fault == "reference-omitted-gen":
-            reply.pop("generated_tokens", None)
-        elif fault == "reference-nonzero-gen":
-            reply["generated_tokens"] = 2
-        elif fault == "reference-nonint-gen":
-            reply["generated_tokens"] = "0"
-        elif fault == "reference-short-logits":
-            reply["label_logits"] = [1.5]
-        elif fault == "reference-wrong-tokens":
-            reply["tokens"] = 999
-    elif op == "drop":
-        sid = req["snapshot_id"]
-        snaps.pop(sid, None)
-        if resident == sid:
-            resident = None
-        reply = {{"type": "dropped", "id": rid, "snapshot_id": sid}}
-    else:
-        reply = {{"type": "error", "id": rid, "code": "invalid_request", "message": op}}
-    print(json.dumps(reply), flush=True)
-"#
-    );
-
     let worker_path = build_dir.join("unridden-snapshot-worker");
-    fs::write(&worker_path, worker_script.as_bytes()).unwrap();
-    let mut perms = fs::metadata(&worker_path).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&worker_path, perms).unwrap();
-    let worker_sha = sha256_hex(worker_script.as_bytes());
+    support::install_fixture_worker(&worker_path);
+    let worker_sha = support::fixture_worker_sha256();
 
     let profiles_val = if split_block.is_some() {
         json!({
@@ -598,11 +368,11 @@ async fn bench_snapshots_requires_allow_gpu_and_supports_dynamic_blocks() {
         }
 
         // Full profile with 42 blocks (proves dynamic block discovery, no hardcoded 30)
-        let (full_bundle, _) =
+        let (full_bundle, full_model) =
             write_fake_snapshot_worker_bundle(tmp.path(), FULL_PROFILE, 42, None);
         let full_opts = BenchSnapshotsOptions {
             bundle: full_bundle,
-            model: model_path,
+            model: full_model,
             gpu: false,
             allow_gpu: false,
             profile: FULL_PROFILE.to_owned(),
@@ -694,7 +464,7 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
     for (profile, n_layer, split_block) in [(SPLIT_PROFILE, 30, Some(18)), (FULL_PROFILE, 42, None)]
     {
         for fault in shared_faults {
-            let (bundle, _) = write_fake_snapshot_worker_bundle_with_fault(
+            let (bundle, fault_model) = write_fake_snapshot_worker_bundle_with_fault(
                 tmp.path(),
                 profile,
                 n_layer,
@@ -703,7 +473,7 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
             );
             let opts = BenchSnapshotsOptions {
                 bundle,
-                model: model_path.clone(),
+                model: fault_model,
                 gpu: false,
                 allow_gpu: false,
                 profile: profile.to_owned(),
@@ -734,7 +504,7 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
         "reference-short-logits",
         "reference-wrong-tokens",
     ] {
-        let (bundle, _) = write_fake_snapshot_worker_bundle_with_fault(
+        let (bundle, fault_model) = write_fake_snapshot_worker_bundle_with_fault(
             tmp.path(),
             SPLIT_PROFILE,
             30,
@@ -743,7 +513,7 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
         );
         let opts = BenchSnapshotsOptions {
             bundle,
-            model: model_path.clone(),
+            model: fault_model,
             gpu: false,
             allow_gpu: false,
             profile: SPLIT_PROFILE.to_owned(),
@@ -762,7 +532,7 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
     }
 
     // 4. Full-only fresh readout logits fault
-    let (fresh_bundle, _) = write_fake_snapshot_worker_bundle_with_fault(
+    let (fresh_bundle, fresh_model) = write_fake_snapshot_worker_bundle_with_fault(
         tmp.path(),
         FULL_PROFILE,
         42,
@@ -771,7 +541,7 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
     );
     let fresh_opts = BenchSnapshotsOptions {
         bundle: fresh_bundle,
-        model: model_path,
+        model: fresh_model,
         gpu: false,
         allow_gpu: false,
         profile: FULL_PROFILE.to_owned(),

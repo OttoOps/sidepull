@@ -1,0 +1,35 @@
+{
+  "sequential": "sequential.json",
+  "batched": "batched.json",
+  "questions": 2,
+  "kv_cells": 9000,
+  "batched_context": 8192,
+  "evaluation": {
+    "mode": "sequential",
+    "fallback": "context"
+  },
+  "answers_changed": 1,
+  "bit_identical_logits": false,
+  "maximum_raw_logit_move": 0.30000000000000004,
+  "maximum_probability_move": 0.09966799462495579,
+  "by_question": [
+    {
+      "question": "q1",
+      "prompt_tokens": 280,
+      "bit_identical_logits": false,
+      "raw_logit_move": 0.30000000000000004,
+      "probability_move": 0.09966799462495579,
+      "sequential_answer": "b",
+      "fallback_answer": "a"
+    },
+    {
+      "question": "q2",
+      "prompt_tokens": 300,
+      "bit_identical_logits": true,
+      "raw_logit_move": 0.0,
+      "probability_move": 0.0,
+      "sequential_answer": "yes",
+      "fallback_answer": "yes"
+    }
+  ]
+}

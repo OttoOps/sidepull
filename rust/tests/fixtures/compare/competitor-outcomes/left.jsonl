@@ -1,0 +1,3 @@
+{"suite":"guardrail","case":"c1","status":"ok","outcomes":[{"qid":"q1","type":"noul","expected":true,"got":true,"correct":true,"confidence":0.9,"probabilities":{"true":0.9,"false":0.1}},{"qid":"q2","type":"choice","expected":"block","got":"block","correct":true,"confidence":0.8,"probabilities":{"block":0.8,"pass":0.2}},{"qid":"q3","type":"score","expected":2,"got":1,"correct":false,"confidence":0.55,"probabilities":{"0":0.15,"1":0.55,"2":0.3}}]}
+{"suite":"routing","case":"c2","status":"ok","outcomes":[{"qid":"q4","type":"noul","expected":false,"got":true,"correct":false,"confidence":0.6,"probabilities":{"true":0.6,"false":0.4}}]}
+{"suite":"routing","case":"c_err","status":"error","error":"budget"}

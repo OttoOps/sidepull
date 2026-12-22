@@ -1,41 +1,21 @@
 #![cfg(unix)]
+mod support;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sidepull::{CAPABILITY, Engine, GLIMMER, NativeConfig, Options};
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::{fs, sync::Arc, time::Duration};
 use tempfile::{TempDir, tempdir};
 
 fn hash(v: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(v))
 }
 
-const SCRIPT: &[u8] = include_bytes!("worker.py");
-
-fn shared_worker() -> &'static PathBuf {
-    static WORKER: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
-    &WORKER
-        .get_or_init(|| {
-            let dir = tempdir().unwrap();
-            let path = dir.path().join("worker");
-            fs::write(&path, SCRIPT).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            (dir, path)
-        })
-        .1
-}
-
 fn fixture(prepared: bool) -> (TempDir, NativeConfig) {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let worker = root.join("worker");
-    let script = SCRIPT;
-    fs::hard_link(shared_worker(), &worker).unwrap();
+    support::install_fixture_worker(&worker);
     let model = root.join("model");
     fs::write(&model, GLIMMER).unwrap();
     let inventory = json!({"lib": hash(b"fixture")});
@@ -44,7 +24,7 @@ fn fixture(prepared: bool) -> (TempDir, NativeConfig) {
     let mut m = json!({
         "schema_version": 2,
         "executable": "worker",
-        "executable_sha256": hash(script),
+        "executable_sha256": support::fixture_worker_sha256(),
         "runtime_dir": "runtime",
         "runtime_sha256": inventory,
         "runtime_bundle_sha256": hash(inventory.to_string()),

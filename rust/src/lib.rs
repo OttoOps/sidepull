@@ -14,6 +14,8 @@ pub mod compare;
 pub mod competitors;
 mod compiler;
 mod error;
+#[doc(hidden)]
+pub mod fake_worker;
 #[cfg(feature = "fetch")]
 pub mod fetch;
 pub mod gate;

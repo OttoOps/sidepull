@@ -26,8 +26,8 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Validation suites & parity runner (`validate_*`, `rust_parity`) | Rust (merged via PR #93; `#83` **closed** after independent verification on `0eb01ee`: 50/50 controls + 5,144/5,144 historical parity; `validate` behind `server`, `sidepull validate` behind `server,cli`) | `rust/src/validate.rs`, `rust/src/cli.rs`, `rust/tests/validate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b+4c, closed) |
 | Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (merged via PR #94 (`500f8ae`) in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
 | Snapshot steering, offline comparators, qualification & research CLIs (`snapshots::steering`, `compare_*`, `train_tuned_lens`, `steer_guardrail`, `qualify_snapshots`, `run_usecase_suites`) | Rust (merged via PR #98 (`8dfbb70`); `steering`, `compare`, and offline `research` in default crate, HTTP `steer-guardrail` behind `server`, CLIs behind `cli`/`server,cli`) | `rust/src/snapshots/steering.rs`, `rust/src/compare.rs`, `rust/src/research.rs`, `rust/src/cli.rs`, `rust/tests/research_tools.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
-| Benchmark drivers, Tetris simulator & competitor adapters (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, `competitor-kev`, `competitor-laya-import`, `competitor-so1-import`) | Rust (Phase 5c+5d closing slice of `#84`; offline `bench`, `competitors`, & `tetris` in default crate, HTTP `bench harness`, `bench competitor-kev` live HTTP, & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; only external third-party Python inference runtimes remain outside Rust) | `rust/src/bench.rs`, `rust/src/competitors.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs`, `rust/tests/competitors.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c+5d, closing slice) |
-| Contract and regression test suites | Python (planned Rust) | `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6) |
+| Benchmark drivers, Tetris simulator & competitor adapters (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, `competitor-kev`, `competitor-laya-import`, `competitor-so1-import`) | Rust (merged via PR #101 (`ec201e5`) + SO1 follow-up PR #103 (`fec9cb8`); offline `bench`, `competitors`, & `tetris` in default crate, HTTP `bench harness`, `bench competitor-kev` live HTTP, & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; only external third-party Python inference runtimes remain outside Rust) | `rust/src/bench.rs`, `rust/src/competitors.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs`, `rust/tests/competitors.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c+5d, closed) |
+| Contract and regression test suites (Python-free Rust suite + remaining Python parity gaps) | Phase 6a in Rust (100% Python-free Rust test suite, pure-Rust fixture worker, and frozen compare oracles; Phase 6b contract coverage gaps pending) | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a done, Phase 6b planned) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
 
 ### Cargo feature gating
@@ -606,6 +606,42 @@ sidepull bench competitor-so1-import \
   aggregation/distinct native confidences and derived-logit flags, SO1 `separate`
   and `packed` import/mapping/narrower-than-case coverage recovery/scoring, and
   CLI `--help` + offline smoke tests.
+
+## Phase 6a: Python-free Rust test suite and frozen compare oracles
+
+First slice of [#85](https://github.com/OttoOps/sidepull/issues/85) (following
+Phase 5c+5d PR #101 (`ec201e5`) and SO1 archived-qid ordering follow-up PR #103
+(`fec9cb8`)). Eliminates all runtime Python invocations and compile-time
+`include_bytes!("../tests/worker.py")` embeds from `rust/src/` and
+`rust/tests/*.rs` so 100% of compiled Rust tests and standalone
+`sidepull validate parity --fixture` execute with zero Python on `PATH`:
+
+- **Pure-Rust fixture worker (`rust/src/fake_worker.rs` and `rust/src/fixture_worker.rs`)**:
+  - `sidepull::fake_worker` (`#[doc(hidden)]`, default dependencies only,
+    `#![forbid(unsafe_code)]`) implements the full v1 fixture worker contract
+    (ordinary, prepared Muse Glimmer, batched fallback, control-token and budget
+    rejections, and fault modes `corrupt`, `mixed`, `wrong`, `leak`, `overflow`,
+    `junk`, `crash`, `hang`, `wrong-rubric`).
+  - `sidepull-fixture-worker` (`[[bin]]` in `Cargo.toml`, no optional features
+    required) wraps `sidepull::fake_worker` for v1 tests and implements the
+    snapshot benchmark (`benchmarks.rs`), snapshot qualification and fault
+    matrix (`research_tools.rs`), and tuned-lens refusal / deliberation
+    (`snapshots_research.rs`) fixture modes via JSON config in `--model`.
+  - `sidepull validate parity --fixture` (`rust/src/validate.rs`) launches the
+    pure-Rust `sidepull-fixture-worker` when present alongside the binary (or
+    inside `target/<profile>/` during `cargo test`) and falls back to
+    self-dispatching `std::env::current_exe()` under the internal
+    `sidepull-parity-fixture-worker` executable stem (`rust/src/cli.rs`) when
+    `sidepull` is copied standalone without sibling binaries.
+- **Frozen compare golden fixtures (`rust/tests/fixtures/compare/`)**:
+  - Stores the frozen Python oracle inputs and `expected.json` outputs for
+    `fallback`, `observations`, and `competitor-outcomes` (all 53 numeric fields
+    and complete JSON structures verified directly without spawning
+    `compare_*.py`).
+- **Python interop preserved until Phase 7 (`#86`)**:
+  - `rust/tests/worker.py` and `rust/tests/test_parity.py` remain untouched for
+    Python `pytest -q rust/tests` and `scripts.unridden.rust_parity --fixture`
+    until final Python retirement in [#86](https://github.com/OttoOps/sidepull/issues/86).
 
 ## Inspan transition path
 

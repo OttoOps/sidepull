@@ -58,7 +58,15 @@ pub const CONTAMINATION_TARGET: &str = "flag_0";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-const WORKER_FIXTURE_SCRIPT: &[u8] = include_bytes!("../tests/worker.py");
+
+static SELF_PARITY_FIXTURE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Enables standalone `sidepull validate parity --fixture` self-dispatch when
+/// no sibling `sidepull-fixture-worker` executable is present beside `sidepull`.
+#[doc(hidden)]
+pub fn enable_self_parity_fixture_worker() {
+    SELF_PARITY_FIXTURE_ENABLED.store(true, Ordering::Release);
+}
 
 // ---------------------------------------------------------------------------
 // Error type & CLI definitions
@@ -4784,15 +4792,63 @@ pub struct ParitySummary {
     pub reversed: bool,
 }
 
-fn write_parity_fixture(root: &Path) -> Result<(PathBuf, PathBuf), ValidateError> {
-    let worker = root.join("worker");
-    fs::write(&worker, WORKER_FIXTURE_SCRIPT)
-        .map_err(|err| ValidateError::config(format!("cannot write fixture worker: {err}")))?;
-    #[cfg(unix)]
+fn resolve_parity_fixture_worker() -> Result<(PathBuf, String), ValidateError> {
+    let default_name = format!("worker{}", std::env::consts::EXE_SUFFIX);
+    if let Ok(explicit) = std::env::var("SIDEPULL_FIXTURE_WORKER")
+        && !explicit.is_empty()
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))
-            .map_err(|err| ValidateError::config(format!("cannot chmod fixture worker: {err}")))?;
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Ok((path, default_name));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let bin_name = format!("sidepull-fixture-worker{}", std::env::consts::EXE_SUFFIX);
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(&bin_name);
+            if sibling.is_file() {
+                return Ok((sibling, default_name));
+            }
+            if let Some(parent) = dir.parent() {
+                let parent_sibling = parent.join(&bin_name);
+                if parent_sibling.is_file() {
+                    return Ok((parent_sibling, default_name));
+                }
+            }
+        }
+        if SELF_PARITY_FIXTURE_ENABLED.load(Ordering::Acquire) {
+            return Ok((
+                exe,
+                format!(
+                    "{}{}",
+                    crate::fake_worker::PARITY_FIXTURE_EXE_NAME,
+                    std::env::consts::EXE_SUFFIX
+                ),
+            ));
+        }
+    }
+    Err(ValidateError::config(
+        "cannot locate pure-Rust fixture worker executable for `validate parity --fixture`",
+    ))
+}
+
+fn write_parity_fixture(root: &Path) -> Result<(PathBuf, PathBuf), ValidateError> {
+    let (source_exe, exe_name) = resolve_parity_fixture_worker()?;
+    let worker = root.join(&exe_name);
+    if fs::hard_link(&source_exe, &worker).is_err() {
+        fs::copy(&source_exe, &worker).map_err(|err| {
+            ValidateError::config(format!(
+                "cannot copy fixture worker {}: {err}",
+                source_exe.display()
+            ))
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).map_err(|err| {
+                ValidateError::config(format!("cannot chmod fixture worker: {err}"))
+            })?;
+        }
     }
     let model = root.join("model");
     fs::write(&model, GLIMMER)
@@ -4808,7 +4864,7 @@ fn write_parity_fixture(root: &Path) -> Result<(PathBuf, PathBuf), ValidateError
     let bundle_hash = format!("{:x}", Sha256::digest(inventory.to_string().as_bytes()));
     let manifest_val = json!({
         "schema_version": 2,
-        "executable": "worker",
+        "executable": exe_name,
         "executable_sha256": digest(&worker)?,
         "runtime_dir": "runtime",
         "runtime_sha256": inventory,
