@@ -1414,6 +1414,10 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
         .get("steering_mode")
         .and_then(Value::as_bool)
         .unwrap_or(!full);
+    let perturb_steering = cfg
+        .get("perturb_steering")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let fail_create = cfg
         .get("fail_create")
         .and_then(Value::as_str)
@@ -1475,11 +1479,11 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
     let mut reader = BufReader::new(stdin.lock());
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    write_json_line(&mut out, &hello)?;
     if let Some(msg) = stderr_hello {
         let _ = writeln!(io::stderr(), "{msg}");
         let _ = io::stderr().flush();
     }
+    write_json_line(&mut out, &hello)?;
 
     let mut snaps: HashMap<String, ParitySnap> = HashMap::new();
     let mut resident: HashSet<String> = HashSet::new();
@@ -1755,7 +1759,8 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         .map(Vec::len)
                         .ok_or_else(|| "question missing labels".to_owned())?;
                     let mut logits = parity_logits(&content, n);
-                    if let Some(alpha) = steering_alpha
+                    if perturb_steering
+                        && let Some(alpha) = steering_alpha
                         && !logits.is_empty()
                     {
                         logits[0] += alpha * 0.5;
