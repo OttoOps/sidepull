@@ -3000,6 +3000,19 @@ pub fn run_competitor_so1_import(options: &CompetitorSo1ImportOptions) -> Result
                 let parsed: Result<(Vec<So1Decision>, So1Call)> = (|| {
                     if let Some(archived_request) = row.get("request") {
                         validate_archived_request(case, archived_request)?;
+                        let archived_questions = archived_request
+                            .get("questions")
+                            .and_then(Value::as_object)
+                            .ok_or_else(|| {
+                                CompetitorError::request_failed(
+                                    "recorded request missing questions object",
+                                )
+                            })?;
+                        if !archived_questions.keys().eq(questions_map.keys()) {
+                            return Err(CompetitorError::request_failed(
+                                "recorded request.questions key order does not match suite case",
+                            ));
+                        }
                     }
                     if let Some(recorded_qs) = row.get("questions") {
                         validate_so1_recorded_questions(recorded_qs, &so1_questions)?;

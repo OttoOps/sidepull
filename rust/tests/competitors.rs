@@ -38,6 +38,15 @@ fn approx(actual: f64, expected: f64, tol: f64) {
     );
 }
 
+fn reorder_json_object(obj: &serde_json::Map<String, Value>, order: &[&str]) -> Value {
+    assert_eq!(obj.len(), order.len());
+    let mut reordered = serde_json::Map::with_capacity(obj.len());
+    for &key in order {
+        reordered.insert(key.to_owned(), obj[key].clone());
+    }
+    Value::Object(reordered)
+}
+
 fn write_synthetic_suite(dir: &Path) -> std::path::PathBuf {
     let suite_path = dir.join("synthetic-suite.json");
     let suite = json!({
@@ -1294,6 +1303,72 @@ fn kev_and_laya_import_validate_archived_requests_qids_labels_and_probability_bo
         assert_eq!(ok_res["summary"]["totals"]["scored_questions"], 6);
         assert_eq!(ok_res["summary"]["totals"]["errored_cases"], 0);
 
+        // 1b. Keyed Kev/Laya imports continue to accept reordered request.questions keys
+        let mut reordered_archived_req = valid_archived_req.clone();
+        reordered_archived_req["questions"] = reorder_json_object(
+            valid_archived_req["questions"].as_object().unwrap(),
+            &["clarity", "is_overdue", "has_tax", "amount"],
+        );
+        assert!(
+            !reordered_archived_req["questions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .eq(case_alpha.request["questions"].as_object().unwrap().keys())
+        );
+        let mut reordered_archived_req_beta = valid_archived_req_beta.clone();
+        reordered_archived_req_beta["questions"] = reorder_json_object(
+            valid_archived_req_beta["questions"].as_object().unwrap(),
+            &["status", "carrier_known"],
+        );
+        let reordered_path = tmp.path().join(format!("{kind}-reordered-archived.jsonl"));
+        fs::write(
+            &reordered_path,
+            format!(
+                "{}\n{}\n",
+                json!({
+                    "suite": "synthetic-competitor-suite",
+                    "case": "case-alpha",
+                    "request": reordered_archived_req,
+                    "body": body_a,
+                }),
+                json!({
+                    "suite": "synthetic-competitor-suite",
+                    "case": "case-beta",
+                    "request": reordered_archived_req_beta,
+                    "body": body_b,
+                }),
+            ),
+        )
+        .unwrap();
+        let reordered_out = tmp.path().join(format!("{kind}-reordered-archived-out"));
+        let reordered_res = if kind == "kev" {
+            run_competitor_kev_offline(&CompetitorKevOptions {
+                suites: vec![suite_path.clone()],
+                out: Some(reordered_out),
+                responses: Some(reordered_path),
+                ..CompetitorKevOptions::default()
+            })
+            .unwrap()
+        } else {
+            run_competitor_laya_import(&CompetitorLayaImportOptions {
+                suites: vec![suite_path.clone()],
+                responses: reordered_path,
+                out: reordered_out,
+                checkpoint: "typed-decisions".to_owned(),
+                reference: None,
+                provenance: None,
+            })
+            .unwrap()
+        };
+        assert_eq!(reordered_res["summary"]["totals"]["scored_questions"], 6);
+        assert_eq!(reordered_res["summary"]["totals"]["errored_cases"], 0);
+        assert_eq!(
+            reordered_res["summary"]["overall"]["accuracy"],
+            ok_res["summary"]["overall"]["accuracy"]
+        );
+        assert_eq!(reordered_res["extras"]["brier"], ok_res["extras"]["brier"]);
+
         // 2. Corrupted archived requests and malformed bodies record error with ZERO scored outcomes
         let base_row = json!({
             "suite": "synthetic-competitor-suite",
@@ -1483,7 +1558,76 @@ fn so1_import_validates_recorded_questions_and_readout_positions() {
         assert_eq!(ok["summary"]["totals"]["scored_questions"], 4);
         assert_eq!(ok["summary"]["totals"]["errored_cases"], 0);
 
+        // Valid request-only row (matching request.questions key order, no top-level questions) succeeds
+        let mut request_only_valid_row = base_row.clone();
+        request_only_valid_row
+            .as_object_mut()
+            .unwrap()
+            .remove("questions");
+        request_only_valid_row["request"] = suites[0].cases[0].request.clone();
+        let req_only_path = tmp
+            .path()
+            .join(format!("so1-{}-request-only-valid.jsonl", mode.as_str()));
+        fs::write(
+            &req_only_path,
+            format!(
+                "{}\n",
+                serde_json::to_string(&request_only_valid_row).unwrap()
+            ),
+        )
+        .unwrap();
+        let req_only_out = tmp
+            .path()
+            .join(format!("so1-{}-request-only-valid-out", mode.as_str()));
+        let req_only_ok = run_competitor_so1_import(&CompetitorSo1ImportOptions {
+            suites: vec![one_case_suite_path.clone()],
+            responses: req_only_path,
+            mode,
+            out: req_only_out,
+            reference: None,
+            provenance: None,
+        })
+        .unwrap();
+        assert_eq!(req_only_ok["summary"]["totals"]["scored_questions"], 4);
+        assert_eq!(req_only_ok["summary"]["totals"]["errored_cases"], 0);
+
+        let mut swapped_noul_req = suites[0].cases[0].request.clone();
+        swapped_noul_req["questions"] = reorder_json_object(
+            suites[0].cases[0].request["questions"].as_object().unwrap(),
+            &["amount", "is_overdue", "has_tax", "clarity"],
+        );
+        let mut swapped_dec = a_dec.clone();
+        swapped_dec.swap(1, 2);
+        let mut swapped_call = a_call.clone();
+        match mode {
+            So1Mode::Separate => {
+                swapped_call.positions.swap(1, 2);
+                swapped_call.prompt_tokens.swap(1, 2);
+                swapped_call.decode_ms.swap(1, 2);
+                swapped_call.readouts.swap(1, 2);
+                swapped_call.scores.swap(1, 2);
+            }
+            So1Mode::Packed => {
+                swapped_call.readouts[0].swap(1, 2);
+                swapped_call.scores[0].swap(1, 2);
+            }
+        }
+
         let mut mutations: Vec<(&str, Value)> = vec![
+            ("archived-swapped-noul-order", {
+                let mut r = base_row.clone();
+                r.as_object_mut().unwrap().remove("questions");
+                r["request"] = swapped_noul_req.clone();
+                r["decisions"] = serde_json::to_value(&swapped_dec).unwrap();
+                r["call"] = serde_json::to_value(&swapped_call).unwrap();
+                r
+            }),
+            ("archived-swapped-noul-order-unswapped-decisions", {
+                let mut r = base_row.clone();
+                r.as_object_mut().unwrap().remove("questions");
+                r["request"] = swapped_noul_req;
+                r
+            }),
             ("archived-wrong-state", {
                 let mut r = base_row.clone();
                 let mut req = suites[0].cases[0].request.clone();
@@ -1586,6 +1730,16 @@ fn so1_import_validates_recorded_questions_and_readout_positions() {
                 "so1/{}/{tag} must not emit outcomes",
                 mode.as_str()
             );
+            if tag.starts_with("archived-swapped-noul-order") {
+                assert!(
+                    obs["error"]
+                        .as_str()
+                        .is_some_and(|msg| msg.contains("key order")),
+                    "so1/{}/{tag} expected key order error, got {:?}",
+                    mode.as_str(),
+                    obs["error"]
+                );
+            }
         }
     }
 }
