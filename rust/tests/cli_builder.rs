@@ -2199,6 +2199,7 @@ fn sidepull_cli_help_smoke_all_subcommands() {
         &["bundle", "pack", "--help"],
         &["bundle", "unpack", "--help"],
         &["bundle", "verify", "--help"],
+        &["bundle", "info", "--help"],
         &["evict-cache", "--help"],
         &["changelog-notes", "--help"],
         &["fit-calibration", "--help"],
@@ -2260,6 +2261,36 @@ fn sidepull_cli_help_smoke_all_subcommands() {
         ] {
             assert!(stdout.contains(flag), "missing {flag} in serve --help");
         }
+
+        // Container ENTRYPOINT passes default --gpu/--host/--port/--model-path before `"$@"`;
+        // verify callers can override any of them on the command line (last value wins).
+        let override_help = Command::new(bin)
+            .args([
+                "serve",
+                "--gpu",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "8090",
+                "--model-path",
+                "/models/default.gguf",
+                "--gpu",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "9090",
+                "--model-path",
+                "/models/custom.gguf",
+                "--help",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            override_help.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&override_help.stderr)
+        );
+        assert!(String::from_utf8_lossy(&override_help.stdout).contains("--model-path"));
     }
 }
 
