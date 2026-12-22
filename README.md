@@ -278,12 +278,14 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
   [results](docs/results/macos-arm64-metal.md)). The `/v2` snapshot worker
   runs on Linux only; a gateway on a Mac needs a snapshot backend on a Linux
   machine.
-- For the [Muse Glimmer quick start](#quick-start): Git, Rust 1.95+, `curl`,
-  and `sha256sum` (Linux) or `shasum` (macOS) - no Python or `uv` needed.
-  For the Gemma 4 setup, gateway, and Python CLI commands below: Python 3.12
-  or newer, Git, and `uv`. A source build also needs CMake, a C++ toolchain
-  and, for an NVIDIA GPU, the CUDA toolkit; on a Mac it builds with `--metal`
-  instead of `--cuda` and needs no CUDA toolkit.
+- For the Rust CLI (`sidepull`) commands in this README: Git and Rust 1.95+
+  (plus `curl` and `sha256sum` on Linux or `shasum` on macOS for the verified
+  [Muse Glimmer quick start](#quick-start) download) - no Python or `uv` is
+  needed. Python 3.12 or newer and `uv` are only needed if you use the
+  `huggingface_hub` CLI helper for Gemma downloads or the legacy Python
+  rollback commands. A source build also needs CMake, a C++ toolchain and, for
+  an NVIDIA GPU, the CUDA toolkit; on a Mac it builds with `--metal` instead
+  of `--cuda` and needs no CUDA toolkit.
   Both workers build from the same [upstream llama.cpp revision](docs/adr/0017-current-llama-runtime.md).
   The snapshot build also needs `patch`.
 - For the prebuilt `cuda13` bundle, an NVIDIA driver of 580.65 or newer; for
@@ -300,8 +302,10 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
 
 ## Gemma 4 setup
 
-For **Gemma 4 E4B**, use the 5.13 GB GGUF and the released v0.7.0 worker.
-These Python CLI commands need no compiler. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
+For **Gemma 4 E4B**, use the 5.13 GB GGUF and the released v0.7.0 worker
+through the standalone Rust CLI (`sidepull`). Python and `uv` are only needed
+if you use the Hugging Face CLI download helper below or the legacy Python
+rollback. See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
 for the measured speed and accuracy tradeoff. These commands run from the
 repository root:
 
@@ -311,21 +315,22 @@ cd sidepull
 ```
 
 ```bash
-# 1. Install. Needs Python 3.12+ and uv.
-uv sync
+# 1. Build the Rust CLI (no-op if already built in the quick start above).
+cargo build --locked --release --features server,cli --bin sidepull
 
 # 2. Download a prebuilt worker. Picks metal on an Apple Silicon Mac, and
 #    cuda13, cuda12 or cpu from your NVIDIA driver on Linux, and says which;
 #    --flavor overrides it. Checks SHA256SUMS and, when gh is installed, build
 #    provenance (--require-attestation requires both).
-uv run sidepull-api worker fetch --version 0.7.0 --output build/api-worker
+target/release/sidepull worker fetch --version 0.7.0 --output build/api-worker
 
-# 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated).
+# 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated; uses uv
+#    and huggingface_hub if chosen, or download the GGUF into models/ directly).
 uv run --with huggingface_hub hf download unsloth/gemma-4-E4B-it-GGUF \
   gemma-4-E4B-it-UD-Q4_K_XL.gguf --local-dir models
 
 # 4. Answer the bundled hello request.
-uv run sidepull-api run \
+target/release/sidepull run \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
   --input unridden/examples/hello.json --output hello-answers.jsonl --gpu
 ```
@@ -346,7 +351,7 @@ model and build and are not calibrated; see [Limitations](#limitations).
 To serve it over HTTP instead:
 
 ```bash
-uv run sidepull-api serve --gpu \
+target/release/sidepull serve --gpu \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
   --host 127.0.0.1 --port 8090
 ```
@@ -365,6 +370,30 @@ profile. For E4B's experimental `/v2` snapshots, use the
 bundle. **Snapshots need Linux and an NVIDIA GPU; there is no snapshot worker
 for macOS.** The `run` command evaluates `/v1` requests only.
 
+<details>
+<summary>Python rollback (legacy <code>uv</code> workflow)</summary>
+
+If you need the legacy Python CLI (Python 3.12+ and `uv`, no compiler required),
+run from the repository root after downloading the E4B GGUF into `models/`:
+
+```bash
+uv sync
+uv run sidepull-api worker fetch --version 0.7.0 --output build/api-worker
+uv run sidepull-api run \
+  --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
+  --input unridden/examples/hello.json --output hello-answers.jsonl --gpu
+```
+
+Or serve via Python:
+
+```bash
+uv run sidepull-api serve --gpu \
+  --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
+  --host 127.0.0.1 --port 8090
+```
+
+</details>
+
 ### Automatic snapshots for applications
 
 The following snapshot profiles and gateway examples use Gemma 4. See
@@ -379,8 +408,10 @@ contexts explicitly. Both policies use snapshots.
 Once a compatible snapshot backend is healthy on the loopback model endpoint:
 
 ```bash
-uv run sidepull-gateway --backend-url http://127.0.0.1:8091 --port 8092
+target/release/sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092
 ```
+
+(Python rollback: `uv run sidepull-gateway --backend-url http://127.0.0.1:8091 --port 8092`.)
 
 Applications then call the gateway on port 8092. The backend stays available on
 its own loopback port. [Deployment and rollback](docs/gateway-deployment.md)
@@ -398,9 +429,11 @@ To run it with the same prebuilt worker, download its GGUF and omit `--model-pat
 ```bash
 uv run --with huggingface_hub hf download unsloth/gemma-4-26B-A4B-it-GGUF \
   gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf --local-dir models
-uv run sidepull-api run \
+target/release/sidepull run \
   --input unridden/examples/hello.json --output hello-26b-answers.jsonl --gpu
 ```
+
+(Python rollback: `uv run sidepull-api run --input unridden/examples/hello.json --output hello-26b-answers.jsonl --gpu`.)
 
 The recorded 26B-A4B hello run on an RTX 5090 takes about 11 seconds, nearly
 all of it loading the model; this is not an E4B timing claim.
@@ -456,18 +489,22 @@ if you need the exact configuration the results pages describe.
 ## Build details
 
 Building from source replaces the prebuilt worker download. It needs
-Git, CMake, a C++ toolchain and, for `--cuda`, the CUDA toolkit.
+Git, Rust 1.95+ (for `sidepull`), CMake, a C++ toolchain and, for `--cuda`,
+the CUDA toolkit.
 
 ```bash
+# Build the Rust CLI (no-op if already built).
+cargo build --locked --release --features server,cli --bin sidepull
+
 # Replace 120 with your GPU's compute capability (120 is an RTX 5090; 89 is a
 # 4090). Drop --cuda for CPU only.
-uv run python scripts/unridden/build_base_runtime.py \
+target/release/sidepull worker build-base \
   --out build/llama-base --cuda --cuda-architectures 120
-uv run python -m unridden.api.native.build \
+target/release/sidepull worker build \
   --base build/llama-base --output build/api-worker
 ```
 
-`build_base_runtime.py` resolves the requested revision, exports that exact
+`sidepull worker build-base` resolves the requested revision, exports that exact
 commit and records the library hashes in `build.json`. Both workers default
 to the official [llama.cpp v1.2.0 release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)
 at `7b923e60af99`. The old v0.6.0 bundles cannot read
@@ -480,7 +517,8 @@ revision. A current build reports `false`. Its actual revision is in
 `runtime.llama_revision`. See [ADR 0018](docs/adr/0018-llama-release-pin.md)
 for snapshot and custom builds. `--revision <tag-or-sha>` overrides the
 default, `--repository <url>` selects a fork, `--llama-source <clone>`
-reuses a local clone, and `--jobs` caps the compile. Without `--cuda-architectures`
+reuses a local clone, and `--jobs` caps the compile (1 to 4, default 4).
+Without `--cuda-architectures`
 llama.cpp builds every architecture it knows, which costs time and memory you
 do not need to spend. `--no-native` drops `-march=native`, which is what the
 published builds use and what you want if the result has to run anywhere but
@@ -488,14 +526,17 @@ this machine. A CUDA build also copies `libcudart`, `libcublas` and
 `libcublasLt` in beside the backend so the result needs only a driver;
 `--no-cuda-redist` skips that.
 
-`unridden.api.native.build` compiles the worker against that runtime, runs the
+`sidepull worker build` compiles the worker against that runtime, runs the
 worker's CPU unit test, copies the runtime libraries in beside the executable,
-and records every input hash in its own `build.json`. The output directory must
-not already exist; delete it to rebuild. No model is loaded and no GPU work
-happens in either build step. At startup the service re-hashes the worker and
-the runtime files listed in the manifest, and refuses to start if any differ.
-It hashes the model too, and refuses a different model only when
-`--model-sha256` pins it or a loaded calibration table was fitted on another.
+and records every input hash in its own `build.json`. New Rust-built manifests
+record `build_worker.rs` provenance in `source_sha256` instead of `build.py`,
+while existing manifests carrying `build.py` provenance remain accepted. The
+output directory must not already exist; delete it to rebuild. No model is
+loaded and no GPU work happens in either build step. At startup the service
+re-hashes the worker and the runtime files listed in the manifest, and refuses
+to start if any differ. It hashes the model too, and refuses a different model
+only when `--model-sha256` pins it or a loaded calibration table was fitted on
+another.
 
 Either route produces the same bundle, and it names no path outside itself:
 
@@ -505,10 +546,27 @@ build/api-worker/build/unridden-worker    the executable
 build/api-worker/runtime/*.so*             the libraries it links and dlopens
 ```
 
-`python -m unridden.api.native.bundle pack|unpack` moves one between machines,
+`target/release/sidepull bundle pack|unpack` (`pack --directory <dir> --output <archive>`
+and `unpack --archive <archive> --output <dir>`) moves one between machines,
 and that is what the release workflow publishes. A worker directory built
 before 0.2.0 recorded absolute paths (manifest schema 1); it still starts, but
 it cannot be moved or packed, so rebuild it if you want either.
+
+<details>
+<summary>Python rollback (legacy build and bundle scripts)</summary>
+
+If you need the legacy Python build and bundle commands (Python 3.12+ and `uv`):
+
+```bash
+uv run python scripts/unridden/build_base_runtime.py \
+  --out build/llama-base --cuda --cuda-architectures 120
+uv run python -m unridden.api.native.build \
+  --base build/llama-base --output build/api-worker
+```
+
+And for archiving or extracting bundles: `python -m unridden.api.native.bundle pack|unpack`.
+
+</details>
 
 ## API routes
 
