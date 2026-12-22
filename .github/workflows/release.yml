@@ -15,8 +15,17 @@ name: Release
 # more than they use.
 
 on:
+  # `tags` runs the full release unconditionally (GitHub ignores `paths` for tag
+  # pushes). `branches: [main]` runs only `version` + `server` when dependencies
+  # or the dist build change, warming the `dist-*` caches that `v*` tags read.
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - .github/actions/macos-cross/**
+      - Cargo.toml
+      - Cargo.lock
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -38,7 +47,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
 env:
   # Every job builds and attests the run's own commit, so a dispatch must run on
@@ -78,7 +87,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: The tag matches the Cargo.toml version
-        if: github.event_name != 'pull_request'
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -156,11 +165,11 @@ jobs:
           "target/$TARGET/dist/sidepull" serve --help >/dev/null
           "target/$TARGET/dist/sidepull" bundle info --version "$VERSION" >/dev/null
       - name: The release notes come from CHANGELOG.md
-        if: matrix.target != 'aarch64-apple-darwin' && github.event_name != 'pull_request'
+        if: matrix.target != 'aarch64-apple-darwin' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
         run: |
           "target/$TARGET/dist/sidepull" changelog-notes CHANGELOG.md "$VERSION" > release-notes.md
       - uses: actions/upload-artifact@v7
-        if: matrix.target != 'aarch64-apple-darwin' && github.event_name != 'pull_request'
+        if: matrix.target != 'aarch64-apple-darwin' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
         with:
           name: release-notes
           path: release-notes.md
@@ -202,8 +211,9 @@ jobs:
         if: matrix.target != 'aarch64-apple-darwin'
         run: .github/scripts/verify-server-archive.sh "dist/$ARCHIVE.tar.gz" "$VERSION"
       - uses: actions/upload-artifact@v7
+        if: github.ref != 'refs/heads/main'
         with:
-          name: ${{ (matrix.target == 'aarch64-apple-darwin' && github.event_name != 'pull_request') && 'unsigned-' || '' }}server-${{ matrix.target }}
+          name: ${{ (matrix.target == 'aarch64-apple-darwin' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')) && 'unsigned-' || '' }}server-${{ matrix.target }}
           path: dist/${{ env.ARCHIVE }}.tar.gz
           if-no-files-found: error
 
@@ -233,7 +243,7 @@ jobs:
 
   sign-macos:
     name: sign (${{ matrix.target }})
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [version, server]
     environment: release
     permissions: {}
@@ -510,7 +520,7 @@ jobs:
   # llama.cpp bases before a tag needs them (ADR 0022).
   bundle:
     name: bundle
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/worker-bundles.yml
     permissions:
       contents: read
@@ -519,7 +529,7 @@ jobs:
 
   metal:
     name: worker (metal)
-    if: github.event_name != 'pull_request'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     # macos-15 is the image the CI job proves the bundle on. The bundle's floor
     # is its deployment target, macOS 14.0, which the shared action checks in
     # every binary's load commands, so the runner need not be that old.
@@ -562,7 +572,7 @@ jobs:
     # One matrix builds both kinds, and a failed snapshot-worker leg must not
     # hold back the v1 bundles, so this runs unless the run was cancelled and
     # the step below insists on every v1 bundle and server binary instead.
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.version.result == 'success' }}
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.version.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -631,8 +641,11 @@ jobs:
       # One file, in the format `sha256sum -c` reads, listing every asset. This
       # is what `worker fetch` checks a download against.
       - name: Write SHA256SUMS
+        shell: bash
         working-directory: dist
-        run: printf '%s\0' *.tar.gz | xargs -0 -P4 -n1 sha256sum | LC_ALL=C sort -k2 > SHA256SUMS
+        run: |
+          set -euo pipefail
+          printf '%s\0' *.tar.gz | xargs -0 -P4 -n1 sha256sum | LC_ALL=C sort -k2 > SHA256SUMS
 
       # Signs the tarballs with GitHub's own build provenance, which
       # `gh attestation verify` checks. v4 is the current major.
@@ -655,7 +668,7 @@ jobs:
   docker:
     name: docker (cuda13)
     needs: [version, server, bundle]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.version.result == 'success' && needs.server.result == 'success' }}
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.version.result == 'success' && needs.server.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
