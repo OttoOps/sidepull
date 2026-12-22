@@ -1370,13 +1370,36 @@ impl ScoreQuestion {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct NoulCriteria {
-    #[serde(default, rename = "true")]
+    #[serde(rename = "true")]
     pub true_desc: Option<Value>,
-    #[serde(default, rename = "false")]
+    #[serde(rename = "false")]
     pub false_desc: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for NoulCriteria {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let Some(map) = value.as_object() else {
+            return Err(serde::de::Error::custom(
+                "expected JSON object for noul criteria",
+            ));
+        };
+        let mut true_desc = None;
+        let mut false_desc = None;
+        for (key, entry) in map {
+            match key.as_str() {
+                "true" => true_desc = (!entry.is_null()).then(|| entry.clone()),
+                "false" => false_desc = (!entry.is_null()).then(|| entry.clone()),
+                other => return Err(serde::de::Error::unknown_field(other, &["true", "false"])),
+            }
+        }
+        Ok(Self {
+            true_desc,
+            false_desc,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

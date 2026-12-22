@@ -3023,6 +3023,34 @@ pub fn run_competitor_so1_import(options: &CompetitorSo1ImportOptions) -> Result
                     let call_val = row.get("call").ok_or_else(|| {
                         CompetitorError::request_failed("recorded SO1 row missing call")
                     })?;
+                    if !dec_val
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(Value::is_object))
+                    {
+                        return Err(CompetitorError::request_failed(
+                            "invalid SO1 decisions: expected array of JSON objects",
+                        ));
+                    }
+                    let Some(call_obj) = call_val.as_object() else {
+                        return Err(CompetitorError::request_failed(
+                            "invalid SO1 call: expected JSON object",
+                        ));
+                    };
+                    if !call_obj
+                        .get("readouts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|outer| {
+                            outer.iter().all(|inner| {
+                                inner
+                                    .as_array()
+                                    .is_some_and(|rows| rows.iter().all(Value::is_object))
+                            })
+                        })
+                    {
+                        return Err(CompetitorError::request_failed(
+                            "invalid SO1 call: readouts must contain JSON objects",
+                        ));
+                    }
                     let decisions: Vec<So1Decision> = serde_json::from_value(dec_val.clone())
                         .map_err(|err| {
                             CompetitorError::request_failed(format!("invalid SO1 decisions: {err}"))

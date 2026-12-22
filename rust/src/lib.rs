@@ -452,6 +452,11 @@ impl Engine {
         check(fallback.is_null() || self.config.batched && fallback == "context")?;
         let batch = self.config.batched && fallback.is_null();
         let mode = if batch { "batched" } else { "sequential" };
+        check(
+            r["questions"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(Value::is_object)),
+        )?;
         let raw: Vec<Raw> =
             serde_json::from_value(r["questions"].clone()).map_err(|_| internal())?;
         check(raw.len() == qs.len())?;

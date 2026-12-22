@@ -240,6 +240,15 @@ impl Snapshots {
         &self.p
     }
 
+    pub async fn worker_pid(&self) -> Option<u32> {
+        self.slot
+            .lock()
+            .await
+            .session
+            .as_ref()
+            .and_then(|s| s.w.pid())
+    }
+
     pub fn max_request_bytes(&self) -> usize {
         self.config.native.max_request_bytes
     }
@@ -442,7 +451,8 @@ impl Snapshots {
             .filter(|a| (1..=2).contains(&a.len()))
             .ok_or_else(|| invalid("body.checkpoints"))?
             .iter()
-            .map(|v| range(v, 1, 256, "body.checkpoints"))
+            .enumerate()
+            .map(|(i, v)| range(v, 1, 256, &format!("body.checkpoints.{i}")))
             .collect::<Result<_>>()?;
         depths.sort_unstable();
         if depths.len() == 2 && depths[0] == depths[1] {
