@@ -886,6 +886,15 @@ so every change remains reversible until Phase 7c:
     build-base`, `sidepull worker build` / `build-snapshot`, and
     `sidepull bundle pack` while preserving `CUDA_ARCHITECTURES` and all matrix
     entries intact.
+  - Switched the `server` release job to compile and ship both full
+    `--features server,cli` `sidepull` and `sidepull-server` (preserving the
+    `unridden-server` symlink and `sidepull-server-<version>-<target>.tar.gz`
+    archive name under existing `SHA256SUMS` and provenance attestation), with
+    extracted-archive smoke checks for `gateway`, `serve`, and `bundle info`.
+    Updated `sign-macos` to codesign, notarize, Gatekeeper-assess, and
+    quarantine-run both `sidepull-server` and `sidepull`, and documented release
+    archive install paths plus the paired `--backend-uds` override in
+    `scripts/unridden/systemd/`.
   - Dropped `setup-uv` and `uv sync --dev` from the `metal` release job (now
     self-contained via Rust `./.github/actions/metal-bundle`). Note: this
     repository has no separate `.github/workflows/worker-bundles.yml` file.
