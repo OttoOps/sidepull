@@ -190,6 +190,38 @@ jobs:
           key: ${{ steps.ccache.outputs.key }}
           path: /tmp/ccache
 
+      # Caches saved by the earlier `container:` job stored `path: /tmp/ccache`
+      # relative to `/__w/<repo>/<repo>` (depth 3 -> `../../../tmp/ccache`).
+      # Restoring one on the bare runner (`/home/runner/work/<repo>/<repo>`,
+      # depth 5) unpacks into `$GITHUB_WORKSPACE/../../../tmp/ccache` instead
+      # of `/tmp/ccache`. Move its entries into the existing bind-mounted
+      # `$CCACHE_DIR` directory (preserving its inode) and verify `worker-build`
+      # sees restored files before starting a multi-architecture CUDA build.
+      - name: Relocate and verify restored compiler cache
+        if: steps.restore.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          legacy="$(realpath -m "$GITHUB_WORKSPACE/../../../tmp/ccache")"
+          target="$(realpath -m "$CCACHE_DIR")"
+          if [ -z "$(find "$target" -mindepth 1 -maxdepth 1 -print -quit)" ] \
+            && [ "$legacy" != "$target" ] \
+            && [ -d "$legacy" ]; then
+            echo "Relocating legacy container-saved ccache from $legacy into $target"
+            shopt -s dotglob nullglob
+            entries=("$legacy"/*)
+            if [ "${#entries[@]}" -gt 0 ]; then
+              mv "${entries[@]}" "$target"/
+            fi
+            rmdir "$legacy" 2>/dev/null || true
+          fi
+          files="$(docker exec worker-build sh -c 'find /tmp/ccache -type f | wc -l')"
+          if [ "$files" -eq 0 ]; then
+            echo "::error::ccache restored with cache-hit=true, but /tmp/ccache inside worker-build is empty"
+            exit 1
+          fi
+          echo "ccache ready inside worker-build: $files files"
+
       # GGML_NATIVE=OFF keeps the build machine's -march out of the published
       # libraries. The CUDA flavors also copy libcudart/libcublas/libcublasLt
       # out of the container into the bundle, so a user needs only the driver.
