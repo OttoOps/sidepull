@@ -11,6 +11,12 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.10.1](https://github.com/OttoOps/sidepull/compare/v0.10.0...v0.10.1) - 2026-12-22
+
+### Other
+
+- retry Rust toolchain downloads
+
 ## [0.10.0](https://github.com/OttoOps/sidepull/compare/v0.9.3...v0.10.0) - 2026-12-22
 
 ### Added
