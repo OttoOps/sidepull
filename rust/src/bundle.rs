@@ -566,12 +566,17 @@ impl<W: Write> ParallelGzipWriter<W> {
             .map(usize::from)
             .unwrap_or(1)
             .clamp(1, GZIP_MAX_THREADS);
+        Self::with_threads(writer, level, threads)
+    }
+
+    fn with_threads(writer: W, level: Compression, threads: usize) -> Self {
+        let threads = threads.clamp(1, GZIP_MAX_THREADS);
         Self {
             writer,
             level,
             threads,
             header_written: false,
-            pending: Vec::with_capacity(threads),
+            pending: Vec::with_capacity(threads + 1),
             current: Vec::with_capacity(GZIP_CHUNK_BYTES),
             crc: Crc32Hasher::new(),
             total_len: 0,
@@ -652,8 +657,8 @@ impl<W: Write> Write for ParallelGzipWriter<W> {
                 let full =
                     std::mem::replace(&mut self.current, Vec::with_capacity(GZIP_CHUNK_BYTES));
                 self.pending.push(full);
-                if self.pending.len() >= self.threads {
-                    let batch = std::mem::take(&mut self.pending);
+                if self.pending.len() > self.threads {
+                    let batch: Vec<Vec<u8>> = self.pending.drain(..self.threads).collect();
                     self.flush_batch(batch, false)?;
                 }
             }
@@ -1046,4 +1051,47 @@ pub fn unpack(archive: &Path, directory: &Path) -> Result<PathBuf> {
         return Err(err);
     }
     Ok(directory.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn parallel_gzip_is_identical_across_thread_counts_including_exact_boundaries() {
+        for size in [
+            0usize,
+            100,
+            GZIP_CHUNK_BYTES,
+            4 * GZIP_CHUNK_BYTES,
+            4 * GZIP_CHUNK_BYTES + 1,
+        ] {
+            let input: Vec<u8> = (0..size)
+                .map(|i| ((i.wrapping_mul(31) ^ (i >> 7)) & 0xff) as u8)
+                .collect();
+            let mut outputs = Vec::new();
+            for threads in [1usize, 2, 4, 8] {
+                let mut writer =
+                    ParallelGzipWriter::with_threads(Vec::new(), Compression::default(), threads);
+                writer.write_all(&input).unwrap();
+                let compressed = writer.finish().unwrap();
+
+                let mut decoder = GzDecoder::new(compressed.as_slice());
+                let mut roundtrip = Vec::with_capacity(size);
+                decoder.read_to_end(&mut roundtrip).unwrap();
+                assert_eq!(
+                    roundtrip, input,
+                    "roundtrip mismatch for size={size} threads={threads}"
+                );
+                outputs.push(compressed);
+            }
+            for (idx, out) in outputs.iter().enumerate().skip(1) {
+                assert_eq!(
+                    out, &outputs[0],
+                    "compressed bytes differed for size={size} at thread idx={idx}"
+                );
+            }
+        }
+    }
 }

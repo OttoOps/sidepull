@@ -94,10 +94,14 @@ in 5.06 s).
     binary (~5 ms).
   - `server` installs `mold` via pinned `rui314/setup-mold` (~1 s, verified
     with `readelf -p .comment`) on Linux and uses `Swatinem/rust-cache@v2` on
-    both targets.
+    both targets. `release.yml` also runs `version` and `server` on `main` when
+    `Cargo.toml`, `Cargo.lock`, `.github/workflows/release.yml`, or
+    `.github/actions/macos-cross/**` changes so `v*` tags hit warm `dist-*`
+    caches (zero macOS runner minutes).
   - `.github/actions/metal-bundle` uses `Swatinem/rust-cache@v2` (`metal-cli`)
     so warm macOS runs skip cold-compiling `sidepull`.
-  - `publish` hashes the release tarballs in parallel (`xargs -P4 sha256sum`).
+  - `publish` hashes the release tarballs in parallel (`set -euo pipefail` with
+    `xargs -P4 sha256sum`).
 
 ## Consequences
 
