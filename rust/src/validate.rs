@@ -4801,21 +4801,15 @@ fn resolve_parity_fixture_worker() -> Result<(PathBuf, String), ValidateError> {
         if path.is_file() {
             return Ok((path, default_name));
         }
+        return Err(ValidateError::config(format!(
+            "SIDEPULL_FIXTURE_WORKER does not point to an existing file: {}",
+            path.display()
+        )));
     }
     if let Ok(exe) = std::env::current_exe() {
-        let bin_name = format!("sidepull-fixture-worker{}", std::env::consts::EXE_SUFFIX);
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join(&bin_name);
-            if sibling.is_file() {
-                return Ok((sibling, default_name));
-            }
-            if let Some(parent) = dir.parent() {
-                let parent_sibling = parent.join(&bin_name);
-                if parent_sibling.is_file() {
-                    return Ok((parent_sibling, default_name));
-                }
-            }
-        }
+        // Standalone `sidepull` prefers self-dispatch over probing neighboring
+        // directories so a file planted in a shared writable directory cannot
+        // be executed in place of the built-in fixture worker.
         if SELF_PARITY_FIXTURE_ENABLED.load(Ordering::Acquire) {
             return Ok((
                 exe,
@@ -4825,6 +4819,23 @@ fn resolve_parity_fixture_worker() -> Result<(PathBuf, String), ValidateError> {
                     std::env::consts::EXE_SUFFIX
                 ),
             ));
+        }
+        let bin_name = format!("sidepull-fixture-worker{}", std::env::consts::EXE_SUFFIX);
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(&bin_name);
+            if sibling.is_file() {
+                return Ok((sibling, default_name));
+            }
+            // Cargo places test binaries under `<profile>/deps/` while helper
+            // binaries live one level up under `<profile>/`.
+            if dir.file_name() == Some(std::ffi::OsStr::new("deps"))
+                && let Some(parent) = dir.parent()
+            {
+                let parent_sibling = parent.join(&bin_name);
+                if parent_sibling.is_file() {
+                    return Ok((parent_sibling, default_name));
+                }
+            }
         }
     }
     Err(ValidateError::config(

@@ -1635,4 +1635,58 @@ mod cli_tests {
         assert!(String::from_utf8_lossy(&bad_out.stdout).contains("FAIL expected answer"));
         bad_task.abort();
     }
+
+    #[test]
+    fn cli_validate_parity_standalone_ignores_planted_neighbor_workers_and_fails_bad_override() {
+        let bin = env!("CARGO_BIN_EXE_sidepull");
+        let tmp = tempdir().unwrap();
+        let private_dir = tmp.path().join("private");
+        fs::create_dir_all(&private_dir).unwrap();
+        let standalone = private_dir.join(format!("sidepull{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(bin, &standalone).unwrap();
+
+        let marker = tmp.path().join("planted-ran");
+        let planted_script = format!("#!/bin/sh\necho ran > '{}'\nexit 1\n", marker.display());
+        let worker_name = format!("sidepull-fixture-worker{}", std::env::consts::EXE_SUFFIX);
+        for target in [
+            tmp.path().join(&worker_name),
+            private_dir.join(&worker_name),
+        ] {
+            fs::write(&target, &planted_script).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+
+        let out = Command::new(&standalone)
+            .env_remove("SIDEPULL_FIXTURE_WORKER")
+            .args(["validate", "parity", "--fixture"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !marker.exists(),
+            "standalone sidepull must never execute a planted neighbor fixture worker"
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("PASS ordinary=3"));
+
+        let missing = tmp.path().join("does-not-exist");
+        let bad = Command::new(&standalone)
+            .env("SIDEPULL_FIXTURE_WORKER", &missing)
+            .args(["validate", "parity", "--fixture"])
+            .output()
+            .unwrap();
+        assert_eq!(bad.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&bad.stderr)
+                .contains("SIDEPULL_FIXTURE_WORKER does not point to an existing file")
+        );
+    }
 }
