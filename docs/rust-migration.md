@@ -898,6 +898,15 @@ so every change remains reversible until Phase 7c:
   - Dropped `setup-uv` and `uv sync --dev` from the `metal` release job (now
     self-contained via Rust `./.github/actions/metal-bundle`). Note: this
     repository has no separate `.github/workflows/worker-bundles.yml` file.
+- **Reversible deployment and harness docs (`docs/gateway-deployment.md`,
+  `docs/context-harness.md`)**:
+  - Updated [gateway-deployment.md](gateway-deployment.md) and
+    [context-harness.md](context-harness.md) to lead with Rust `sidepull`
+    (`--features server,cli`) commands, exact install locations and release
+    archive availability (published archives through `v0.8.0` predate
+    `70e98ca`), working-directory and explicit fixture-path behavior, and
+    preserved Python `.venv` rollback instructions while deferring `README.md`
+    and exclusive Rust docs until Phase 7c.
 
 ### Phase 7c: Final Python retirement prerequisites and preserved boundaries
 
