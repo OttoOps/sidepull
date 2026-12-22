@@ -3,6 +3,8 @@
 //!
 //! Zero network calls, zero `git`, zero `cmake`, zero GPU.
 
+mod support;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sidepull::{
@@ -37,7 +39,6 @@ use std::{
 use tar::{Builder, EntryType, Header};
 use tempfile::{TempDir, tempdir};
 
-const WORKER_SCRIPT: &[u8] = include_bytes!("worker.py");
 const RELEASE_CUDA_ARCHITECTURES: &str = "80;86;89;90;100;120";
 
 fn sha256_bytes(data: &[u8]) -> String {
@@ -402,13 +403,10 @@ fn semif_convert_jsonl_handles_errors_exclusive_output_and_preserves_nulls() {
 #[cfg(unix)]
 #[tokio::test]
 async fn semif_to_api_output_works_identically_on_glimmer_when_model_omitted_or_set() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempdir().unwrap();
     let root = dir.path();
     let worker = root.join("worker");
-    fs::write(&worker, WORKER_SCRIPT).unwrap();
-    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+    support::install_fixture_worker(&worker);
 
     let model = root.join("model");
     fs::write(&model, GLIMMER).unwrap();
@@ -424,7 +422,7 @@ async fn semif_to_api_output_works_identically_on_glimmer_when_model_omitted_or_
         json!({
             "schema_version": 2,
             "executable": "worker",
-            "executable_sha256": sha256_bytes(WORKER_SCRIPT),
+            "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": "runtime",
             "runtime_sha256": inventory,
             "runtime_bundle_sha256": sha256_bytes(inventory.to_string().as_bytes()),
@@ -516,18 +514,15 @@ async fn semif_to_api_output_works_identically_on_glimmer_when_model_omitted_or_
 }
 
 // ---------------------------------------------------------------------------
-// `sidepull run` tests against deterministic `worker.py` fixture
+// `sidepull run` tests against deterministic pure-Rust fixture worker
 // ---------------------------------------------------------------------------
 
 #[cfg(unix)]
 fn create_worker_fixture() -> (TempDir, PathBuf, PathBuf, String) {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempdir().unwrap();
     let root = dir.path();
     let worker = root.join("worker");
-    fs::write(&worker, WORKER_SCRIPT).unwrap();
-    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+    support::install_fixture_worker(&worker);
 
     let model = root.join("model");
     fs::write(&model, GEMMA).unwrap();
@@ -541,7 +536,7 @@ fn create_worker_fixture() -> (TempDir, PathBuf, PathBuf, String) {
     let manifest = json!({
         "schema_version": 2,
         "executable": "worker",
-        "executable_sha256": sha256_bytes(WORKER_SCRIPT),
+        "executable_sha256": support::fixture_worker_sha256(),
         "runtime_dir": "runtime",
         "runtime_sha256": inventory,
         "runtime_bundle_sha256": sha256_bytes(inventory.to_string().as_bytes()),

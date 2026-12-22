@@ -45,6 +45,10 @@ name = "unridden-server"
 path = "rust/src/legacy.rs"
 required-features = ["server"]
 
+[[bin]]
+name = "sidepull-fixture-worker"
+path = "rust/src/fixture_worker.rs"
+
 [[example]]
 name = "embedded"
 path = "rust/examples/embedded.rs"

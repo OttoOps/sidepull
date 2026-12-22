@@ -6,6 +6,8 @@
 //!
 //! CPU-only, deterministic, zero external network, zero GPU, zero real model workers.
 
+mod support;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -38,12 +40,8 @@ use sidepull::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 use tempfile::tempdir;
-
-#[cfg(unix)]
-const WORKER_SCRIPT: &[u8] = include_bytes!("worker.py");
 
 fn approx(actual: f64, expected: f64, tol: f64) {
     assert!(
@@ -69,12 +67,40 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn python_bin() -> PathBuf {
-    let venv = repo_root().join(".venv/bin/python");
-    if venv.is_file() {
-        venv
-    } else {
-        PathBuf::from("python3")
+fn compare_fixture_dir(name: &str) -> PathBuf {
+    repo_root().join("rust/tests/fixtures/compare").join(name)
+}
+
+fn assert_json_matches_golden(actual: &Value, expected: &Value, path: &str) {
+    match (actual, expected) {
+        (Value::Object(a), Value::Object(e)) => {
+            let a_keys: Vec<&String> = a.keys().collect();
+            let e_keys: Vec<&String> = e.keys().collect();
+            assert_eq!(a_keys, e_keys, "key mismatch at {path}");
+            for (k, ev) in e {
+                let av = &a[k];
+                assert_json_matches_golden(av, ev, &format!("{path}/{k}"));
+            }
+        }
+        (Value::Array(a), Value::Array(e)) => {
+            assert_eq!(a.len(), e.len(), "array length mismatch at {path}");
+            for (idx, (av, ev)) in a.iter().zip(e.iter()).enumerate() {
+                assert_json_matches_golden(av, ev, &format!("{path}[{idx}]"));
+            }
+        }
+        (Value::Number(an), Value::Number(en)) => {
+            if let (Some(ai), Some(ei)) = (an.as_i64(), en.as_i64()) {
+                assert_eq!(ai, ei, "integer mismatch at {path}");
+            } else if let (Some(au), Some(eu)) = (an.as_u64(), en.as_u64()) {
+                assert_eq!(au, eu, "unsigned mismatch at {path}");
+            } else {
+                let af = an.as_f64().expect("finite actual float");
+                let ef = en.as_f64().expect("finite expected float");
+                assert!(af.is_finite() && ef.is_finite(), "non-finite at {path}");
+                approx(af, ef, 1e-12);
+            }
+        }
+        _ => assert_eq!(actual, expected, "value mismatch at {path}"),
     }
 }
 
@@ -512,44 +538,9 @@ fn steering_rejects_invalid_shapes_widths_nonfinite_and_zeros() {
 
 #[test]
 fn compare_fallback_matches_python_oracle_and_validates_inputs() {
-    let dir = tempdir().unwrap();
-    let seq_path = dir.path().join("seq-summary.json");
-    let bat_path = dir.path().join("bat-summary.json");
-
-    let seq = json!({
-        "batched_fallback": {
-            "kv_cells": 9000,
-            "batched_context": 0,
-            "evaluation": {"mode": "sequential"},
-            "prompt_tokens": {"q2": 300, "q1": 280},
-            "raw_label_logits": {
-                "q2": [2.0, 0.5],
-                "q1": [1.0, 1.2],
-            },
-            "probabilities": {
-                "q2": {"yes": 0.8175744761936437, "no": 0.18242552380635635},
-                "q1": {"a": 0.45016600268752216, "b": 0.549833997312478},
-            },
-        }
-    });
-    let bat = json!({
-        "batched_fallback": {
-            "kv_cells": 9000,
-            "batched_context": 8192,
-            "evaluation": {"mode": "sequential", "fallback": "context"},
-            "prompt_tokens": {"q2": 300, "q1": 280},
-            "raw_label_logits": {
-                "q2": [2.0, 0.5],
-                "q1": [1.3, 1.1],
-            },
-            "probabilities": {
-                "q2": {"yes": 0.8175744761936437, "no": 0.18242552380635635},
-                "q1": {"a": 0.549833997312478, "b": 0.45016600268752216},
-            },
-        }
-    });
-    fs::write(&seq_path, serde_json::to_string_pretty(&seq).unwrap()).unwrap();
-    fs::write(&bat_path, serde_json::to_string_pretty(&bat).unwrap()).unwrap();
+    let fixture = compare_fixture_dir("fallback");
+    let seq_path = fixture.join("sequential.json");
+    let bat_path = fixture.join("batched.json");
 
     let rust_report = compare_fallback(&seq_path, &bat_path).unwrap();
     assert_eq!(rust_report["questions"], 2);
@@ -567,33 +558,21 @@ fn compare_fallback_matches_python_oracle_and_validates_inputs() {
     let summary = compare_fallback_summary(&rust_report);
     assert!(summary.get("by_question").is_none());
 
-    // Compare against Python reference script
-    let py_out_path = dir.path().join("py-fallback.json");
-    let py = Command::new(python_bin())
-        .arg(repo_root().join("scripts/unridden/compare_fallback.py"))
-        .arg("--sequential")
-        .arg(&seq_path)
-        .arg("--batched")
-        .arg(&bat_path)
-        .arg("--out")
-        .arg(&py_out_path)
-        .output()
-        .unwrap();
-    assert!(
-        py.status.success(),
-        "python stderr: {}",
-        String::from_utf8_lossy(&py.stderr)
-    );
-    let py_report: Value =
-        serde_json::from_str(&fs::read_to_string(&py_out_path).unwrap()).unwrap();
-    assert_eq!(rust_report, py_report);
+    // Compare against frozen Python oracle golden output
+    let mut expected: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.join("expected.json")).unwrap()).unwrap();
+    expected["sequential"] = json!(seq_path.display().to_string());
+    expected["batched"] = json!(bat_path.display().to_string());
+    assert_json_matches_golden(&rust_report, &expected, "fallback");
 
     // Validation errors: missing record and mismatched prompt_tokens
+    let dir = tempdir().unwrap();
     let missing_path = dir.path().join("missing.json");
     fs::write(&missing_path, "{}").unwrap();
     assert!(compare_fallback(&missing_path, &bat_path).is_err());
 
-    let mut bad_toks = bat.clone();
+    let mut bad_toks: Value =
+        serde_json::from_str(&fs::read_to_string(&bat_path).unwrap()).unwrap();
     bad_toks["batched_fallback"]["prompt_tokens"]["q1"] = json!(999);
     let bad_path = dir.path().join("bad-toks.json");
     fs::write(&bad_path, bad_toks.to_string()).unwrap();
@@ -602,103 +581,9 @@ fn compare_fallback_matches_python_oracle_and_validates_inputs() {
 
 #[test]
 fn compare_observations_matches_python_oracle_and_validates_inputs() {
-    let dir = tempdir().unwrap();
-    let left_path = dir.path().join("left.jsonl");
-    let right_path = dir.path().join("right.jsonl");
-
-    let left_rows = [
-        json!({
-            "suite": "s1",
-            "case": "c1",
-            "status": "ok",
-            "latency_ms": 10.0,
-            "response": {
-                "usage": {"input_tokens": 100, "output_tokens": 0},
-                "answers": {
-                    "q_choice": {"type": "choice", "choice": "a", "probabilities": {"a": 0.8, "b": 0.2}, "confidence": 0.8},
-                    "q_noul": {"type": "noul", "noul": 0.9},
-                    "q_score": {"type": "score", "score": 1.6, "legend": {"0": "lo", "1": "mid", "2": "hi"}, "probabilities": {"0": 0.1, "1": 0.2, "2": 0.7}, "confidence": 0.7}
-                },
-                "diagnostics": {
-                    "q_choice": {"raw_label_logits": [2.0, 0.6]},
-                    "q_noul": {"raw_label_logits": [2.2, 0.0]},
-                    "q_score": {"raw_label_logits": [-1.0, -0.3, 0.9]}
-                }
-            }
-        }),
-        json!({
-            "suite": "s1",
-            "case": "c2",
-            "status": "ok",
-            "latency_ms": 30.0,
-            "response": {
-                "usage": {"input_tokens": 150, "output_tokens": 0},
-                "answers": {
-                    "q_noul2": {"type": "noul", "noul": 0.4}
-                },
-                "diagnostics": {
-                    "q_noul2": {"raw_label_logits": [-0.2, 0.2]}
-                }
-            }
-        }),
-    ];
-    let right_rows = [
-        json!({
-            "suite": "s1",
-            "case": "c1",
-            "status": "ok",
-            "latency_ms": 12.0,
-            "response": {
-                "usage": {"input_tokens": 100, "output_tokens": 0},
-                "answers": {
-                    "q_choice": {"type": "choice", "choice": "b", "probabilities": {"a": 0.4, "b": 0.6}, "confidence": 0.6},
-                    "q_noul": {"type": "noul", "noul": 0.9},
-                    "q_score": {"type": "score", "score": 0.8, "legend": {"0": "lo", "1": "mid", "2": "hi"}, "probabilities": {"0": 0.4, "1": 0.4, "2": 0.2}, "confidence": 0.4}
-                },
-                "diagnostics": {
-                    "q_choice": {"raw_label_logits": [0.8, 1.2]},
-                    "q_noul": {"raw_label_logits": [2.2, 0.0]},
-                    "q_score": {"raw_label_logits": [0.5, 0.5, -0.2]}
-                }
-            }
-        }),
-        json!({
-            "suite": "s1",
-            "case": "c2",
-            "status": "ok",
-            "latency_ms": 20.0,
-            "response": {
-                "usage": {"input_tokens": 160, "output_tokens": 0},
-                "answers": {
-                    "q_noul2": {"type": "noul", "noul": 0.6}
-                },
-                "diagnostics": {
-                    "q_noul2": {"raw_label_logits": [0.2, -0.2]}
-                }
-            }
-        }),
-    ];
-
-    fs::write(
-        &left_path,
-        left_rows
-            .iter()
-            .map(|r| r.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
-    fs::write(
-        &right_path,
-        right_rows
-            .iter()
-            .map(|r| r.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
+    let fixture = compare_fixture_dir("observations");
+    let left_path = fixture.join("left.jsonl");
+    let right_path = fixture.join("right.jsonl");
 
     let rust_report = compare_observations(&left_path, &right_path).unwrap();
     assert_eq!(rust_report["questions"], 4);
@@ -712,52 +597,25 @@ fn compare_observations_matches_python_oracle_and_validates_inputs() {
     let summary = compare_observations_summary(&rust_report);
     assert!(summary.get("changes").is_none());
 
-    // Verify exact parity with Python compare_observations.py
-    let py_out = dir.path().join("py-obs.json");
-    let py = Command::new(python_bin())
-        .arg(repo_root().join("scripts/unridden/compare_observations.py"))
-        .arg("--left")
-        .arg(&left_path)
-        .arg("--right")
-        .arg(&right_path)
-        .arg("--out")
-        .arg(&py_out)
-        .output()
-        .unwrap();
-    assert!(
-        py.status.success(),
-        "python stderr: {}",
-        String::from_utf8_lossy(&py.stderr)
-    );
-    let py_report: Value = serde_json::from_str(&fs::read_to_string(&py_out).unwrap()).unwrap();
-    assert_eq!(rust_report["questions"], py_report["questions"]);
-    assert_eq!(rust_report["changed_answers"], py_report["changed_answers"]);
-    assert_eq!(
-        rust_report["questions_moved_over_0_3"],
-        py_report["questions_moved_over_0_3"]
-    );
-    assert_eq!(rust_report["input_tokens"], py_report["input_tokens"]);
-    approx(
-        rust_report["maximum_probability_move"].as_f64().unwrap(),
-        py_report["maximum_probability_move"].as_f64().unwrap(),
-        1e-12,
-    );
-    approx(
-        rust_report["maximum_raw_logit_move"].as_f64().unwrap(),
-        py_report["maximum_raw_logit_move"].as_f64().unwrap(),
-        1e-12,
-    );
-    approx(
-        rust_report["latency_ms"]["before"]["p95"].as_f64().unwrap(),
-        py_report["latency_ms"]["before"]["p95"].as_f64().unwrap(),
-        1e-12,
-    );
+    // Verify exact parity against frozen Python oracle golden output
+    let mut expected: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.join("expected.json")).unwrap()).unwrap();
+    expected["left"] = json!(left_path.display().to_string());
+    expected["right"] = json!(right_path.display().to_string());
+    assert_json_matches_golden(&rust_report, &expected, "observations");
     assert_eq!(rust_report["changes"].as_array().unwrap().len(), 3);
     assert_eq!(percentile(&[], 0.95), None);
 
     // Mismatched case set rejected
+    let dir = tempdir().unwrap();
+    let first_line = fs::read_to_string(&left_path)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
     let partial_path = dir.path().join("partial.jsonl");
-    fs::write(&partial_path, format!("{}\n", left_rows[0])).unwrap();
+    fs::write(&partial_path, format!("{first_line}\n")).unwrap();
     assert!(compare_observations(&left_path, &partial_path).is_err());
 }
 
@@ -772,71 +630,9 @@ fn compare_competitor_outcomes_matches_python_oracle_and_handles_ties() {
         1e-12,
     );
 
-    let dir = tempdir().unwrap();
-    let left_path = dir.path().join("left-outcomes.jsonl");
-    let right_path = dir.path().join("right-outcomes.jsonl");
-
-    let left_lines = [
-        json!({
-            "suite": "guardrail",
-            "case": "c1",
-            "status": "ok",
-            "outcomes": [
-                {"qid": "q1", "type": "noul", "expected": true, "got": true, "correct": true, "confidence": 0.9, "probabilities": {"true": 0.9, "false": 0.1}},
-                {"qid": "q2", "type": "choice", "expected": "block", "got": "block", "correct": true, "confidence": 0.8, "probabilities": {"block": 0.8, "pass": 0.2}},
-                {"qid": "q3", "type": "score", "expected": 2, "got": 1, "correct": false, "confidence": 0.55, "probabilities": {"0": 0.15, "1": 0.55, "2": 0.30}}
-            ]
-        }),
-        json!({
-            "suite": "routing",
-            "case": "c2",
-            "status": "ok",
-            "outcomes": [
-                {"qid": "q4", "type": "noul", "expected": false, "got": true, "correct": false, "confidence": 0.6, "probabilities": {"true": 0.6, "false": 0.4}}
-            ]
-        }),
-        json!({"suite": "routing", "case": "c_err", "status": "error", "error": "budget"}),
-    ];
-    let right_lines = [
-        json!({
-            "suite": "guardrail",
-            "case": "c1",
-            "status": "ok",
-            "outcomes": [
-                {"qid": "q1", "type": "noul", "expected": true, "got": true, "correct": true, "confidence": 0.85, "probabilities": {"true": 0.85, "false": 0.15}},
-                {"qid": "q2", "type": "choice", "expected": "block", "got": "pass", "correct": false, "confidence": 0.65, "probabilities": {"block": 0.35, "pass": 0.65}},
-                {"qid": "q3", "type": "score", "expected": 2, "got": 2, "correct": true, "confidence": 0.70, "probabilities": {"0": 0.10, "1": 0.20, "2": 0.70}}
-            ]
-        }),
-        json!({
-            "suite": "routing",
-            "case": "c2",
-            "status": "ok",
-            "outcomes": [
-                {"qid": "q4", "type": "noul", "expected": false, "got": true, "correct": false, "confidence": 0.65, "probabilities": {"true": 0.65, "false": 0.35}}
-            ]
-        }),
-    ];
-    fs::write(
-        &left_path,
-        left_lines
-            .iter()
-            .map(|r| r.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
-    fs::write(
-        &right_path,
-        right_lines
-            .iter()
-            .map(|r| r.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
+    let fixture = compare_fixture_dir("competitor-outcomes");
+    let left_path = fixture.join("left.jsonl");
+    let right_path = fixture.join("right.jsonl");
 
     let rust_report =
         compare_competitor_outcomes(&left_path, &right_path, "sidepull", "kev").unwrap();
@@ -853,58 +649,12 @@ fn compare_competitor_outcomes_matches_python_oracle_and_handles_ties() {
     assert!(summary.get("only_sidepull_correct_questions").is_none());
     assert!(summary.get("only_kev_correct_questions").is_none());
 
-    // Cross-check against Python reference script
-    let py_out = dir.path().join("py-comp.json");
-    let py = Command::new(python_bin())
-        .arg(repo_root().join("scripts/unridden/compare_competitor_outcomes.py"))
-        .arg("--left")
-        .arg(&left_path)
-        .arg("--right")
-        .arg(&right_path)
-        .arg("--left-name")
-        .arg("sidepull")
-        .arg("--right-name")
-        .arg("kev")
-        .arg("--out")
-        .arg(&py_out)
-        .output()
-        .unwrap();
-    assert!(
-        py.status.success(),
-        "python stderr: {}",
-        String::from_utf8_lossy(&py.stderr)
-    );
-    let py_report: Value = serde_json::from_str(&fs::read_to_string(&py_out).unwrap()).unwrap();
-    assert_eq!(
-        rust_report["scored_questions"],
-        py_report["scored_questions"]
-    );
-    assert_eq!(rust_report["both_correct"], py_report["both_correct"]);
-    assert_eq!(rust_report["both_incorrect"], py_report["both_incorrect"]);
-    assert_eq!(
-        rust_report["only_sidepull_correct_questions"],
-        py_report["only_sidepull_correct_questions"]
-    );
-    assert_eq!(
-        rust_report["only_kev_correct_questions"],
-        py_report["only_kev_correct_questions"]
-    );
-    for side in ["sidepull", "kev"] {
-        for metric in [
-            "accuracy",
-            "confidence_auroc_for_correctness",
-            "noul_brier",
-            "multiclass_brier_all_types",
-            "mean_confidence_on_correct",
-            "mean_confidence_on_incorrect",
-        ] {
-            approx(
-                rust_report["metrics"][side][metric].as_f64().unwrap(),
-                py_report["metrics"][side][metric].as_f64().unwrap(),
-                1e-12,
-            );
-        }
-    }
+    // Cross-check full structure and metrics against frozen Python oracle golden output
+    let mut expected: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.join("expected.json")).unwrap()).unwrap();
+    expected["left"]["path"] = json!(left_path.display().to_string());
+    expected["right"]["path"] = json!(right_path.display().to_string());
+    assert_json_matches_golden(&rust_report, &expected, "competitor-outcomes");
 }
 
 fn write_jsonl_rows(path: &Path, rows: &[Value]) {
@@ -2516,226 +2266,12 @@ async fn qualify_snapshots_refuses_without_allow_gpu() {
 #[tokio::test]
 async fn qualify_snapshots_offline_protocol_split_and_full_42() {
     use sidepull::research::{FULL_PROFILE, SPLIT_PROFILE, run_qualify_snapshots_inner};
-    use std::os::unix::fs::PermissionsExt;
-
-    let mock_script = r#"#!/usr/bin/env python3
-import base64, hashlib, json, struct, sys
-from pathlib import Path
-
-def arg(name, default=None):
-    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
-
-def emit(obj):
-    print(json.dumps(obj), flush=True)
-
-def f32_b64(vals):
-    return base64.b64encode(struct.pack(f"<{len(vals)}f", *vals)).decode()
-
-def sha_bytes(data):
-    return hashlib.sha256(data).hexdigest()
-
-profile = arg("--profile", "split18-30-v1")
-full = profile == "full-v1"
-final_block = 42 if full else 30
-split_block = None if full else 18
-n_embd = 4
-labels = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-label_ids = list(range(10, 36))
-
-hello = {
-    "type": "hello",
-    "protocol": "unridden-snapshot-v1",
-    "profile": profile,
-    "model_id": "local-gemma-unridden-v1",
-    "model_name": "mock-snapshot",
-    "model_sha256": arg("--model-sha256"),
-    "runtime_sha256": arg("--runtime-sha256"),
-    "labels": labels,
-    "label_token_ids": label_ids,
-    "context_size": int(arg("--context")),
-    "batch_size": int(arg("--batch")),
-    "ubatch_size": int(arg("--ubatch")),
-    "threads": int(arg("--threads")),
-    "n_layer": final_block,
-    "n_embd": n_embd,
-    "split_block": split_block,
-    "reference_context": "--reference" in sys.argv,
-    "context_prompt_version": "unridden-gemma-context-v1",
-    "generated_tokens": 0,
-    "rider_mode": False,
-    "early_head": "none",
-    "steering_mode": not full,
-    "callbacks_enabled": False,
-}
-emit(hello)
-
-snaps = {}
-resident = None
-
-def logits_for(text, count):
-    digest = sha_bytes(text.encode())
-    return [float(int(digest[i], 16) % 5) * 0.5 for i in range(count)]
-
-for line in sys.stdin:
-    req = json.loads(line)
-    op = req["type"]
-    cid = req["id"]
-    if op == "create":
-        content = req["messages"][0]["content"]
-        tokens = max(2, len(content.split()))
-        if tokens > int(arg("--context")):
-            emit({"type": "error", "id": cid, "code": "invalid_request", "reason": "budget", "message": "too long"})
-            continue
-        cps = req["checkpoints"]
-        rows = []
-        parent_split = cps.get(str(split_block)) if not full else None
-        for b_str, sid in sorted(cps.items(), key=lambda kv: int(kv[0])):
-            b = int(b_str)
-            is_final = b == final_block
-            res_bytes = tokens * n_embd * 4
-            binfo = {
-                "lower_kv": 128,
-                "h18": 0 if (full or is_final) else res_bytes,
-                "upper_kv": 0 if (full or not is_final) else 128,
-                "h30": res_bytes if is_final else 0,
-            }
-            snaps[sid] = {
-                "id": sid,
-                "blocks": b,
-                "tokens": tokens,
-                "content": content,
-                "parent": parent_split if (is_final and not full and parent_split) else None,
-            }
-            resident = sid
-            rows.append({
-                "snapshot_id": sid,
-                "completed_blocks": b,
-                "tokens": tokens,
-                "parent": snaps[sid]["parent"],
-                "prompt_sha256": sha_bytes(content.encode()),
-                "bytes": binfo,
-            })
-        has_upper = (not full) and any(int(k) == final_block for k in cps)
-        resp = {
-            "type": "created",
-            "id": cid,
-            "tokens": tokens,
-            "prompt_sha256": sha_bytes(content.encode()),
-            "snapshots": rows,
-            "block_tokens": {"lower": tokens, "upper": tokens if has_upper else 0},
-            "generated_tokens": 0,
-        }
-        if req.get("labels"):
-            resp["readout"] = {"label_logits": logits_for(content, len(req["labels"]))}
-        emit(resp)
-    elif op == "inspect":
-        s = snaps[req["snapshot_id"]]
-        emit({"type": "inspected", "id": cid, "token_ids": list(range(s["tokens"]))})
-    elif op == "vectors":
-        s = snaps[req["snapshot_id"]]
-        n_rows = req["row_end"] - req["row_begin"]
-        rep = "raw_residual_after_final_block" if (full and req["which"] == "h30") else (
-            "raw_residual_after_block_18" if req["which"] == "h18" else "raw_residual_after_block_30"
-        )
-        vec = [1.0, 2.0, 3.0, 4.0] * n_rows
-        emit({
-            "type": "vectors",
-            "id": cid,
-            "tensor": {
-                "dtype": "f32",
-                "byte_order": "little",
-                "shape": [n_rows, n_embd] if n_rows > 1 else [n_embd],
-                "representation": rep,
-                "base64": f32_b64(vec),
-            },
-        })
-    elif op == "promote":
-        src = snaps[req["snapshot_id"]]
-        nid = req["new_id"]
-        snaps[nid] = {**src, "id": nid, "blocks": final_block, "parent": src["id"]}
-        resident = nid
-        emit({
-            "type": "promoted",
-            "id": cid,
-            "block_tokens": {"lower": 0, "upper": src["tokens"]},
-            "generated_tokens": 0,
-        })
-    elif op == "reference":
-        content = req["messages"][0]["content"]
-        tokens = max(2, len(content.split()))
-        vec = f32_b64([1.0, 2.0, 3.0, 4.0])
-        emit({
-            "type": "reference",
-            "id": cid,
-            "tokens": tokens,
-            "label_logits": logits_for(content, len(req["labels"])),
-            "vectors": {
-                "h18_last": {"dtype": "f32", "byte_order": "little", "shape": [n_embd], "base64": vec},
-                "h30_last": {"dtype": "f32", "byte_order": "little", "shape": [n_embd], "base64": vec},
-            },
-        })
-    elif op == "evaluate":
-        sid = req["snapshot_id"]
-        s = snaps[sid]
-        if req["readout_blocks"] != final_block:
-            emit({"type": "error", "id": cid, "code": "capability_unavailable", "reason": None, "message": "early readout refused"})
-            continue
-        bad = False
-        q_rows = []
-        restore = "resident" if resident == sid else "host"
-        for q in req["questions"]:
-            q_content = q["messages"][0]["content"]
-            if not q_content.startswith(s["content"]):
-                emit({"type": "error", "id": cid, "code": "snapshot_prefix_mismatch", "reason": None, "message": "prefix mismatch"})
-                bad = True
-                break
-            suffix = max(1, len(q_content.split()) - s["tokens"])
-            q_rows.append({
-                "id": q["id"],
-                "label_logits": logits_for(q_content, len(q["labels"])),
-                "processed_tokens": suffix,
-                "reused_tokens": s["tokens"],
-                "snapshot": {
-                    "parent": sid,
-                    "suffix_tokens": suffix,
-                    "block_tokens": {"lower": suffix, "upper": 0 if full else suffix},
-                    "restore": restore,
-                    "restored_bytes": 0 if restore == "resident" else 64,
-                },
-            })
-        if not bad:
-            resident = sid
-            emit({"type": "result", "id": cid, "generated_tokens": 0, "questions": q_rows})
-    elif op == "save":
-        sid = req["snapshot_id"]
-        d = Path(req["directory"])
-        payload = json.dumps(snaps[sid], sort_keys=True).encode()
-        h30_path = d / "h30.f32"
-        h30_path.write_bytes(payload)
-        emit({"type": "saved", "id": cid, "files": {"h30.f32": {"sha256": sha_bytes(payload)}}})
-    elif op == "load":
-        d = Path(req["directory"])
-        h30_path = d / "h30.f32"
-        raw = h30_path.read_bytes()
-        if sha_bytes(raw) != req["files"]["h30.f32"]:
-            emit({"type": "error", "id": cid, "code": "integrity_error", "reason": None, "message": "tampered"})
-            continue
-        snaps[req["snapshot_id"]] = json.loads(raw.decode())
-        resident = None
-        emit({"type": "loaded", "id": cid})
-    elif op == "drop":
-        snaps.pop(req["snapshot_id"], None)
-        if resident == req["snapshot_id"]:
-            resident = None
-        emit({"type": "dropped", "id": cid})
-"#;
 
     let dir = tempdir().unwrap();
     let bundle = dir.path().join("bundle");
     fs::create_dir(&bundle).unwrap();
     let exec = bundle.join("mock-snapshot-worker");
-    fs::write(&exec, mock_script).unwrap();
-    fs::set_permissions(&exec, fs::Permissions::from_mode(0o700)).unwrap();
+    support::install_fixture_worker(&exec);
     let runtime = bundle.join("runtime");
     fs::create_dir(&runtime).unwrap();
     fs::write(runtime.join("lib"), b"mock").unwrap();
@@ -2745,7 +2281,7 @@ for line in sys.stdin:
         json!({
             "schema_version": 2,
             "executable": "mock-snapshot-worker",
-            "executable_sha256": sha256_hex(mock_script.as_bytes()),
+            "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": "runtime",
             "runtime_sha256": inventory,
             "runtime_bundle_sha256": sha256_hex(inventory.to_string()),
@@ -2762,7 +2298,11 @@ for line in sys.stdin:
     )
     .unwrap();
     let model = dir.path().join("mock.gguf");
-    fs::write(&model, b"mock-model").unwrap();
+    fs::write(
+        &model,
+        json!({"mode": "qualify", "fault": "normal"}).to_string(),
+    )
+    .unwrap();
 
     for profile in [SPLIT_PROFILE, FULL_PROFILE] {
         let opts = QualifySnapshotsOptions {
@@ -2841,286 +2381,12 @@ for line in sys.stdin:
 #[tokio::test]
 async fn qualify_snapshots_hardened_handshake_evaluate_promote_and_disk_restore() {
     use sidepull::research::{FULL_PROFILE, SPLIT_PROFILE, run_qualify_snapshots_inner};
-    use std::os::unix::fs::PermissionsExt;
-
-    let fault_worker_script = r#"#!/usr/bin/env python3
-import base64, hashlib, json, struct, sys
-from pathlib import Path
-
-def arg(name, default=None):
-    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
-
-def f32_b64(vals):
-    return base64.b64encode(struct.pack(f"<{len(vals)}f", *vals)).decode()
-
-def sha_bytes(data):
-    return hashlib.sha256(data).hexdigest()
-
-cfg = json.loads(Path(arg("--model")).read_text())
-fault = cfg["fault"]
-trace_path = cfg.get("trace")
-has_ref = "--reference" in sys.argv
-if trace_path:
-    with open(trace_path, "a", encoding="utf-8") as fh:
-        fh.write(("ref\n" if has_ref else "noref\n"))
-
-profile = arg("--profile", "split18-30-v1")
-full = profile == "full-v1"
-final_block = int(cfg.get("n_layer", 42 if full else 30))
-split_block = None if full else 18
-if fault == "split-block-17":
-    split_block = 17
-elif fault == "full-nonzero-split":
-    split_block = 18
-
-n_embd = 4
-labels = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-label_ids = list(range(10, 36))
-
-def emit(obj):
-    print(json.dumps(obj), flush=True)
-
-hello = {
-    "type": "hello",
-    "protocol": "unridden-snapshot-v1",
-    "profile": profile,
-    "model_id": "local-gemma-unridden-v1",
-    "model_name": "mock-snapshot",
-    "model_sha256": arg("--model-sha256"),
-    "runtime_sha256": arg("--runtime-sha256"),
-    "labels": labels,
-    "label_token_ids": label_ids,
-    "context_size": int(arg("--context")),
-    "batch_size": int(arg("--batch")),
-    "ubatch_size": int(arg("--ubatch")),
-    "threads": int(arg("--threads")),
-    "n_layer": final_block,
-    "n_embd": n_embd,
-    "split_block": split_block,
-    "reference_context": has_ref,
-    "context_prompt_version": "unridden-gemma-context-v1",
-    "generated_tokens": 0,
-    "rider_mode": False,
-    "early_head": "none",
-    "steering_mode": not full,
-    "callbacks_enabled": False,
-}
-
-if fault == "callbacks":
-    hello["callbacks_enabled"] = True
-elif fault == "hello-generated-1":
-    hello["generated_tokens"] = 1
-elif fault == "early-head":
-    hello["early_head"] = "tuned-lens-v1"
-elif fault == "wrong-ref":
-    hello["reference_context"] = not hello["reference_context"]
-elif fault == "wrong-ref-pass2" and not has_ref:
-    hello["reference_context"] = True
-elif fault == "full-steering-true":
-    hello["steering_mode"] = True
-elif fault == "wrong-model-id":
-    hello["model_id"] = "other-model-v1"
-elif fault == "extra-hello-key":
-    hello["unexpected_field"] = 1
-
-emit(hello)
-
-snaps = {}
-resident = None
-
-def logits_for(text, count):
-    if fault == "disk-near-tie":
-        return [0.0] * count
-    digest = sha_bytes(text.encode())
-    return [float(int(digest[i], 16) % 5) * 0.5 for i in range(count)]
-
-for line in sys.stdin:
-    req = json.loads(line)
-    op = req["type"]
-    cid = req["id"]
-    if op == "create":
-        content = req["messages"][0]["content"]
-        tokens = max(2, len(content.split()))
-        if tokens > int(arg("--context")):
-            emit({"type": "error", "id": cid, "code": "invalid_request", "reason": "budget", "message": "too long"})
-            continue
-        cps = req["checkpoints"]
-        rows = []
-        parent_split = cps.get(str(split_block)) if not full else None
-        for b_str, sid in sorted(cps.items(), key=lambda kv: int(kv[0])):
-            b = int(b_str)
-            is_final = b == final_block
-            res_bytes = tokens * n_embd * 4
-            binfo = {
-                "lower_kv": 128,
-                "h18": 0 if (full or is_final) else res_bytes,
-                "upper_kv": 0 if (full or not is_final) else 128,
-                "h30": res_bytes if is_final else 0,
-            }
-            snaps[sid] = {
-                "id": sid,
-                "blocks": b,
-                "tokens": tokens,
-                "content": content,
-                "parent": parent_split if (is_final and not full and parent_split) else None,
-            }
-            resident = sid
-            rows.append({
-                "snapshot_id": sid,
-                "completed_blocks": b,
-                "tokens": tokens,
-                "parent": snaps[sid]["parent"],
-                "prompt_sha256": sha_bytes(content.encode()),
-                "bytes": binfo,
-            })
-        has_upper = (not full) and any(int(k) == final_block for k in cps)
-        resp = {
-            "type": "created",
-            "id": cid,
-            "tokens": tokens,
-            "prompt_sha256": sha_bytes(content.encode()),
-            "snapshots": rows,
-            "block_tokens": {"lower": tokens, "upper": tokens if has_upper else 0},
-            "generated_tokens": 0,
-        }
-        if req.get("labels"):
-            resp["readout"] = {"label_logits": logits_for(content, len(req["labels"]))}
-        emit(resp)
-    elif op == "inspect":
-        s = snaps[req["snapshot_id"]]
-        emit({"type": "inspected", "id": cid, "token_ids": list(range(s["tokens"]))})
-    elif op == "vectors":
-        s = snaps[req["snapshot_id"]]
-        n_rows = req["row_end"] - req["row_begin"]
-        rep = "raw_residual_after_final_block" if (full and req["which"] == "h30") else (
-            "raw_residual_after_block_18" if req["which"] == "h18" else "raw_residual_after_block_30"
-        )
-        vec = [1.0, 2.0, 3.0, 4.0] * n_rows
-        emit({
-            "type": "vectors",
-            "id": cid,
-            "tensor": {
-                "dtype": "f32",
-                "byte_order": "little",
-                "shape": [n_rows, n_embd] if n_rows > 1 else [n_embd],
-                "representation": rep,
-                "base64": f32_b64(vec),
-            },
-        })
-    elif op == "promote":
-        src = snaps[req["snapshot_id"]]
-        nid = req["new_id"]
-        snaps[nid] = {**src, "id": nid, "blocks": final_block, "parent": src["id"]}
-        resident = nid
-        resp = {
-            "type": "promoted",
-            "id": cid,
-            "block_tokens": {"lower": 0, "upper": src["tokens"]},
-            "generated_tokens": 0,
-        }
-        if fault == "promote-generated-1":
-            resp["generated_tokens"] = 1
-        elif fault == "promote-generated-missing":
-            del resp["generated_tokens"]
-        elif fault == "promote-generated-nonint":
-            resp["generated_tokens"] = "0"
-        emit(resp)
-    elif op == "reference":
-        content = req["messages"][0]["content"]
-        tokens = max(2, len(content.split()))
-        vec = f32_b64([1.0, 2.0, 3.0, 4.0])
-        emit({
-            "type": "reference",
-            "id": cid,
-            "tokens": tokens,
-            "label_logits": logits_for(content, len(req["labels"])),
-            "vectors": {
-                "h18_last": {"dtype": "f32", "byte_order": "little", "shape": [n_embd], "base64": vec},
-                "h30_last": {"dtype": "f32", "byte_order": "little", "shape": [n_embd], "base64": vec},
-            },
-        })
-    elif op == "evaluate":
-        sid = req["snapshot_id"]
-        s = snaps[sid]
-        if req["readout_blocks"] != final_block:
-            emit({"type": "error", "id": cid, "code": "capability_unavailable", "reason": None, "message": "early readout refused"})
-            continue
-        bad = False
-        q_rows = []
-        restore = "resident" if resident == sid else "host"
-        for q in req["questions"]:
-            q_content = q["messages"][0]["content"]
-            if not q_content.startswith(s["content"]):
-                emit({"type": "error", "id": cid, "code": "snapshot_prefix_mismatch", "reason": None, "message": "prefix mismatch"})
-                bad = True
-                break
-            suffix = max(1, len(q_content.split()) - s["tokens"])
-            logits = logits_for(q_content, len(q["labels"]))
-            if fault == "disk-near-tie" and sid.startswith("disk_"):
-                logits[1] = 1e-6
-            elif fault == "wrong-logits-short":
-                logits = logits[:-1]
-            elif fault == "wrong-logits-long":
-                logits = logits + [0.1]
-            q_rows.append({
-                "id": "unrelated" if fault == "wrong-id" else q["id"],
-                "label_logits": logits,
-                "processed_tokens": suffix,
-                "reused_tokens": s["tokens"],
-                "snapshot": {
-                    "parent": sid,
-                    "suffix_tokens": suffix,
-                    "block_tokens": {"lower": suffix, "upper": 0 if full else suffix},
-                    "restore": restore,
-                    "restored_bytes": 0 if restore == "resident" else 64,
-                },
-            })
-        if not bad:
-            if fault == "drop-row":
-                q_rows = q_rows[:-1]
-            elif fault == "drop-single-row" and len(q_rows) == 1:
-                q_rows = []
-            elif fault == "extra-row":
-                q_rows = q_rows + [q_rows[0]]
-            elif fault == "swap-ids" and len(q_rows) >= 2:
-                q_rows = list(reversed(q_rows))
-            resident = sid
-            resp = {"type": "result", "id": cid, "generated_tokens": 0, "questions": q_rows}
-            if fault == "eval-wrong-mode":
-                resp["execution_mode"] = "full" if not full else "split18-30"
-            elif fault == "eval-callbacks-true":
-                resp["callbacks_enabled"] = True
-            emit(resp)
-    elif op == "save":
-        sid = req["snapshot_id"]
-        d = Path(req["directory"])
-        payload = json.dumps(snaps[sid], sort_keys=True).encode()
-        h30_path = d / "h30.f32"
-        h30_path.write_bytes(payload)
-        emit({"type": "saved", "id": cid, "files": {"h30.f32": {"sha256": sha_bytes(payload)}}})
-    elif op == "load":
-        d = Path(req["directory"])
-        h30_path = d / "h30.f32"
-        raw = h30_path.read_bytes()
-        if sha_bytes(raw) != req["files"]["h30.f32"]:
-            emit({"type": "error", "id": cid, "code": "integrity_error", "reason": None, "message": "tampered"})
-            continue
-        snaps[req["snapshot_id"]] = json.loads(raw.decode())
-        resident = None
-        emit({"type": "loaded", "id": cid})
-    elif op == "drop":
-        snaps.pop(req["snapshot_id"], None)
-        if resident == req["snapshot_id"]:
-            resident = None
-        emit({"type": "dropped", "id": cid})
-"#;
 
     let dir = tempdir().unwrap();
     let bundle = dir.path().join("bundle");
     fs::create_dir(&bundle).unwrap();
     let exec = bundle.join("mock-fault-worker");
-    fs::write(&exec, fault_worker_script).unwrap();
-    fs::set_permissions(&exec, fs::Permissions::from_mode(0o700)).unwrap();
+    support::install_fixture_worker(&exec);
     let runtime = bundle.join("runtime");
     fs::create_dir(&runtime).unwrap();
     fs::write(runtime.join("lib"), b"mock").unwrap();
@@ -3130,7 +2396,7 @@ for line in sys.stdin:
         json!({
             "schema_version": 2,
             "executable": "mock-fault-worker",
-            "executable_sha256": sha256_hex(fault_worker_script.as_bytes()),
+            "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": "runtime",
             "runtime_sha256": inventory,
             "runtime_bundle_sha256": sha256_hex(inventory.to_string()),
@@ -3147,7 +2413,10 @@ for line in sys.stdin:
     )
     .unwrap();
 
-    let run_case = |tag: &str, profile: &str, cfg: Value| {
+    let run_case = |tag: &str, profile: &str, mut cfg: Value| {
+        if let Some(obj) = cfg.as_object_mut() {
+            obj.insert("mode".to_owned(), json!("qualify"));
+        }
         let model = dir.path().join(format!("{tag}.json"));
         fs::write(&model, cfg.to_string()).unwrap();
         let opts = QualifySnapshotsOptions {
@@ -3423,13 +2692,13 @@ fn sample_suite_doc() -> Value {
             {
                 "name": "beta",
                 "difficulty": "medium",
-                "rationale": "rejected by worker.py via budget id",
+                "rationale": "rejected by fixture worker via budget id",
                 "request": {
                     "state": "An oversized state.",
                     "questions": {
                         "budget": {
                             "type": "noul",
-                            "instructions": "This is rejected by worker.py"
+                            "instructions": "This is rejected by fixture worker"
                         }
                     }
                 },
@@ -3812,16 +3081,13 @@ async fn usecase_suites_allow_gpu_guard_and_offline_cpu_worker_runner() {
     assert!(err.to_string().contains("--allow-gpu"));
     assert!(!out_blocked.exists());
 
-    // End-to-end offline execution against CPU worker.py fixture
+    // End-to-end offline execution against pure-Rust CPU fixture worker
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-
         let bundle_dir = dir.path().join("bundle");
         fs::create_dir(&bundle_dir).unwrap();
         let worker = bundle_dir.join("worker");
-        fs::write(&worker, WORKER_SCRIPT).unwrap();
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        support::install_fixture_worker(&worker);
         let model = bundle_dir.join("model");
         fs::write(&model, GEMMA).unwrap();
         let runtime = bundle_dir.join("runtime");
@@ -3834,7 +3100,7 @@ async fn usecase_suites_allow_gpu_guard_and_offline_cpu_worker_runner() {
             json!({
                 "schema_version": 2,
                 "executable": "worker",
-                "executable_sha256": sha256_hex(WORKER_SCRIPT),
+                "executable_sha256": support::fixture_worker_sha256(),
                 "runtime_dir": "runtime",
                 "runtime_sha256": inventory,
                 "runtime_bundle_sha256": sha256_hex(inventory.to_string()),
@@ -3909,6 +3175,7 @@ async fn usecase_suites_allow_gpu_guard_and_offline_cpu_worker_runner() {
 #[cfg(feature = "cli")]
 mod cli_smoke_tests {
     use super::*;
+    use std::process::Command;
 
     fn sidepull_bin() -> &'static str {
         env!("CARGO_BIN_EXE_sidepull")

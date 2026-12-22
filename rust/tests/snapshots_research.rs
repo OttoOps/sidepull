@@ -5,6 +5,8 @@
 //! `unridden/tests/test_snapshots_deliberation.py`.
 //! CPU-only, deterministic, zero network calls, zero real model workers.
 
+mod support;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2669,50 +2671,17 @@ async fn served_snapshots_refuses_early_readout_and_supports_deliberation_trait(
         NativeConfig,
         snapshots::{SnapshotConfig, Snapshots},
     };
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = tempdir().unwrap();
     let root = dir.path();
 
     // 1. Verify Snapshots refuses a worker advertising early_head='tuned-lens-v1'
     let tuned_worker = root.join("tuned_worker");
-    fs::write(
-        &tuned_worker,
-        r#"#!/usr/bin/env python3
-import json, sys
-def arg(name): return sys.argv[sys.argv.index(name) + 1]
-print(json.dumps({
-    "type": "hello",
-    "protocol": "unridden-snapshot-v1",
-    "profile": "split18-30-v1",
-    "model_id": "local-gemma-unridden-v1",
-    "model_name": "fixture",
-    "model_sha256": arg("--model-sha256"),
-    "runtime_sha256": arg("--runtime-sha256"),
-    "labels": list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
-    "label_token_ids": list(range(10, 36)),
-    "context_size": int(arg("--context")),
-    "batch_size": int(arg("--batch")),
-    "ubatch_size": int(arg("--ubatch")),
-    "threads": int(arg("--threads")),
-    "n_layer": 30,
-    "n_embd": 2816,
-    "split_block": 18,
-    "reference_context": False,
-    "context_prompt_version": "unridden-gemma-context-v1",
-    "generated_tokens": 0,
-    "rider_mode": True,
-    "early_head": "tuned-lens-v1",
-    "steering_mode": True,
-    "callbacks_enabled": False
-}), flush=True)
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&tuned_worker, fs::Permissions::from_mode(0o700)).unwrap();
+    support::install_fixture_worker(&tuned_worker);
 
-    let model = root.join("model");
-    fs::write(&model, GEMMA).unwrap();
+    let tuned_model = root.join("tuned_model");
+    let tuned_model_bytes = json!({"mode": "tuned-hello"}).to_string();
+    fs::write(&tuned_model, &tuned_model_bytes).unwrap();
     fs::create_dir(root.join("runtime")).unwrap();
     fs::write(root.join("runtime/lib"), b"fixture").unwrap();
     let inventory = json!({"lib": sha256_bytes(b"fixture")});
@@ -2723,7 +2692,7 @@ print(json.dumps({
         json!({
             "schema_version": 2,
             "executable": "tuned_worker",
-            "executable_sha256": sha256_bytes(&fs::read(&tuned_worker).unwrap()),
+            "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": "runtime",
             "runtime_sha256": inventory,
             "runtime_bundle_sha256": sha256_bytes(inventory.to_string().as_bytes()),
@@ -2740,8 +2709,8 @@ print(json.dumps({
     let refused = Snapshots::start(SnapshotConfig {
         native: NativeConfig {
             manifest: tuned_manifest,
-            model: model.clone(),
-            model_sha256: Some(sha256_bytes(GEMMA.as_bytes())),
+            model: tuned_model,
+            model_sha256: Some(sha256_bytes(tuned_model_bytes.as_bytes())),
             log: root.join("tuned.log"),
             ..Default::default()
         },
@@ -2756,214 +2725,19 @@ print(json.dumps({
 
     // 2. Verify standard snapshot worker refuses readout.completed_blocks=18 AND
     //    works end-to-end with `run_two_stage_deliberation(&snapshots, ...)`
-    //    (pure Python stdlib worker so tests stay self-contained without venv)
-    let std_worker_script = br#"#!/usr/bin/env python3
-import hashlib, json, sys
-
-def arg(name):
-    return sys.argv[sys.argv.index(name) + 1]
-
-def sha(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-def out(obj):
-    print(json.dumps(obj), flush=True)
-
-labels = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-ids = list(range(10, 36))
-model_sha = arg("--model-sha256")
-runtime_sha = arg("--runtime-sha256")
-
-out({
-    "type": "hello",
-    "protocol": "unridden-snapshot-v1",
-    "profile": "split18-30-v1",
-    "model_id": "local-gemma-unridden-v1",
-    "model_name": "fixture",
-    "model_sha256": model_sha,
-    "runtime_sha256": runtime_sha,
-    "labels": labels,
-    "label_token_ids": ids,
-    "context_size": int(arg("--context")),
-    "batch_size": int(arg("--batch")),
-    "ubatch_size": int(arg("--ubatch")),
-    "threads": int(arg("--threads")),
-    "n_layer": 30,
-    "n_embd": 2816,
-    "split_block": 18,
-    "reference_context": False,
-    "context_prompt_version": "unridden-gemma-context-v1",
-    "generated_tokens": 0,
-    "rider_mode": True,
-    "early_head": "none",
-    "steering_mode": True,
-    "callbacks_enabled": False,
-})
-
-snaps = {}
-for line in sys.stdin:
-    req = json.loads(line)
-    op = req["type"]
-    cid = req["id"]
-    if op == "create":
-        content = "".join(m["content"] for m in req["messages"]) + req["answer_prefix"]
-        toks = max(1, len(content.split()))
-        digest = sha(content)
-        rows = []
-        cps = req["checkpoints"]
-        for b_str in sorted(cps.keys(), key=int):
-            b = int(b_str)
-            sid = cps[b_str]
-            parent = cps.get("18") if (b == 30 and "18" in cps) else None
-            snaps[sid] = {"tokens": toks, "content": content, "kind": req["freeze"]["kind"]}
-            rows.append({
-                "snapshot_id": sid,
-                "completed_blocks": b,
-                "parent": parent,
-                "tokens": toks,
-                "bytes": {
-                    "lower_kv": 16,
-                    "upper_kv": 0 if b == 18 else 16,
-                    "h18": 0 if parent else 16,
-                    "h30": 0 if b == 18 else 16,
-                },
-                "kind": req["freeze"]["kind"],
-                "prompt_sha256": digest,
-            })
-        out({
-            "type": "created",
-            "id": cid,
-            "prompt_sha256": digest,
-            "tokens": toks,
-            "snapshots": rows,
-            "readout": None,
-            "block_tokens": {"lower": toks, "upper": toks},
-            "timing_ms": {"lower": 0.5, "upper": 0.5, "total": 1.0},
-            "generated_tokens": 0,
-        })
-    elif op == "evaluate":
-        pid = req["snapshot_id"]
-        reused = snaps[pid]["tokens"]
-        rows = []
-        for q in req["questions"]:
-            content = "".join(m["content"] for m in q["messages"]) + q["answer_prefix"]
-            suffix = max(1, len(q["messages"][-1]["content"].split()))
-            n = len(q["labels"])
-            digest = sha(content)
-            logits = [float(int(digest[i], 16) % 5) for i in range(n)]
-            rows.append({
-                "id": q["id"],
-                "label_logits": logits,
-                "label_token_ids": ids[:n],
-                "allowed_label_mass": 0.9,
-                "full_vocabulary_argmax": {"token_id": ids[0], "logit": max(logits)},
-                "prompt_sha256": digest,
-                "prompt_tokens": reused + suffix,
-                "processed_tokens": suffix,
-                "reused_tokens": reused,
-                "cache_cleared": False,
-                "evaluation_mode": "sequential",
-                "batch_sequences": 1,
-                "timing_ms": 0.5,
-                "snapshot": {
-                    "parent": pid,
-                    "suffix_tokens": suffix,
-                    "block_tokens": {"lower": suffix, "upper": suffix},
-                    "restore": "resident",
-                    "restored_bytes": 0,
-                    "restore_ms": 0.0,
-                    "inference_ms": 0.5,
-                    "readout_source": "final_30",
-                    "child": None,
-                },
-            })
-        out({
-            "type": "result",
-            "id": cid,
-            "model_sha256": model_sha,
-            "runtime_sha256": runtime_sha,
-            "generated_tokens": 0,
-            "callbacks_enabled": False,
-            "execution_mode": "split18-30",
-            "questions": rows,
-        })
-    elif op == "state_eval":
-        pid = req["snapshot_id"]
-        reused = snaps[pid]["tokens"]
-        content = "".join(m["content"] for m in req["messages"])
-        suffix = max(1, len(req["messages"][-1]["content"].split()))
-        digest = sha(content)
-        child_row = None
-        if req.get("save_as"):
-            child_id = req["save_as"]
-            snaps[child_id] = {"tokens": reused + suffix, "content": content, "kind": "readout"}
-            child_row = {
-                "snapshot_id": child_id,
-                "completed_blocks": 30,
-                "parent": pid,
-                "tokens": reused + suffix,
-                "bytes": {"lower_kv": 16, "upper_kv": 16, "h18": 16, "h30": 16},
-                "kind": "readout",
-                "prompt_sha256": digest,
-            }
-        out({
-            "type": "state",
-            "id": cid,
-            "parent": pid,
-            "suffix_tokens": suffix,
-            "prompt_sha256": digest,
-            "prompt_tokens": reused + suffix,
-            "block_tokens": {"lower": suffix, "upper": suffix},
-            "restore": "resident",
-            "restored_bytes": 0,
-            "restore_ms": 0.0,
-            "inference_ms": 0.4,
-            "timing_ms": 0.4,
-            "vectors": {},
-            "top_logits": [],
-            "child": child_row,
-            "generated_tokens": 0,
-        })
-    elif op == "ride":
-        pid = req["snapshot_id"]
-        reused = snaps[pid]["tokens"]
-        content = "".join(m["content"] for m in req["messages"])
-        suffix = max(1, len(req["messages"][-1]["content"].split()))
-        n_gen = min(3, int(req["max_tokens"]))
-        out({
-            "type": "ride_result",
-            "id": cid,
-            "mode": "snapshot",
-            "execution_mode": "split18-30",
-            "text": "p2 states cutoff",
-            "token_ids": list(range(100, 100 + n_gen)),
-            "stop_reason": "eog",
-            "prompt_sha256": sha(content),
-            "prompt_tokens": reused + suffix,
-            "reused_tokens": reused,
-            "prefilled_tokens": suffix,
-            "generated_tokens": n_gen,
-            "block_tokens": {"lower": suffix + n_gen, "upper": suffix + n_gen},
-            "restore": "resident",
-            "restored_bytes": 0,
-            "timing_ms": {"restore": 0.0, "time_to_first_token": 0.2, "decode": 0.3, "total": 0.5},
-            "decode_tokens_per_second": 100.0,
-            "steps": [],
-        })
-    elif op == "drop":
-        snaps.pop(req["snapshot_id"], None)
-        out({"type": "dropped", "id": cid, "snapshot_id": req["snapshot_id"], "freed_bytes": 64})
-"#;
+    //    using the pure-Rust fixture worker binary.
     let std_worker = root.join("worker");
-    fs::write(&std_worker, std_worker_script).unwrap();
-    fs::set_permissions(&std_worker, fs::Permissions::from_mode(0o700)).unwrap();
+    support::install_fixture_worker(&std_worker);
+    let model = root.join("model");
+    let model_bytes = json!({"mode": "deliberation"}).to_string();
+    fs::write(&model, &model_bytes).unwrap();
     let std_manifest = root.join("build.json");
     fs::write(
         &std_manifest,
         json!({
             "schema_version": 2,
             "executable": "worker",
-            "executable_sha256": sha256_bytes(std_worker_script),
+            "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": "runtime",
             "runtime_sha256": inventory,
             "runtime_bundle_sha256": sha256_bytes(inventory.to_string().as_bytes()),
@@ -2981,7 +2755,7 @@ for line in sys.stdin:
         native: NativeConfig {
             manifest: std_manifest,
             model,
-            model_sha256: Some(sha256_bytes(GEMMA.as_bytes())),
+            model_sha256: Some(sha256_bytes(model_bytes.as_bytes())),
             log: root.join("std.log"),
             ..Default::default()
         },

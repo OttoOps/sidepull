@@ -1,0 +1,52 @@
+{
+  "left": "left.jsonl",
+  "right": "right.jsonl",
+  "questions": 4,
+  "bit_identical_logits": false,
+  "changed_answers": 3,
+  "maximum_probability_move": 0.49999999999999994,
+  "questions_moved_over_0_3": 2,
+  "maximum_raw_logit_move": 1.5,
+  "changes": [
+    {
+      "suite": "s1",
+      "case": "c1",
+      "question": "q_choice",
+      "before": "a",
+      "after": "b",
+      "probability_move": 0.4
+    },
+    {
+      "suite": "s1",
+      "case": "c1",
+      "question": "q_score",
+      "before": "2",
+      "after": "0",
+      "probability_move": 0.49999999999999994
+    },
+    {
+      "suite": "s1",
+      "case": "c2",
+      "question": "q_noul2",
+      "before": false,
+      "after": true,
+      "probability_move": 0.19999999999999996
+    }
+  ],
+  "latency_ms": {
+    "before": {
+      "median": 20.0,
+      "p95": 29.0,
+      "total": 40.0
+    },
+    "after": {
+      "median": 16.0,
+      "p95": 19.6,
+      "total": 32.0
+    }
+  },
+  "input_tokens": {
+    "before": 250,
+    "after": 260
+  }
+}

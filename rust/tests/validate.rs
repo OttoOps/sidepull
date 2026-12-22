@@ -3,6 +3,8 @@
 //!
 //! Zero external network, zero GPU, zero real model workers.
 
+mod support;
+
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State},
@@ -34,41 +36,22 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 use tempfile::{TempDir, tempdir};
 
-const WORKER_SCRIPT: &[u8] = include_bytes!("worker.py");
-
 fn sha256_hex(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data))
-}
-
-fn shared_worker() -> &'static PathBuf {
-    static WORKER: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
-    &WORKER
-        .get_or_init(|| {
-            let dir = tempdir().unwrap();
-            let path = dir.path().join("worker");
-            fs::write(&path, WORKER_SCRIPT).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            (dir, path)
-        })
-        .1
 }
 
 fn v1_fixture(model_id: &str, batched: bool) -> (TempDir, NativeConfig, PathBuf) {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let worker = root.join("worker");
-    fs::hard_link(shared_worker(), &worker).unwrap();
+    support::install_fixture_worker(&worker);
     let model = root.join("model");
     fs::write(&model, model_id).unwrap();
     let inventory = json!({"lib": sha256_hex(b"fixture")});
@@ -77,7 +60,7 @@ fn v1_fixture(model_id: &str, batched: bool) -> (TempDir, NativeConfig, PathBuf)
     let manifest_val = json!({
         "schema_version": 2,
         "executable": "worker",
-        "executable_sha256": sha256_hex(WORKER_SCRIPT),
+        "executable_sha256": support::fixture_worker_sha256(),
         "runtime_dir": "runtime",
         "runtime_sha256": inventory,
         "runtime_bundle_sha256": sha256_hex(inventory.to_string()),

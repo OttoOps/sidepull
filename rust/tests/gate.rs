@@ -4,6 +4,8 @@
 //! Mirrors `unridden/tests/test_gate.py` and `unridden/tests/test_calibration.py`.
 //! CPU-only, deterministic, zero network calls, zero real model workers.
 
+mod support;
+
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sidepull::{
@@ -27,9 +29,6 @@ use sidepull::{
 };
 use std::fs;
 use tempfile::tempdir;
-
-#[cfg(unix)]
-const WORKER_SCRIPT: &[u8] = include_bytes!("worker.py");
 
 fn approx(actual: f64, expected: f64, tol: f64) {
     assert!(
@@ -1779,13 +1778,10 @@ fn paired_validation_accepts_distinct_models_and_reordering_and_rejects_mismatch
 #[cfg(unix)]
 #[tokio::test]
 async fn fitted_table_binds_cleanly_to_served_engine_and_probes_borderline() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempdir().unwrap();
     let root = dir.path();
     let worker = root.join("worker");
-    fs::write(&worker, WORKER_SCRIPT).unwrap();
-    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+    support::install_fixture_worker(&worker);
 
     let model = root.join("model");
     fs::write(&model, GEMMA).unwrap();
@@ -1802,7 +1798,7 @@ async fn fitted_table_binds_cleanly_to_served_engine_and_probes_borderline() {
         json!({
             "schema_version": 2,
             "executable": "worker",
-            "executable_sha256": sha256_bytes(WORKER_SCRIPT),
+            "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": "runtime",
             "runtime_sha256": inventory,
             "runtime_bundle_sha256": runtime_sha,
@@ -2289,13 +2285,10 @@ mod cli_tests {
     #[cfg(unix)]
     #[test]
     fn cli_run_exact_softmax_threshold_boundaries_match_python() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempdir().unwrap();
         let root = dir.path();
         let worker = root.join("worker");
-        fs::write(&worker, WORKER_SCRIPT).unwrap();
-        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        support::install_fixture_worker(&worker);
 
         let model = root.join("model");
         fs::write(&model, GEMMA).unwrap();
@@ -2312,7 +2305,7 @@ mod cli_tests {
             json!({
                 "schema_version": 2,
                 "executable": "worker",
-                "executable_sha256": sha256_bytes(WORKER_SCRIPT),
+                "executable_sha256": support::fixture_worker_sha256(),
                 "runtime_dir": "runtime",
                 "runtime_sha256": inventory,
                 "runtime_bundle_sha256": runtime_sha,
@@ -2338,7 +2331,7 @@ mod cli_tests {
         )
         .unwrap();
 
-        // Synthetic states whose SHA-256 fixture logits in worker.py are exact:
+        // Synthetic states whose SHA-256 fixture logits are exact:
         // "boundary-60" -> [2.0, 1.0, 3.0], coverage 0.75
         // "boundary-10" -> [3.0, 0.0, 2.0], coverage 0.75
         let cases = [

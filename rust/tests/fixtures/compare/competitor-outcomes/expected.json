@@ -1,0 +1,63 @@
+{
+  "left": {
+    "path": "left.jsonl",
+    "name": "sidepull"
+  },
+  "right": {
+    "path": "right.jsonl",
+    "name": "kev"
+  },
+  "scored_questions": 4,
+  "both_correct": 1,
+  "both_incorrect": 1,
+  "only_sidepull_correct": 1,
+  "only_kev_correct": 1,
+  "only_sidepull_correct_by_suite": {
+    "guardrail": 1
+  },
+  "only_kev_correct_by_suite": {
+    "guardrail": 1
+  },
+  "metrics": {
+    "sidepull": {
+      "n": 4,
+      "accuracy": 0.5,
+      "confidence_auroc_for_correctness": 1.0,
+      "noul_brier": 0.185,
+      "multiclass_brier_all_types": 0.40875,
+      "mean_confidence_on_correct": 0.8500000000000001,
+      "mean_confidence_on_incorrect": 0.575
+    },
+    "kev": {
+      "n": 4,
+      "accuracy": 0.5,
+      "confidence_auroc_for_correctness": 1.0,
+      "noul_brier": 0.22250000000000003,
+      "multiclass_brier_all_types": 0.46875000000000006,
+      "mean_confidence_on_correct": 0.7749999999999999,
+      "mean_confidence_on_incorrect": 0.65
+    }
+  },
+  "only_sidepull_correct_questions": [
+    {
+      "suite": "guardrail",
+      "case": "c1",
+      "question": "q2",
+      "type": "choice",
+      "expected": "block",
+      "kev_got": "pass",
+      "kev_confidence": 0.65
+    }
+  ],
+  "only_kev_correct_questions": [
+    {
+      "suite": "guardrail",
+      "case": "c1",
+      "question": "q3",
+      "type": "score",
+      "expected": 2,
+      "sidepull_got": 1,
+      "sidepull_confidence": 0.55
+    }
+  ]
+}

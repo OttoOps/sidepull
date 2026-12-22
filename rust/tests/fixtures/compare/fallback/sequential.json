@@ -1,0 +1,33 @@
+{
+  "batched_fallback": {
+    "kv_cells": 9000,
+    "batched_context": 0,
+    "evaluation": {
+      "mode": "sequential"
+    },
+    "prompt_tokens": {
+      "q2": 300,
+      "q1": 280
+    },
+    "raw_label_logits": {
+      "q2": [
+        2.0,
+        0.5
+      ],
+      "q1": [
+        1.0,
+        1.2
+      ]
+    },
+    "probabilities": {
+      "q2": {
+        "yes": 0.8175744761936437,
+        "no": 0.18242552380635635
+      },
+      "q1": {
+        "a": 0.45016600268752216,
+        "b": 0.549833997312478
+      }
+    }
+  }
+}
