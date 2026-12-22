@@ -11,6 +11,20 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.10.2](https://github.com/OttoOps/sidepull/compare/v0.10.1...v0.10.2) - 2026-12-22
+
+### Fixed
+
+- let a refused client finish sending
+
+### Other
+
+- publish releases only when complete
+- run the Rust checks side by side
+- optimise gzip in dev builds
+- retry Rust installs in release-plz
+- retry the Docker image push
+
 ## [0.10.1](https://github.com/OttoOps/sidepull/compare/v0.10.0...v0.10.1) - 2026-12-22
 
 ### Other
