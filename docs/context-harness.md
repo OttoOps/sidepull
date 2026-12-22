@@ -25,9 +25,9 @@ The operational CLI is `sidepull` built with `--features server,cli` (for
 example `cargo build --profile dist --locked --features server,cli --bin sidepull`
 or `cargo install --path . --locked --features server,cli --bin sidepull`).
 Published release archives through `v0.8.0` predate `70e98ca` (PR #110) and
-include only `sidepull-server`; the full `sidepull` binary is packaged in
-`sidepull-server-<version>-<target>.tar.gz` starting with the first release cut
-after `70e98ca` (see [gateway-deployment.md](gateway-deployment.md)).
+include only `sidepull-server`; starting with `v0.9.0`, the full `sidepull`
+binary is packaged in `sidepull-server-<version>-<target>.tar.gz` (see
+[gateway-deployment.md](gateway-deployment.md)).
 
 Start the Gemma 4 `/v2` snapshot backend and the standalone gateway in two
 terminals:
@@ -75,10 +75,9 @@ before installing or starting user units.
 The Rust gateway exposes only `GET /health`, `GET /v1/models`,
 `POST /v1/contexts`, `GET /v1/contexts/{context_id}`,
 `DELETE /v1/contexts/{context_id}`, and `POST /v1/decisions` (with
-`Cache-Control: no-store` on every response). `/health` checks upstream health
-and the snapshot profile; `/v1/models` advertises the profile, limits, and
-policy. Unlike the Python FastAPI rollback gateway, the Rust gateway does not
-serve a `/docs` UI.
+`Cache-Control: no-store` on every response). `/health` checks upstream health and the snapshot profile; `/v1/models`
+advertises the profile, limits, and policy. The Rust gateway does not serve a
+`/docs` UI.
 
 ## Ordinary integration
 
@@ -378,7 +377,7 @@ sidepull bench harness \
   --mode automatic --output ./tcp-automatic-matched.json
 ```
 
-## Rollback and Python fallback
+## Rollback
 
 To revert automatic capture without removing the gateway, start
 `sidepull gateway` with `--snapshot-policy manual`. To bypass the gateway
@@ -386,31 +385,11 @@ entirely on a TCP deployment, stop the gateway and call the `/v2` backend
 directly (see [gateway-deployment.md](gateway-deployment.md) for systemd unit
 rollback).
 
-During Phase 7b, the Python gateway, backend, and validation scripts remain
-available as a fallback from the repository root (matching `# Python rollback:`
-in `scripts/unridden/systemd/`):
-
-```bash
-# Python backend and gateway fallback:
-.venv/bin/python -m unridden.api.cli serve --gpu --snapshots --no-v1 --port 8091
-.venv/bin/python -m unridden.harness \
-  --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto
-# (.venv/bin/sidepull-gateway exposes the same flags as python -m unridden.harness)
-
-# Python unit tests, validators, and benchmark fallback:
-.venv/bin/python -m pytest -q
-.venv/bin/python scripts/unridden/validate_harness_automatic.py
-.venv/bin/python scripts/unridden/validate_harness.py \
-  --front http://127.0.0.1:8092 --backend http://127.0.0.1:8091 \
-  --output outputs/harness-check/manual-latest.json
-.venv/bin/python scripts/unridden/bench_harness.py --mode automatic \
-  --output outputs/harness-check/tcp-automatic-matched.json
-```
-
-Note that the Python `validate_harness_automatic.py` script targets the default
-localhost ports (`127.0.0.1:8092` and `127.0.0.1:8091`) directly, whereas
-`sidepull validate harness-automatic` accepts `--front`, `--backend`, and
-`--backend-uds`.
+Application Python (including the retired `unridden.harness` gateway and Python
+validation scripts) was retired after tag
+[`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0)
+([ADR 0021](adr/0021-retire-application-python.md)). If you need the legacy
+Python gateway or scripts, check out tag `v0.9.0`.
 
 ## Historical measurements (Gemma 4 snapshots only)
 

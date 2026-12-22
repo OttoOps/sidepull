@@ -136,9 +136,12 @@ here is the proper reference for the E4B run.
 
 ## Reproduction
 
-The current model files and worker bundle must be present, and the GPU
-must have enough headroom. These commands require a quiet GPU window;
-the runner starts its own worker. Each output path must not already exist.
+Historical Python command transcript from the September 27, 2026 run (archived
+at legacy tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0); on
+`main`, use `sidepull research run-usecase-suites`). The model files and worker
+bundle must be present, and the GPU must have enough headroom. These commands
+require a quiet GPU window; the runner starts its own worker. Each output path
+must not already exist.
 
     PYTHONPATH=. .venv/bin/python scripts/unridden/run_usecase_suites.py --suites unridden/examples/usecases --out outputs/compare-26b-new --worker build/api-worker/build/unridden-worker --manifest build/api-worker/build.json --model-path /home/potto/src/local-ai/models/unsloth-gemma-4-26b-a4b-gguf/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf --batch-size 256 --allow-gpu
 

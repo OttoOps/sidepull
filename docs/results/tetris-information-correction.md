@@ -126,7 +126,10 @@ Tetris and gateway suites. Local evidence includes `corrected-results.json`,
 `outputs/tetris-preview-fix/`. Metadata records the source hash and discovered
 model profile. Raw local artifacts are not included in a public release.
 
-Reproduce one corrected gateway game with both services healthy:
+Historical Python command transcript from the September 2026 rerun (archived at
+legacy tag [`v0.9.0`](https://github.com/OttoOps/sidepull/tree/v0.9.0); on
+`main`, run `sidepull play-tetris` with the same flags) with both services
+healthy:
 
 ```bash
 uv run python scripts/unridden/play_tetris.py --agent choice --lookahead \

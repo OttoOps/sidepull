@@ -65,13 +65,13 @@ The [current worker](../adr/0018-llama-release-pin.md) uses a different
 llama.cpp build. Record the results as a new measurement.
 
 ```bash
-uv run python -m scripts.unridden.run_usecase_suites \\
-  --suites unridden/examples/usecases \\
-  --model-path models/Muse-Glimmer-1.5-30B-NVFP4.gguf \\
+target/release/sidepull research run-usecase-suites \
+  --suites unridden/examples/usecases \
+  --model-path models/Muse-Glimmer-1.5-30B-NVFP4.gguf \
   --out outputs/glimmer-sequential --allow-gpu
-uv run python -m scripts.unridden.run_usecase_suites \\
-  --suites unridden/examples/usecases \\
-  --model-path models/Muse-Glimmer-1.5-30B-NVFP4.gguf \\
+target/release/sidepull research run-usecase-suites \
+  --suites unridden/examples/usecases \
+  --model-path models/Muse-Glimmer-1.5-30B-NVFP4.gguf \
   --out outputs/glimmer-batched --allow-gpu --batched
 ```
 

@@ -19,7 +19,8 @@ Include what you know:
 
 - Affected component and tested commit.
 - Required configuration, access, and other prerequisites, including the
-  Python version, the llama.cpp revision, and whether the GPU path was used.
+  Rust toolchain version (or Python version for the ADR 0020 review gate),
+  the llama.cpp revision, and whether the GPU path was used.
 - Security impact and steps to reproduce.
 - A minimal proof using made-up credentials and a small request payload.
 - Any mitigation you have found.
@@ -36,12 +37,13 @@ report and avoid adding further exploit detail there.
 
 Reports about these components belong here:
 
-- The Rust library and standalone server under `rust/`.
-- The `sidepull` and `unridden` Python packages, including the HTTP API,
-  the request compiler, label mapping and schema validation, and the CLI.
-- The native worker under `unridden/api/native`, its build script, and the
-  manifest and hash pinning it performs at build time and at startup.
-- The validation and use-case scripts under `scripts/unridden`.
+- The Rust library, CLI, context gateway, and standalone server under `rust/`,
+  including the HTTP/UDS API, request compiler, label mapping, schema
+  validation, calibration/gate evaluation, and native worker build/bundle tools.
+- The native worker sources and patches under `unridden/api/native`, and the
+  manifest and hash pinning performed at build time and at startup.
+- The standalone ADR 0020 AI-review gate evaluator under
+  `.github/scripts/ai_review.py` and its workflow pins.
 
 Examples of what we consider in scope: a caller-supplied state or label set
 that escapes prompt or protocol framing, a request that makes the worker read

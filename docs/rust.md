@@ -84,7 +84,8 @@ cargo run --release --example embedded -- \
    with a new output directory.
 
    ```sh
-   uv run python -m unridden.api.native.build --base build/llama-base \
+   cargo build --locked --release --features cli --bin sidepull
+   target/release/sidepull worker build --base build/llama-base \
      --output build/prepared-worker
    export BUNDLE=build/prepared-worker
    ```
@@ -140,8 +141,11 @@ target/release/sidepull-server --manifest "$BUNDLE/build.json" \
   --model-path "$MODEL" --model-sha256 "$MODEL_SHA256" --port 8090
 ```
 
-The binary takes flags directly. Python's `serve` subcommand, ASGI-specific
-logging and generated OpenAPI pages remain in the Python application. Use `--uds` with an unused Unix socket path
+`sidepull-server` takes flags directly, while `sidepull serve` exposes the same
+server as a CLI subcommand with `--log-level`. A copy of the validated OpenAPI
+schema lives at [docs/openapi.json](openapi.json) (the retired Python server
+remains available at tag `v0.9.0`; see
+[ADR 0021](adr/0021-retire-application-python.md)). Use `--uds` with an unused Unix socket path
 in a private directory, or use the loopback TCP default. After a UDS host
 exits, remove its inactive socket before reusing that path. Use one supervisor
 per deployment. Do not start a second copy of a resident model when switching
@@ -164,62 +168,65 @@ For snapshot modes pass `--snapshot-manifest`, `--snapshot-store-dir` and
 comes from `profile()["n_layer"]`. A dead snapshot worker makes health
 checks return 529 during recovery. The replacement must match the original
 handshake and reloads durable state on demand. Split parents promote without steering.
-Branches can steer only on an advertising split worker. The Rust service
-refuses early readout and tuned-lens workers. Keep research and qualification
-tools on Python.
+Branches can steer only on an advertising split worker. The Rust service refuses early readout and tuned-lens workers. Use
+`sidepull research` and `sidepull bench` (`--features cli` or
+`--features server,cli`) for offline research, qualification, and benchmark
+runs.
 
 The gateway links a dedicated snapshot engine. It implements explicit
 contexts, cookie-scoped automatic reuse, a bounded queue and 32-question
 batches up to 64 questions. Its fingerprint uses the embedded backend
 identity, and backend HTTP time is zero. Gateway handles are process-local.
-Keep the Python harness for a separate HTTP or UDS upstream and configurable
-queue or session policies. To mount routes in another Axum 0.8 host, enable
+Use `sidepull gateway` (`--features server,cli`) for a separate HTTP or UDS
+upstream and configurable queue or session policies. To mount routes in another Axum 0.8 host, enable
 `server` and choose `router(Arc<Engine>)`, `snapshot_router(Option<Arc<Engine>>,
 Arc<Snapshots>)` or `gateway_router(Arc<Snapshots>)`. Keep the public
 gateway separate from raw v2 routes.
 
 ## Cutover and rollback
 
-1. Keep the Python installation for comparison, bundle fetch/build,
-   offline calibration fitting, qualification and rollback. Keep the same
-   trusted manifest, weights, execution settings and prompt version. If
-   using calibration, supply `--calibration-table` and optionally
-   `--gate-config`. A missing or mismatched model, runtime or prompt binding
-   prevents startup.
+1. Keep the same trusted manifest, weights, execution settings and prompt
+   version across upgrades. If using calibration, supply `--calibration-table`
+   and optionally `--gate-config`. A missing or mismatched model, runtime or
+   prompt binding prevents startup.
 2. Quiesce the old server. Back up a durable snapshot directory before
    transferring it. Use a single writer. The store reads schema 2 manifests
    and validates identity and file integrity. Memory snapshots and gateway
    cookies must be recreated. Test a copy before switching a live store.
 3. Compare discovery, prompt hashes, logits, answer order, usage, gate
    results and failure bodies on representative inputs. Check saved branches
-   in A, B, A order. Compare timings separately. Test each deployed worker
-   build and profile with the actual weights before retiring Python.
-4. To roll back, stop the Rust host and restart Python with the previous
-   configuration and saved store. Discard prepared handles.
+   in A, B, A order. Compare timings separately.
+4. Application Python was retired after tag `v0.9.0`
+   ([ADR 0021](adr/0021-retire-application-python.md)). Any legacy Python
+   rollback requires checking out tag `v0.9.0`. Discard prepared handles on
+   restart.
 
 ## Verification
 
-Run the CPU suite from the repository root.
+Run the CPU suite from the repository root:
 
 ```sh
-uv sync --frozen --dev
-cargo test --locked --all-features
-cargo build --locked --features server --bins --examples
-uv run --no-sync python -m pytest -q rust/tests
-uv run --no-sync python -m scripts.unridden.rust_parity --fixture
+cargo +1.95.0 fmt --check
+cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
+cargo +1.95.0 test --locked
+cargo +1.95.0 test --locked --all-features
+cargo +1.95.0 build --locked --features server --bins --examples
+cargo +1.95.0 build --locked --features server,cli --bin sidepull --bin sidepull-fixture-worker
+./target/debug/sidepull validate parity --fixture
+SIDEPULL_FIXTURE_WORKER=./target/debug/sidepull-fixture-worker \
+  ./target/debug/sidepull validate parity --fixture --binary ./target/debug/examples/parity
 ```
 
-The differential suite starts the Rust binary on a private Unix socket and
-runs the Python API in process. Both use deterministic JSONL fixtures.
-Set `SIDEPULL_TEST_SERVER` if Cargo uses a different target directory.
-The [no-listener check](../scripts/unridden/rust_parity.py) also supports
-a separately authorized real Glimmer run. Use a release build for large
-GGUF files. The check loads one worker at a time and compares raw logits
+The parity check uses pure-Rust deterministic JSONL fixtures and verifies both
+ordinary and prepared Muse Glimmer decisions with zero Python dependencies. It
+also supports a separately authorized real Glimmer run. Use a release build for
+large GGUF files. The check loads one worker at a time and compares raw logits
 exactly.
 
 ```sh
+cargo build --locked --release --features server,cli --bin sidepull
 cargo build --locked --release --example parity
-uv run --no-sync python -m scripts.unridden.rust_parity --allow-gpu \
+target/release/sidepull validate parity --allow-gpu \
   --binary target/release/examples/parity \
   --manifest "$BUNDLE/build.json" --model "$MODEL"
 ```

@@ -544,7 +544,7 @@
           "reason"
         ],
         "title": "GateDiagnostics",
-        "description": "Escalation gate verdict for one question (`unridden.api.gate`)."
+        "description": "Escalation gate verdict for one question (`sidepull::gate`)."
       },
       "HTTPValidationError": {
         "properties": {
