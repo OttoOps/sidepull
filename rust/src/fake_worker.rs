@@ -5,11 +5,11 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
-    fs,
+    fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Write},
     path::Path,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Executable stem used when the standalone `sidepull` CLI self-dispatches as
@@ -36,14 +36,133 @@ pub fn is_self_parity_worker_invocation() -> bool {
         && std::env::args().skip(1).any(|arg| arg == "--model")
 }
 
+fn arg_opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let idx = args.iter().position(|a| a == name)?;
+    args.get(idx + 1).map(String::as_str)
+}
+
 fn required_arg<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
-    let idx = args
-        .iter()
-        .position(|a| a == name)
-        .ok_or_else(|| format!("missing argument {name}"))?;
-    args.get(idx + 1)
-        .map(String::as_str)
-        .ok_or_else(|| format!("missing value for {name}"))
+    arg_opt(args, name).ok_or_else(|| format!("missing argument {name}"))
+}
+
+fn append_json_line(path: &str, value: &Value) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|err| format!("cannot open echo file {path}: {err}"))?;
+    serde_json::to_writer(&mut file, value)
+        .map_err(|err| format!("serialize echo error: {err}"))?;
+    file.write_all(b"\n").map_err(|err| err.to_string())?;
+    file.flush().map_err(|err| err.to_string())
+}
+
+struct V1Config {
+    model_id: Option<String>,
+    labels: Option<Vec<String>>,
+    label_token_ids: Option<Vec<u64>>,
+    stderr_hello: Option<String>,
+    batched_mode_override: Option<bool>,
+    batched_context_override: Option<usize>,
+    logits_mode: String,
+    force_fallback: bool,
+    echo_path: Option<String>,
+    gate_entered_file: Option<String>,
+    gate_release_file: Option<String>,
+    fail_mode: Option<String>,
+    question_overrides: Map<String, Value>,
+}
+
+impl Default for V1Config {
+    fn default() -> Self {
+        Self {
+            model_id: None,
+            labels: None,
+            label_token_ids: None,
+            stderr_hello: None,
+            batched_mode_override: None,
+            batched_context_override: None,
+            logits_mode: "hash".to_owned(),
+            force_fallback: false,
+            echo_path: None,
+            gate_entered_file: None,
+            gate_release_file: None,
+            fail_mode: None,
+            question_overrides: Map::new(),
+        }
+    }
+}
+
+fn parse_v1_config(raw: &str, has_shard: bool) -> Result<(String, V1Config), String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return Ok((trimmed.to_owned(), V1Config::default()));
+    }
+    let obj: Value =
+        serde_json::from_str(trimmed).map_err(|err| format!("invalid model config JSON: {err}"))?;
+    let mut cfg = V1Config {
+        model_id: obj
+            .get("model_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        labels: obj.get("labels").and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        }),
+        label_token_ids: obj
+            .get("label_token_ids")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_u64).collect()),
+        stderr_hello: obj
+            .get("stderr_hello")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        batched_mode_override: obj.get("batched_mode_override").and_then(Value::as_bool),
+        batched_context_override: obj
+            .get("batched_context_override")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        logits_mode: obj
+            .get("logits_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("hash")
+            .to_owned(),
+        force_fallback: obj
+            .get("force_fallback")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        echo_path: obj
+            .get("echo_path")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        gate_entered_file: obj
+            .get("gate_entered_file")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        gate_release_file: obj
+            .get("gate_release_file")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        fail_mode: obj
+            .get("fail_mode")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        question_overrides: obj
+            .get("question_overrides")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+    };
+    let model = cfg.model_id.take().unwrap_or_else(|| {
+        if has_shard {
+            crate::QWEN4.to_owned()
+        } else {
+            crate::GEMMA.to_owned()
+        }
+    });
+    Ok((model, cfg))
 }
 
 fn required_usize(args: &[String], name: &str) -> Result<usize, String> {
@@ -95,11 +214,22 @@ pub fn run_v1_from_args(args: &[String]) -> i32 {
 }
 
 fn run_v1_inner(args: &[String]) -> Result<i32, String> {
+    if let Some(rd) = arg_opt(args, "--runtime-dir")
+        && !Path::new(rd).is_dir()
+    {
+        return Err(format!("runtime-dir is not a directory: {rd}"));
+    }
+    let shard = arg_opt(args, "--shard").map(str::to_owned);
+    if let Some(ref s) = shard
+        && !Path::new(s).is_file()
+    {
+        return Err(format!("shard is not a file: {s}"));
+    }
+
     let model_path = required_arg(args, "--model")?;
-    let model = fs::read_to_string(model_path)
-        .map_err(|err| format!("cannot read model {model_path}: {err}"))?
-        .trim()
-        .to_owned();
+    let raw_model = fs::read_to_string(model_path)
+        .map_err(|err| format!("cannot read model {model_path}: {err}"))?;
+    let (model, cfg) = parse_v1_config(&raw_model, shard.is_some())?;
     let batched = has_flag(args, "--batched");
     let model_sha256 = required_arg(args, "--model-sha256")?.to_owned();
     let runtime_sha256 = required_arg(args, "--runtime-sha256")?.to_owned();
@@ -114,8 +244,17 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
         0
     };
 
-    let labels: Vec<String> = (b'A'..=b'Z').map(|b| (b as char).to_string()).collect();
-    let ids: Vec<u64> = (10..36).collect();
+    let labels: Vec<String> = cfg
+        .labels
+        .clone()
+        .unwrap_or_else(|| (b'A'..=b'Z').map(|b| (b as char).to_string()).collect());
+    let ids: Vec<u64> = cfg
+        .label_token_ids
+        .clone()
+        .unwrap_or_else(|| (10u64..10 + labels.len() as u64).collect());
+
+    let hello_batched = cfg.batched_mode_override.unwrap_or(batched);
+    let hello_batched_context = cfg.batched_context_override.unwrap_or(batched_context);
 
     let mut hello = Map::new();
     hello.insert("type".into(), json!("hello"));
@@ -129,8 +268,8 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
     hello.insert("ubatch_size".into(), json!(ubatch_size));
     hello.insert("threads".into(), json!(threads));
     hello.insert("max_questions".into(), json!(max_questions));
-    hello.insert("batched_mode".into(), json!(batched));
-    hello.insert("batched_context".into(), json!(batched_context));
+    hello.insert("batched_mode".into(), json!(hello_batched));
+    hello.insert("batched_context".into(), json!(hello_batched_context));
     hello.insert("model_sha256".into(), json!(model_sha256));
     hello.insert("runtime_sha256".into(), json!(runtime_sha256));
     hello.insert("generated_tokens".into(), json!(0));
@@ -146,6 +285,23 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
     let mut out = stdout.lock();
 
     write_json_line(&mut out, &Value::Object(hello)).map_err(|err| err.to_string())?;
+    if let Some(ref msg) = cfg.stderr_hello {
+        let _ = writeln!(io::stderr(), "{msg}");
+        let _ = io::stderr().flush();
+    }
+    if let Some(ref echo) = cfg.echo_path {
+        append_json_line(
+            echo,
+            &json!({
+                "event": "hello",
+                "model_id": model,
+                "shard": shard,
+                "runtime_dir": arg_opt(args, "--runtime-dir"),
+                "batched": batched,
+                "batched_context": batched_context,
+            }),
+        )?;
+    }
 
     let mut resident: Option<(Option<String>, Vec<u8>)> = None;
     let mut line = String::new();
@@ -159,6 +315,9 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
         }
         let req: Value =
             serde_json::from_str(&line).map_err(|err| format!("invalid request JSON: {err}"))?;
+        if let Some(ref echo) = cfg.echo_path {
+            append_json_line(echo, &json!({"event": "request", "request": req}))?;
+        }
         let pid = req
             .get("prepared_id")
             .and_then(Value::as_str)
@@ -198,9 +357,28 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
             .and_then(|q| q.get("id"))
             .and_then(Value::as_str)
             .ok_or_else(|| "first question missing id".to_owned())?;
+        let fault = cfg.fail_mode.as_deref().unwrap_or(first);
 
-        match first {
+        if let Some(ref entered) = cfg.gate_entered_file {
+            fs::write(entered, b"entered\n")
+                .map_err(|err| format!("cannot write gate file {entered}: {err}"))?;
+            if let Some(ref release) = cfg.gate_release_file {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !Path::new(release).exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        match fault {
             "hang" => {
+                thread::sleep(Duration::from_secs(30));
+            }
+            "flood" => {
+                let mut buf = vec![b'e'; 5000];
+                buf.push(b'\n');
+                let _ = io::stderr().write_all(&buf);
+                let _ = io::stderr().flush();
                 thread::sleep(Duration::from_secs(30));
             }
             "crash" => return Ok(1),
@@ -209,11 +387,55 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 out.flush().map_err(|err| err.to_string())?;
                 continue;
             }
-            "overflow" => {
+            "overflow" | "oversize" => {
                 let mut junk = vec![b'x'; 10_000];
                 junk.push(b'\n');
                 out.write_all(&junk).map_err(|err| err.to_string())?;
                 out.flush().map_err(|err| err.to_string())?;
+                continue;
+            }
+            "internal" => {
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "error",
+                        "id": req_id,
+                        "code": "invalid_request",
+                        "reason": "internal",
+                    }),
+                )
+                .map_err(|err| err.to_string())?;
+                continue;
+            }
+            "stderr-fail" => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "REQUEST_FAILED invalid_request private fixture detail"
+                );
+                let _ = io::stderr().flush();
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "error",
+                        "id": req_id,
+                        "code": "invalid_request",
+                        "reason": "internal",
+                    }),
+                )
+                .map_err(|err| err.to_string())?;
+                continue;
+            }
+            "control" => {
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "error",
+                        "id": req_id,
+                        "code": "invalid_request",
+                        "reason": "control_tokens",
+                    }),
+                )
+                .map_err(|err| err.to_string())?;
                 continue;
             }
             _ => {}
@@ -227,21 +449,21 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 .and_then(Value::as_str)
                 .is_some_and(|content| CONTROL_TOKENS.iter().any(|tok| content.contains(tok)))
         });
-        if first == "budget" || has_control {
+        if fault == "budget" || has_control {
             write_json_line(
                 &mut out,
                 &json!({
                     "type": "error",
                     "id": req_id,
                     "code": "invalid_request",
-                    "reason": if first == "budget" { "budget" } else { "control_tokens" },
+                    "reason": if fault == "budget" { "budget" } else { "control_tokens" },
                 }),
             )
             .map_err(|err| err.to_string())?;
             continue;
         }
 
-        let fallback = if first == "fallback" && batched {
+        let fallback = if batched && (cfg.force_fallback || fault == "fallback") {
             Value::String("context".to_owned())
         } else {
             Value::Null
@@ -262,8 +484,9 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
             resident = None;
         }
 
+        let deterministic = cfg.logits_mode == "deterministic";
         let mut q_rows: Vec<Value> = Vec::with_capacity(qs.len());
-        for q in qs {
+        for (idx, q) in qs.iter().enumerate() {
             let content = q
                 .get("messages")
                 .and_then(Value::as_array)
@@ -314,37 +537,67 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 return Err("question labels or answer_prefix mismatch".to_owned());
             }
 
-            let key = (pid.clone(), prefix.to_vec());
-            let reused = if resident.as_ref() == Some(&key) {
-                prefix.len()
-            } else {
-                0
-            };
-            resident = Some(key);
-
             let digest = sha256_hex(text);
-            let logits: Vec<f64> = (0..n)
-                .map(|j| f64::from(hex_nibble(digest.as_bytes()[j]) % 4))
-                .collect();
+            let (logits, prompt_tokens, reused, processed, cache_cleared, argmax_tok) =
+                if deterministic {
+                    let is_score =
+                        content.contains("Choose one ordered level, from lowest to highest.");
+                    let logits: Vec<f64> = if is_score && n == 3 {
+                        vec![0.2_f64.ln(), 0.3_f64.ln(), 0.5_f64.ln()]
+                    } else {
+                        (0..n).map(|item| item as f64).collect()
+                    };
+                    let pt = 10 + idx;
+                    let tok = ids[1.min(ids.len() - 1)];
+                    (logits, pt, 0usize, pt, true, tok)
+                } else {
+                    let key = (pid.clone(), prefix.to_vec());
+                    let reused = if resident.as_ref() == Some(&key) {
+                        prefix.len()
+                    } else {
+                        0
+                    };
+                    resident = Some(key);
+                    let logits: Vec<f64> = (0..n)
+                        .map(|j| f64::from(hex_nibble(digest.as_bytes()[j]) % 4))
+                        .collect();
+                    (
+                        logits,
+                        text.len(),
+                        reused,
+                        text.len() - reused,
+                        reused == 0,
+                        3,
+                    )
+                };
 
-            q_rows.push(json!({
+            let mut row = json!({
                 "id": q.get("id").cloned().unwrap_or(Value::Null),
                 "label_logits": logits,
                 "label_token_ids": &ids[..n],
                 "allowed_label_mass": 0.75,
-                "full_vocabulary_argmax": {"token_id": 3, "logit": 4.0},
+                "full_vocabulary_argmax": {"token_id": argmax_tok, "logit": 4.0},
                 "prompt_sha256": digest,
-                "prompt_tokens": text.len(),
-                "processed_tokens": text.len() - reused,
+                "prompt_tokens": prompt_tokens,
+                "processed_tokens": processed,
                 "reused_tokens": reused,
-                "cache_cleared": reused == 0,
+                "cache_cleared": cache_cleared,
                 "evaluation_mode": if batch { "batched" } else { "sequential" },
                 "batch_sequences": if batch { qs.len() } else { 1 },
-                "timing_ms": 0.5,
-            }));
+                "timing_ms": if deterministic { 1.0 } else { 0.5 },
+            });
+            if let Some(q_id) = q.get("id").and_then(Value::as_str)
+                && let Some(ov) = cfg.question_overrides.get(q_id).and_then(Value::as_object)
+                && let Some(row_obj) = row.as_object_mut()
+            {
+                for (k, v) in ov {
+                    row_obj.insert(k.clone(), v.clone());
+                }
+            }
+            q_rows.push(row);
         }
 
-        match first {
+        match fault {
             "wrong-rubric" => {
                 result.insert("prepared_id".into(), json!("f".repeat(64)));
             }
@@ -354,6 +607,12 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
             "wrong" => {
                 result.insert("id".into(), json!("wrong"));
             }
+            "wrong-qid" => {
+                q_rows[0]["id"] = json!("wrong");
+            }
+            "empty-questions" => {
+                q_rows.clear();
+            }
             "mixed" => {
                 q_rows[0]["label_token_ids"][0] = json!(100);
             }
@@ -361,7 +620,55 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 let proc = q_rows[0]["processed_tokens"].as_u64().unwrap_or(1);
                 q_rows[0]["reused_tokens"] = json!(1);
                 q_rows[0]["cache_cleared"] = json!(false);
-                q_rows[0]["processed_tokens"] = json!(proc - 1);
+                q_rows[0]["processed_tokens"] = json!(proc.saturating_sub(1));
+            }
+            "bad-tokens-sum" => {
+                q_rows[0]["reused_tokens"] = json!(1);
+                q_rows[0]["cache_cleared"] = json!(false);
+            }
+            "bad-cache-cleared" => {
+                let proc = q_rows[0]["processed_tokens"].as_u64().unwrap_or(1);
+                q_rows[0]["reused_tokens"] = json!(1);
+                q_rows[0]["processed_tokens"] = json!(proc.saturating_sub(1));
+                q_rows[0]["cache_cleared"] = json!(true);
+            }
+            "bad-batch-seq" => {
+                q_rows[0]["batch_sequences"] = json!(3);
+            }
+            "silent-fallback" => {
+                result.insert("batched_fallback".into(), Value::Null);
+                for row in &mut q_rows {
+                    row["evaluation_mode"] = json!("sequential");
+                    row["batch_sequences"] = json!(1);
+                }
+            }
+            "seq-claims-batched" => {
+                for row in &mut q_rows {
+                    row["evaluation_mode"] = json!("batched");
+                    row["batch_sequences"] = json!(qs.len());
+                }
+            }
+            "seq-claims-fallback" => {
+                result.insert("batched_fallback".into(), json!("context"));
+            }
+            "mixed-eval-modes" if q_rows.len() >= 2 => {
+                q_rows[0]["evaluation_mode"] = json!("batched");
+                q_rows[0]["batch_sequences"] = json!(qs.len());
+                q_rows[1]["evaluation_mode"] = json!("sequential");
+                q_rows[1]["batch_sequences"] = json!(1);
+            }
+            "fallback-not-taken" => {
+                result.insert("batched_fallback".into(), json!("context"));
+                for row in &mut q_rows {
+                    row["evaluation_mode"] = json!("batched");
+                    row["batch_sequences"] = json!(qs.len());
+                }
+            }
+            "bad-sibling-count" => {
+                let bad_n = if qs.len() > 1 { qs.len() - 1 } else { 2 };
+                for row in &mut q_rows {
+                    row["batch_sequences"] = json!(bad_n);
+                }
             }
             _ => {}
         }

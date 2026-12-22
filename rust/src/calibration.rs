@@ -30,12 +30,22 @@ impl Calibration {
         };
         let bad = || config("invalid calibration table or gate config");
         let gate: EscalationGateConfig = match &c.gate_config {
-            Some(p) => serde_json::from_value(read(p)?).map_err(|_| bad())?,
+            Some(p) => {
+                let raw = read(p)?;
+                if !raw.is_object() {
+                    return Err(bad());
+                }
+                serde_json::from_value(raw).map_err(|_| bad())?
+            }
             None => EscalationGateConfig::default(),
         };
         gate.validate().map_err(|_| bad())?;
+        let raw_table = read(path)?;
+        if !raw_table.is_object() {
+            return Err(bad());
+        }
         let table: TemperatureCalibrationTable =
-            serde_json::from_value(read(path)?).map_err(|_| bad())?;
+            serde_json::from_value(raw_table).map_err(|_| bad())?;
         table.validate().map_err(|_| bad())?;
         let binding = json!({
             "status": table.status,

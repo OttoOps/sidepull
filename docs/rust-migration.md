@@ -27,7 +27,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (merged via PR #94 (`500f8ae`) in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
 | Snapshot steering, offline comparators, qualification & research CLIs (`snapshots::steering`, `compare_*`, `train_tuned_lens`, `steer_guardrail`, `qualify_snapshots`, `run_usecase_suites`) | Rust (merged via PR #98 (`8dfbb70`); `steering`, `compare`, and offline `research` in default crate, HTTP `steer-guardrail` behind `server`, CLIs behind `cli`/`server,cli`) | `rust/src/snapshots/steering.rs`, `rust/src/compare.rs`, `rust/src/research.rs`, `rust/src/cli.rs`, `rust/tests/research_tools.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
 | Benchmark drivers, Tetris simulator & competitor adapters (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, `competitor-kev`, `competitor-laya-import`, `competitor-so1-import`) | Rust (merged via PR #101 (`ec201e5`) + SO1 follow-up PR #103 (`fec9cb8`); offline `bench`, `competitors`, & `tetris` in default crate, HTTP `bench harness`, `bench competitor-kev` live HTTP, & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; only external third-party Python inference runtimes remain outside Rust) | `rust/src/bench.rs`, `rust/src/competitors.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs`, `rust/tests/competitors.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c+5d, closed) |
-| Contract and regression test suites (Python-free Rust suite + remaining Python parity gaps) | Phase 6a in Rust (100% Python-free Rust test suite, pure-Rust fixture worker, and frozen compare oracles; Phase 6b contract coverage gaps pending) | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a done, Phase 6b planned) |
+| Contract and regression test suites (Python-free Rust suite + remaining Python parity gaps) | Phase 6a merged via PR #105 (`536e9a2`, with HeyDeer High security fix verified & resolved); Phase 6b in Rust (`parity_server.rs`, `api_contracts.rs`, pure-Rust stateful snapshot & v1 contract fixture modes); Phase 6c (`/v2` snapshots suite + edge-case audit) pending | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/parity_server.rs`, `rust/tests/api_contracts.rs`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a merged, Phase 6b in progress, Phase 6c planned) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
 
 ### Cargo feature gating
@@ -609,9 +609,12 @@ sidepull bench competitor-so1-import \
 
 ## Phase 6a: Python-free Rust test suite and frozen compare oracles
 
-First slice of [#85](https://github.com/OttoOps/sidepull/issues/85) (following
-Phase 5c+5d PR #101 (`ec201e5`) and SO1 archived-qid ordering follow-up PR #103
-(`fec9cb8`)). Eliminates all runtime Python invocations and compile-time
+First slice of [#85](https://github.com/OttoOps/sidepull/issues/85), rebase-merged
+via PR #105 as `536e9a2` (following Phase 5c+5d PR #101 (`ec201e5`) and SO1
+archived-qid ordering follow-up PR #103 (`fec9cb8`), including the verified and
+resolved HeyDeer High security fix preferring standalone `sidepull` self-dispatch
+over untrusted sibling/parent directory probes in `resolve_parity_fixture_worker`).
+Eliminates all runtime Python invocations and compile-time
 `include_bytes!("../tests/worker.py")` embeds from `rust/src/` and
 `rust/tests/*.rs` so 100% of compiled Rust tests and standalone
 `sidepull validate parity --fixture` execute with zero Python on `PATH`:
@@ -627,12 +630,12 @@ Phase 5c+5d PR #101 (`ec201e5`) and SO1 archived-qid ordering follow-up PR #103
     snapshot benchmark (`benchmarks.rs`), snapshot qualification and fault
     matrix (`research_tools.rs`), and tuned-lens refusal / deliberation
     (`snapshots_research.rs`) fixture modes via JSON config in `--model`.
-  - `sidepull validate parity --fixture` (`rust/src/validate.rs`) launches the
-    pure-Rust `sidepull-fixture-worker` when present alongside the binary (or
-    inside `target/<profile>/` during `cargo test`) and falls back to
+  - `sidepull validate parity --fixture` (`rust/src/validate.rs`) prefers
     self-dispatching `std::env::current_exe()` under the internal
     `sidepull-parity-fixture-worker` executable stem (`rust/src/cli.rs`) when
-    `sidepull` is copied standalone without sibling binaries.
+    invoked via standalone `sidepull` (preventing untrusted sibling binary
+    hijacking), and locates the sibling or `target/<profile>/`
+    `sidepull-fixture-worker` binary during `cargo test`.
 - **Frozen compare golden fixtures (`rust/tests/fixtures/compare/`)**:
   - Stores the frozen Python oracle inputs and `expected.json` outputs for
     `fallback`, `observations`, and `competitor-outcomes` (all 53 numeric fields
@@ -642,6 +645,49 @@ Phase 5c+5d PR #101 (`ec201e5`) and SO1 archived-qid ordering follow-up PR #103
   - `rust/tests/worker.py` and `rust/tests/test_parity.py` remain untouched for
     Python `pytest -q rust/tests` and `scripts.unridden.rust_parity --fixture`
     until final Python retirement in [#86](https://github.com/OttoOps/sidepull/issues/86).
+
+## Phase 6b: Server parity and `/v1` HTTP/native contract suites
+
+Second slice of [#85](https://github.com/OttoOps/sidepull/issues/85) porting the
+end-to-end server parity suite and the `/v1` HTTP app, contract, native backend,
+worker logging, Sidepull compatibility, and HTTP calibration/`?probe=true`
+suites to 100% Python-free Rust integration tests (zero new crates,
+`Cargo.lock` untouched):
+
+- **Extended pure-Rust fixture worker (`rust/src/fixture_worker.rs` and `rust/src/fake_worker.rs`)**:
+  - Added disk-backed stateful snapshot `"parity"` mode mirroring
+    `DiskBackedFakeSnapshotBackend` (`split18-30-v1` + `full-v1`, H18 steering
+    without parent mutation, `wrong-parent` and `crash` fault recovery, store
+    budget `507`, disk integrity verification, TTL expiry, shared-store
+    migration, rider, and trace/failure hooks).
+  - Extended `sidepull::fake_worker` with deterministic logit/token mode,
+    `--runtime-dir` and `--shard` validation, Qwen4/Glimmer/Gemma profile
+    routing, request echo logging, deterministic file-based concurrency gating,
+    and fault injection (`flood`, `oversize`, `internal`, `control`,
+    `stderr-fail`, `empty-questions`, `wrong-qid`, `bad-tokens-sum`,
+    `bad-cache-cleared`, `bad-batch-seq`, `silent-fallback`,
+    `seq-claims-batched`, `seq-claims-fallback`, `mixed-eval-modes`,
+    `fallback-not-taken`, `bad-sibling-count`, handshake overrides).
+- **Pure-Rust end-to-end server parity (`rust/tests/parity_server.rs`, `required-features = ["server"]`)**:
+  - Ports all 21 cases from `rust/tests/test_parity.py` plus explicit
+    `unridden-server` alias verification against compiled `sidepull-server` and
+    `unridden-server` binaries over temporary Unix domain sockets with RAII
+    `ChildGuard` cleanup (zero hardcoded TCP ports).
+- **Pure-Rust `/v1` HTTP, contract, native, logging, compatibility, and calibration tests (`rust/tests/api_contracts.rs`, `required-features = ["server"]`)**:
+  - Ports all 71 cases across `test_api_app.py` (20), `test_api_contract.py`
+    (19), `test_api_native_backend.py` (24), `test_worker_logging.py` (5), and
+    `test_sidepull.py` (3), plus HTTP `?probe=true` and `/v1/models`
+    calibration exposure (`test_calibration.py`).
+  - **Contract bug fixed (`rust/src/calibration.rs`, `rust/src/gate.rs`)**:
+    `Calibration::load`, `load_calibration_table`, and `load_gate_config` now
+    explicitly require a JSON object before `serde_json::from_value`, preventing
+    `serde`'s derived `#[serde(default)]` sequence visitor from silently
+    accepting JSON arrays (`[]`) and launching a worker before schema refusal.
+- **Next under `#85` (Phase 6c)**:
+  - Port the `/v2` snapshots contract and store suites (`unridden/tests/test_snapshots_*.py`,
+    123+ cases across `app`, `backend`, `compiler`, `full_profile`,
+    `native_shapes`, `schema`, `store`) plus a final edge-case audit across the
+    remaining Python test modules before Phase 7 (`#86`) Python retirement.
 
 ## Inspan transition path
 

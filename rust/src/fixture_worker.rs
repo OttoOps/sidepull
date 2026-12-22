@@ -9,13 +9,14 @@
 //! - snapshot qualification fixture (`{"mode": "qualify", ...}` in `--model`)
 //! - snapshot tuned-lens handshake refusal fixture (`{"mode": "tuned-hello"}` in `--model`)
 //! - snapshot deliberation fixture (`{"mode": "deliberation"}` in `--model`)
+//! - disk-backed stateful snapshot parity fixture (`{"mode": "parity", ...}` or plain model id)
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Write},
     path::Path,
@@ -1333,16 +1334,834 @@ fn run_deliberation_snapshot(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_snapshot(args: &[String]) -> Result<(), String> {
+// ---------------------------------------------------------------------------
+// Mode 5: Disk-backed stateful snapshot parity worker
+// (mirrors DiskBackedFakeSnapshotBackend in rust/tests/test_parity.py)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ParitySnap {
+    content: String,
+    kind: String,
+    tokens: u64,
+}
+
+fn parity_tokens(content: &str) -> u64 {
+    content.split_whitespace().count().max(1) as u64
+}
+
+fn parity_logits(content: &str, count: usize) -> Vec<f64> {
+    let digest = Sha256::digest(content.as_bytes());
+    let seed = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    (0..count)
+        .map(|i| f64::from((seed >> (i * 3)) & 0x7) * 0.5)
+        .collect()
+}
+
+fn parity_last_user_content(messages: &Value) -> &str {
+    messages
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        })
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+fn append_trace(path: Option<&str>, entry: &Value) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let mut fh = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|err| format!("cannot open trace {path}: {err}"))?;
+    serde_json::to_writer(&mut fh, entry).map_err(|err| format!("trace serialize error: {err}"))?;
+    fh.write_all(b"\n").map_err(|err| err.to_string())?;
+    fh.flush().map_err(|err| err.to_string())
+}
+
+fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
+    if let Some(rd) = arg_opt(args, "--runtime-dir")
+        && !Path::new(rd).is_dir()
+    {
+        return Err(format!("runtime-dir is not a directory: {rd}"));
+    }
+
+    let profile = arg_opt(args, "--profile")
+        .or_else(|| cfg.get("profile").and_then(Value::as_str))
+        .unwrap_or("split18-30-v1")
+        .to_owned();
+    let full = profile == "full-v1";
+    let final_block = cfg
+        .get("n_layer")
+        .and_then(Value::as_u64)
+        .unwrap_or(if full { 42 } else { 30 });
+    let n_embd = cfg
+        .get("n_embd")
+        .and_then(Value::as_u64)
+        .unwrap_or(if full { 2560 } else { 2816 });
+    let split_block = if full { None } else { Some(18u64) };
+    let rider_mode = cfg
+        .get("rider_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let steering_mode = cfg
+        .get("steering_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(!full);
+    let fail_create = cfg
+        .get("fail_create")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let trace_file = cfg
+        .get("trace_file")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let stderr_hello = cfg
+        .get("stderr_hello")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    let model_sha = required_arg(args, "--model-sha256")?.to_owned();
+    let runtime_sha = required_arg(args, "--runtime-sha256")?.to_owned();
+    let context_size = required_u64(args, "--context")?;
+    let batch_size = required_u64(args, "--batch")?;
+    let ubatch_size = required_u64(args, "--ubatch")?;
+    let threads = required_u64(args, "--threads")?;
+    let reference = has_flag(args, "--reference");
+
+    let labels = ["A", "B", "C", "D"];
+    let label_token_ids: [u64; 4] = [11, 12, 13, 14];
+    let execution_mode = if full { "full" } else { "split18-30" };
+    let final_rep = if full {
+        "raw_residual_after_final_block"
+    } else {
+        "raw_residual_after_block_30"
+    };
+    let readout_source = if full { "full" } else { "final_30" };
+
+    let hello = json!({
+        "type": "hello",
+        "protocol": "unridden-snapshot-v1",
+        "profile": profile,
+        "model_id": "local-gemma-unridden-v1",
+        "model_name": "fixture",
+        "model_sha256": model_sha,
+        "runtime_sha256": runtime_sha,
+        "labels": labels,
+        "label_token_ids": label_token_ids,
+        "context_size": context_size,
+        "batch_size": batch_size,
+        "ubatch_size": ubatch_size,
+        "threads": threads,
+        "n_layer": final_block,
+        "n_embd": n_embd,
+        "split_block": split_block,
+        "reference_context": reference,
+        "context_prompt_version": "unridden-gemma-context-v1",
+        "generated_tokens": 0,
+        "rider_mode": rider_mode,
+        "early_head": "none",
+        "steering_mode": steering_mode,
+        "callbacks_enabled": false,
+    });
+
+    let stdin = io::stdin();
+    let mut reader = BufReader::new(stdin.lock());
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    write_json_line(&mut out, &hello)?;
+    if let Some(msg) = stderr_hello {
+        let _ = writeln!(io::stderr(), "{msg}");
+        let _ = io::stderr().flush();
+    }
+
+    let mut snaps: HashMap<String, ParitySnap> = HashMap::new();
+    let mut resident: HashSet<String> = HashSet::new();
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|err| format!("stdin read failed: {err}"))?;
+        if read == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value =
+            serde_json::from_str(trimmed).map_err(|err| format!("invalid JSON: {err}"))?;
+        let op = req
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing type".to_owned())?;
+        let cid = req.get("id").cloned().unwrap_or(Value::Null);
+
+        append_trace(
+            trace_file.as_deref(),
+            &json!({"op": op, "snapshot_id": req.get("snapshot_id").cloned().unwrap_or(Value::Null)}),
+        )?;
+
+        match op {
+            "create" => {
+                if let Some(ref mode) = fail_create {
+                    match mode.as_str() {
+                        "budget" => {
+                            let _ =
+                                writeln!(io::stderr(), "PREFLIGHT_FAILED prompt exceeds context");
+                            let _ = io::stderr().flush();
+                            write_json_line(
+                                &mut out,
+                                &json!({
+                                    "type": "error",
+                                    "id": cid,
+                                    "code": "invalid_request",
+                                    "reason": "budget",
+                                    "message": "prompt exceeds context",
+                                }),
+                            )?;
+                            continue;
+                        }
+                        "control_tokens" => {
+                            write_json_line(
+                                &mut out,
+                                &json!({
+                                    "type": "error",
+                                    "id": cid,
+                                    "code": "invalid_request",
+                                    "reason": "control_tokens",
+                                    "message": "control tokens in prompt",
+                                }),
+                            )?;
+                            continue;
+                        }
+                        "execution" => {
+                            let _ = writeln!(
+                                io::stderr(),
+                                "REQUEST_FAILED execution_error worker preflight rejected a request"
+                            );
+                            let _ = io::stderr().flush();
+                            write_json_line(
+                                &mut out,
+                                &json!({
+                                    "type": "error",
+                                    "id": cid,
+                                    "code": "execution_error",
+                                    "reason": Value::Null,
+                                    "message": "worker preflight rejected a request",
+                                }),
+                            )?;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                let mut content = concat_messages(&req["messages"]);
+                if let Some(ap) = req.get("answer_prefix").and_then(Value::as_str) {
+                    content.push_str(ap);
+                }
+                let tokens = parity_tokens(&content);
+                let kind = if req["freeze"]["kind"].as_str() == Some("context") {
+                    "context"
+                } else {
+                    "readout"
+                };
+                let sha = sha256_hex(content.as_bytes());
+                let cps = req["checkpoints"]
+                    .as_object()
+                    .ok_or_else(|| "create missing checkpoints".to_owned())?;
+                let id18 = split_block
+                    .and_then(|sb| cps.get(&sb.to_string()))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let id_final = cps
+                    .get(&final_block.to_string())
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let paired = id18.is_some() && id_final.is_some();
+                let whole = split_block.is_none();
+
+                let mut rows = Vec::new();
+                if let Some(ref s18) = id18 {
+                    snaps.insert(
+                        s18.clone(),
+                        ParitySnap {
+                            content: content.clone(),
+                            kind: kind.to_owned(),
+                            tokens,
+                        },
+                    );
+                    resident.insert(s18.clone());
+                    rows.push(json!({
+                        "snapshot_id": s18,
+                        "completed_blocks": 18,
+                        "parent": Value::Null,
+                        "tokens": tokens,
+                        "bytes": {"lower_kv": tokens, "upper_kv": 0, "h18": tokens, "h30": 0},
+                        "kind": kind,
+                        "prompt_sha256": sha,
+                    }));
+                }
+                if let Some(ref sf) = id_final {
+                    let parent = if paired { id18.clone() } else { None };
+                    snaps.insert(
+                        sf.clone(),
+                        ParitySnap {
+                            content: content.clone(),
+                            kind: kind.to_owned(),
+                            tokens,
+                        },
+                    );
+                    resident.insert(sf.clone());
+                    rows.push(json!({
+                        "snapshot_id": sf,
+                        "completed_blocks": final_block,
+                        "parent": parent,
+                        "tokens": tokens,
+                        "bytes": {
+                            "lower_kv": if paired { 0 } else { tokens },
+                            "upper_kv": if whole { 0 } else { tokens },
+                            "h18": if paired || whole { 0 } else { tokens },
+                            "h30": tokens,
+                        },
+                        "kind": kind,
+                        "prompt_sha256": sha,
+                    }));
+                }
+                let readout = if let Some(req_labels) = req
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .filter(|a| !a.is_empty())
+                    && id_final.is_some()
+                {
+                    let n = req_labels.len();
+                    let logits = parity_logits(&content, n);
+                    let max_logit = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    json!({
+                        "label_logits": logits,
+                        "label_token_ids": &label_token_ids[..n],
+                        "allowed_label_mass": 0.5,
+                        "full_vocabulary_argmax": {
+                            "token_id": label_token_ids[0],
+                            "logit": max_logit + 1.0,
+                        },
+                    })
+                } else {
+                    Value::Null
+                };
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "created",
+                        "id": cid,
+                        "prompt_sha256": sha,
+                        "tokens": tokens,
+                        "snapshots": rows,
+                        "readout": readout,
+                        "block_tokens": {
+                            "lower": tokens,
+                            "upper": if id_final.is_some() && !whole { tokens } else { 0 },
+                        },
+                        "timing_ms": {"lower": 1.0, "upper": 1.0, "total": 3.0},
+                        "generated_tokens": 0,
+                    }),
+                )?;
+            }
+            "promote" => {
+                if !req.get("steering").is_none_or(Value::is_null) {
+                    return Err("service promotion must always be unsteered".to_owned());
+                }
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "promote missing snapshot_id".to_owned())?;
+                let new_id = req["new_id"]
+                    .as_str()
+                    .ok_or_else(|| "promote missing new_id".to_owned())?
+                    .to_owned();
+                let parent = snaps
+                    .get(sid)
+                    .ok_or_else(|| format!("unknown snapshot {sid}"))?
+                    .clone();
+                let sha = sha256_hex(parent.content.as_bytes());
+                snaps.insert(new_id.clone(), parent.clone());
+                resident.insert(new_id.clone());
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "promoted",
+                        "id": cid,
+                        "snapshot": {
+                            "snapshot_id": new_id,
+                            "completed_blocks": final_block,
+                            "parent": sid,
+                            "tokens": parent.tokens,
+                            "bytes": {"lower_kv": 0, "upper_kv": parent.tokens, "h18": 0, "h30": parent.tokens},
+                            "kind": parent.kind,
+                            "prompt_sha256": sha,
+                        },
+                        "block_tokens": {"lower": 0, "upper": parent.tokens},
+                        "timing_ms": {"upper": 1.0, "total": 2.0},
+                        "generated_tokens": 0,
+                    }),
+                )?;
+            }
+            "evaluate" => {
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "evaluate missing snapshot_id".to_owned())?;
+                let questions = req["questions"]
+                    .as_array()
+                    .ok_or_else(|| "evaluate missing questions".to_owned())?;
+                if questions
+                    .first()
+                    .and_then(|q| q.get("id"))
+                    .and_then(Value::as_str)
+                    == Some("crash")
+                {
+                    let _ = writeln!(io::stderr(), "WORKER_FAILED simulated snapshot crash");
+                    let _ = io::stderr().flush();
+                    return Ok(1);
+                }
+                let parent = snaps
+                    .get(sid)
+                    .ok_or_else(|| format!("unknown snapshot {sid}"))?
+                    .clone();
+                let steering_alpha = req
+                    .get("steering")
+                    .and_then(Value::as_object)
+                    .and_then(|s| s.get("alpha"))
+                    .and_then(Value::as_f64);
+                let mut rows = Vec::with_capacity(questions.len());
+                for q in questions {
+                    let q_id = q["id"]
+                        .as_str()
+                        .ok_or_else(|| "question missing id".to_owned())?;
+                    let mut content = concat_messages(&q["messages"]);
+                    if let Some(ap) = q.get("answer_prefix").and_then(Value::as_str) {
+                        content.push_str(ap);
+                    }
+                    let suffix = parity_tokens(parity_last_user_content(&q["messages"]));
+                    let reused = parent.tokens;
+                    let n = q["labels"]
+                        .as_array()
+                        .map(Vec::len)
+                        .ok_or_else(|| "question missing labels".to_owned())?;
+                    let mut logits = parity_logits(&content, n);
+                    if let Some(alpha) = steering_alpha
+                        && !logits.is_empty()
+                    {
+                        logits[0] += alpha * 0.5;
+                    }
+                    let max_logit = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let sha = sha256_hex(content.as_bytes());
+                    let child = if let Some(child_id) = q.get("save_as").and_then(Value::as_str) {
+                        snaps.insert(
+                            child_id.to_owned(),
+                            ParitySnap {
+                                content: content.clone(),
+                                kind: "readout".to_owned(),
+                                tokens: reused + suffix,
+                            },
+                        );
+                        resident.insert(child_id.to_owned());
+                        json!({
+                            "snapshot_id": child_id,
+                            "completed_blocks": final_block,
+                            "parent": sid,
+                            "tokens": reused + suffix,
+                            "bytes": {"lower_kv": 0, "upper_kv": suffix, "h18": 0, "h30": reused + suffix},
+                            "kind": "readout",
+                            "prompt_sha256": sha,
+                        })
+                    } else {
+                        Value::Null
+                    };
+                    let reported_parent = if q_id == "wrong-parent" {
+                        "different"
+                    } else {
+                        sid
+                    };
+                    rows.push(json!({
+                        "id": q_id,
+                        "label_logits": logits,
+                        "label_token_ids": &label_token_ids[..n],
+                        "allowed_label_mass": 0.5,
+                        "full_vocabulary_argmax": {
+                            "token_id": label_token_ids[0],
+                            "logit": max_logit + 1.0,
+                        },
+                        "prompt_sha256": sha,
+                        "prompt_tokens": reused + suffix,
+                        "processed_tokens": suffix,
+                        "reused_tokens": reused,
+                        "cache_cleared": false,
+                        "evaluation_mode": "sequential",
+                        "batch_sequences": 1,
+                        "timing_ms": 1.0,
+                        "snapshot": {
+                            "parent": reported_parent,
+                            "suffix_tokens": suffix,
+                            "block_tokens": {"lower": suffix, "upper": suffix},
+                            "restore": "resident",
+                            "restored_bytes": 0,
+                            "restore_ms": 0.0,
+                            "inference_ms": 1.0,
+                            "readout_source": readout_source,
+                            "child": child,
+                        },
+                    }));
+                }
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "result",
+                        "id": cid,
+                        "model_sha256": model_sha,
+                        "runtime_sha256": runtime_sha,
+                        "generated_tokens": 0,
+                        "callbacks_enabled": false,
+                        "execution_mode": execution_mode,
+                        "questions": rows,
+                    }),
+                )?;
+            }
+            "state_eval" => {
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "state_eval missing snapshot_id".to_owned())?;
+                let parent = snaps
+                    .get(sid)
+                    .ok_or_else(|| format!("unknown snapshot {sid}"))?
+                    .clone();
+                let mut content = concat_messages(&req["messages"]);
+                if let Some(ap) = req.get("answer_prefix").and_then(Value::as_str) {
+                    content.push_str(ap);
+                }
+                let suffix = parity_tokens(parity_last_user_content(&req["messages"]));
+                let reused = parent.tokens;
+                let sha = sha256_hex(content.as_bytes());
+                let exports: Vec<&str> = req["export"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let top_n = req["top_logits"].as_u64().unwrap_or(0) as usize;
+                let mut vectors = Map::new();
+                if exports.contains(&"last_residual") {
+                    vectors.insert(
+                        "last_residual".into(),
+                        json!({
+                            "dtype": "f32",
+                            "byte_order": "little",
+                            "shape": [3],
+                            "representation": final_rep,
+                            "base64": encode_f32_b64(&[1.0_f32, 2.0, 3.0]),
+                        }),
+                    );
+                }
+                if exports.contains(&"last_normalized") {
+                    vectors.insert(
+                        "last_normalized".into(),
+                        json!({
+                            "dtype": "f32",
+                            "byte_order": "little",
+                            "shape": [2],
+                            "representation": "post_final_norm_head_input",
+                            "base64": encode_f32_b64(&[0.5_f32, 0.5]),
+                        }),
+                    );
+                }
+                let tops: Vec<Value> = if exports.contains(&"top_logits") {
+                    (0..top_n)
+                        .map(|i| json!({"token_id": i, "logit": i as f64}))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let child = if let Some(child_id) = req.get("save_as").and_then(Value::as_str) {
+                    snaps.insert(
+                        child_id.to_owned(),
+                        ParitySnap {
+                            content: content.clone(),
+                            kind: "readout".to_owned(),
+                            tokens: reused + suffix,
+                        },
+                    );
+                    resident.insert(child_id.to_owned());
+                    json!({
+                        "snapshot_id": child_id,
+                        "completed_blocks": final_block,
+                        "parent": sid,
+                        "tokens": reused + suffix,
+                        "bytes": {"lower_kv": 0, "upper_kv": suffix, "h18": 0, "h30": reused + suffix},
+                        "kind": "readout",
+                        "prompt_sha256": sha,
+                    })
+                } else {
+                    Value::Null
+                };
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "state",
+                        "id": cid,
+                        "parent": sid,
+                        "suffix_tokens": suffix,
+                        "prompt_sha256": sha,
+                        "prompt_tokens": reused + suffix,
+                        "block_tokens": {"lower": suffix, "upper": suffix},
+                        "restore": "resident",
+                        "restored_bytes": 0,
+                        "restore_ms": 0.0,
+                        "inference_ms": 1.0,
+                        "timing_ms": 1.0,
+                        "vectors": Value::Object(vectors),
+                        "top_logits": tops,
+                        "child": child,
+                        "generated_tokens": 0,
+                    }),
+                )?;
+            }
+            "ride" => {
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "ride missing snapshot_id".to_owned())?;
+                let parent = snaps
+                    .get(sid)
+                    .ok_or_else(|| format!("unknown snapshot {sid}"))?
+                    .clone();
+                let mut content = concat_messages(&req["messages"]);
+                if let Some(ap) = req.get("answer_prefix").and_then(Value::as_str) {
+                    content.push_str(ap);
+                }
+                let suffix = parity_tokens(parity_last_user_content(&req["messages"]));
+                let reused = parent.tokens;
+                let max_tokens = req["max_tokens"].as_u64().unwrap_or(1);
+                let top_n = req["top_logits"].as_u64().unwrap_or(0) as usize;
+                let token_ids: Vec<u64> = (100..100 + max_tokens).collect();
+                let text = token_ids
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let steps: Vec<Value> = if top_n > 0 {
+                    token_ids
+                        .iter()
+                        .map(|&tok| {
+                            json!({
+                                "token_id": tok,
+                                "top_logits": [{"token_id": tok, "logit": 1.0}],
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let btok = suffix + max_tokens.saturating_sub(1);
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "ride_result",
+                        "id": cid,
+                        "mode": "snapshot",
+                        "execution_mode": execution_mode,
+                        "text": text,
+                        "token_ids": token_ids,
+                        "stop_reason": "max_tokens",
+                        "prompt_sha256": sha256_hex(content.as_bytes()),
+                        "prompt_tokens": reused + suffix,
+                        "reused_tokens": reused,
+                        "prefilled_tokens": suffix,
+                        "generated_tokens": max_tokens,
+                        "block_tokens": {"lower": btok, "upper": btok},
+                        "restore": "resident",
+                        "restored_bytes": 0,
+                        "timing_ms": {
+                            "restore": 0.0,
+                            "time_to_first_token": 1.0,
+                            "decode": 2.0,
+                            "total": 3.0,
+                        },
+                        "decode_tokens_per_second": 100.0,
+                        "steps": steps,
+                    }),
+                )?;
+            }
+            "vectors" => {
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "vectors missing snapshot_id".to_owned())?;
+                let which = req["which"]
+                    .as_str()
+                    .ok_or_else(|| "vectors missing which".to_owned())?;
+                let row_begin = req["row_begin"].as_u64().unwrap_or(0);
+                let row_end = req["row_end"].as_u64().unwrap_or(0);
+                let returned = row_end.saturating_sub(row_begin) as usize;
+                let rep = match which {
+                    "h18" => "raw_residual_after_block_18",
+                    "h30" => final_rep,
+                    "last_normalized" => "post_final_norm_head_input",
+                    other => return Err(format!("unknown vector slot {other:?}")),
+                };
+                let vals: Vec<f32> = (0..returned * 2).map(|i| i as f32).collect();
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "vectors",
+                        "id": cid,
+                        "snapshot_id": sid,
+                        "which": which,
+                        "rows": row_end,
+                        "row_begin": row_begin,
+                        "row_end": row_end,
+                        "tensor": {
+                            "dtype": "f32",
+                            "byte_order": "little",
+                            "shape": [returned, 2],
+                            "representation": rep,
+                            "base64": encode_f32_b64(&vals),
+                        },
+                    }),
+                )?;
+            }
+            "save" => {
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "save missing snapshot_id".to_owned())?;
+                let dir = Path::new(
+                    req["directory"]
+                        .as_str()
+                        .ok_or_else(|| "save missing directory".to_owned())?,
+                );
+                if !dir.is_absolute() {
+                    return Err("save directory must be absolute".to_owned());
+                }
+                let snap = snaps
+                    .get(sid)
+                    .ok_or_else(|| format!("unknown snapshot {sid}"))?;
+                let payload = serde_json::to_vec(snap).map_err(|err| err.to_string())?;
+                fs::write(dir.join("state.json"), &payload).map_err(|err| err.to_string())?;
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "saved",
+                        "id": cid,
+                        "snapshot_id": sid,
+                        "files": {
+                            "state.json": {
+                                "bytes": payload.len(),
+                                "sha256": sha256_hex(&payload),
+                            }
+                        },
+                    }),
+                )?;
+            }
+            "load" => {
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "load missing snapshot_id".to_owned())?
+                    .to_owned();
+                let dir = Path::new(
+                    req["directory"]
+                        .as_str()
+                        .ok_or_else(|| "load missing directory".to_owned())?,
+                );
+                if !dir.is_absolute() {
+                    return Err("load directory must be absolute".to_owned());
+                }
+                let payload = fs::read(dir.join("state.json")).map_err(|err| err.to_string())?;
+                let expected = req["files"]["state.json"].as_str().unwrap_or("");
+                if sha256_hex(&payload) != expected {
+                    write_json_line(
+                        &mut out,
+                        &json!({
+                            "type": "error",
+                            "id": cid,
+                            "code": "integrity_error",
+                            "reason": Value::Null,
+                            "message": "checksum mismatch",
+                        }),
+                    )?;
+                    continue;
+                }
+                let snap: ParitySnap =
+                    serde_json::from_slice(&payload).map_err(|err| err.to_string())?;
+                snaps.insert(sid.clone(), snap);
+                resident.insert(sid.clone());
+                let manifest: Value = serde_json::from_slice(
+                    &fs::read(dir.join("manifest.json")).map_err(|err| err.to_string())?,
+                )
+                .map_err(|err| err.to_string())?;
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "loaded",
+                        "id": cid,
+                        "snapshot_id": sid,
+                        "completed_blocks": manifest["completed_blocks"],
+                        "kind": manifest["boundary"],
+                        "tokens": manifest["tokens"],
+                        "parent": manifest["parent"],
+                        "prompt_sha256": manifest["prompt_sha256"],
+                        "bytes": {"lower_kv": 0, "h18": 0, "upper_kv": 0, "h30": 0},
+                    }),
+                )?;
+            }
+            "drop" => {
+                let sid = req["snapshot_id"]
+                    .as_str()
+                    .ok_or_else(|| "drop missing snapshot_id".to_owned())?;
+                resident.remove(sid);
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "dropped",
+                        "id": cid,
+                        "snapshot_id": sid,
+                        "freed_bytes": 10,
+                    }),
+                )?;
+            }
+            other => {
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "error",
+                        "id": cid,
+                        "code": "invalid_request",
+                        "message": other,
+                    }),
+                )?;
+            }
+        }
+    }
+
+    Ok(0)
+}
+
+fn run_snapshot(args: &[String]) -> Result<i32, String> {
     let model_path = required_arg(args, "--model")?;
     let raw = fs::read_to_string(model_path)
         .map_err(|err| format!("cannot read model config {model_path}: {err}"))?;
-    let cfg: Value = serde_json::from_str(raw.trim()).unwrap_or_else(|_| json!({}));
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return run_parity_snapshot(args, &json!({}));
+    }
+    let cfg: Value =
+        serde_json::from_str(trimmed).map_err(|err| format!("invalid snapshot config: {err}"))?;
     match cfg.get("mode").and_then(Value::as_str).unwrap_or("qualify") {
-        "bench" => run_bench_snapshot(args, &cfg),
-        "qualify" => run_qualify_snapshot(args, &cfg),
-        "tuned-hello" => run_tuned_hello(args),
-        "deliberation" => run_deliberation_snapshot(args),
+        "bench" => run_bench_snapshot(args, &cfg).map(|()| 0),
+        "qualify" => run_qualify_snapshot(args, &cfg).map(|()| 0),
+        "tuned-hello" => run_tuned_hello(args).map(|()| 0),
+        "deliberation" => run_deliberation_snapshot(args).map(|()| 0),
+        "parity" => run_parity_snapshot(args, &cfg),
         other => Err(format!("unknown snapshot fixture mode {other:?}")),
     }
 }
@@ -1354,7 +2173,7 @@ fn main() -> ExitCode {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
     match run_snapshot(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
             let _ = writeln!(io::stderr(), "fixture worker error: {err}");
             ExitCode::from(1)
