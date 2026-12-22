@@ -29,6 +29,8 @@ pub mod harness;
 mod http;
 mod mapping;
 mod native;
+#[cfg(feature = "server")]
+mod request_body;
 pub mod research;
 pub mod semif;
 #[cfg(feature = "server")]

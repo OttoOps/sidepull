@@ -1,9 +1,8 @@
-use crate::{Engine, Options, error::*, snapshots::Snapshots};
+use crate::{Engine, Options, error::*, request_body, snapshots::Snapshots};
 use axum::{
     Json, Router,
-    body::to_bytes,
     extract::{Path, Query, Request, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -21,8 +20,7 @@ impl IntoResponse for Error {
     }
 }
 
-pub(crate) async fn body(req: Request, limit: usize) -> Result<Value> {
-    let headers = req.headers();
+fn check_headers(headers: &HeaderMap, limit: usize) -> Result<()> {
     if !headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
@@ -45,9 +43,18 @@ pub(crate) async fn body(req: Request, limit: usize) -> Result<Value> {
             return Err(too_large());
         }
     }
-    let bytes = to_bytes(req.into_body(), limit)
+    Ok(())
+}
+
+pub(crate) async fn body(req: Request, limit: usize) -> Result<Value> {
+    let (head, body) = req.into_parts();
+    if let Err(error) = check_headers(&head.headers, limit) {
+        request_body::refuse(&head.headers, body);
+        return Err(error);
+    }
+    let bytes = request_body::read(body, limit)
         .await
-        .map_err(|_| too_large())?;
+        .ok_or_else(too_large)?;
     if bytes.is_empty() {
         return Err(invalid("body"));
     }

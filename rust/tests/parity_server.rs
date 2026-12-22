@@ -18,7 +18,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-use support::http::{ChildGuard, TestHttpClient, wait_for_uds};
+use support::http::{ChildGuard, TestHttpClient, finish_sending_after_answer, wait_for_uds};
 use tempfile::tempdir;
 
 fn sidepull_server_bin() -> &'static Path {
@@ -1125,6 +1125,57 @@ async fn parity_transport_errors() {
         let resp = client.post_raw("/v1/decisions", payload, media).await;
         assert_eq!(resp.status, status, "case {i}: {}", resp.text());
         assert_eq!(resp.json()["error"]["code"], code, "case {i}");
+    }
+}
+
+#[tokio::test]
+async fn refused_client_can_finish_sending() {
+    let dir = tempdir().unwrap();
+    let (_guard, sock) = start_server(dir.path(), ServerOpts::default()).await;
+
+    let chunk = |bytes: usize| format!("{bytes:x}\r\n{}\r\n", " ".repeat(bytes));
+    let rest = " ".repeat(4 << 20);
+    for (media, framing, start, rest, status, code) in [
+        (
+            "application/json",
+            format!("Content-Length: {}", rest.len() + 1),
+            " ".to_owned(),
+            rest.clone(),
+            413,
+            "request_too_large",
+        ),
+        (
+            "text/plain",
+            format!("Content-Length: {}", rest.len() + 1),
+            " ".to_owned(),
+            rest.clone(),
+            415,
+            "unsupported_media_type",
+        ),
+        (
+            "application/json",
+            "Transfer-Encoding: chunked".to_owned(),
+            chunk((1 << 20) + 1),
+            format!("{}0\r\n\r\n", chunk(4 << 20)),
+            413,
+            "request_too_large",
+        ),
+    ] {
+        let answer = finish_sending_after_answer(
+            tokio::net::UnixStream::connect(&sock).await.unwrap(),
+            format!(
+                "POST /v1/decisions HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\
+                 Content-Type: {media}\r\n{framing}\r\n\r\n{start}"
+            )
+            .as_bytes(),
+            rest.as_bytes(),
+        )
+        .await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{framing}: {answer}"
+        );
+        assert!(answer.contains(code), "{framing}: {answer}");
     }
 }
 
