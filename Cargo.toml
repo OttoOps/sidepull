@@ -111,6 +111,11 @@ name = "api_contracts"
 path = "rust/tests/api_contracts.rs"
 required-features = ["server"]
 
+[[test]]
+name = "snapshots_contracts"
+path = "rust/tests/snapshots_contracts.rs"
+required-features = ["server"]
+
 [dependencies]
 base64 = "0.22"
 axum = {version = "0.8", optional = true}

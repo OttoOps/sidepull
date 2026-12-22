@@ -2287,3 +2287,37 @@ fn cli_sidepull_gateway_help_and_invalid_config_exit_codes() {
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
     }
 }
+
+#[tokio::test]
+async fn automatic_profile_identity_change_rebuilds_scope() {
+    let h = HarnessFixture::start(false, |_| {}).await;
+    let body = json!({
+        "state": {"ticket": "charged twice"},
+        "questions": sample_questions()
+    });
+    let first = h.post_json("/v1/decisions", &body).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    let cookie = cookie_pair_from_set_cookie(&first);
+    let first_parent = first.json()["snapshot_usage"]["requested_parent"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Mutate backend prompt_version so profile identity changes while state stays identical
+    *h.backend.prompt_version.lock().unwrap() = "unridden-gemma-context-v1-new".to_owned();
+
+    let second = h
+        .post_json_with_cookie("/v1/decisions", &body, Some(&cookie))
+        .await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+    let second_json = second.json();
+    assert_eq!(second_json["context_usage"]["cache"], "miss");
+    assert_eq!(
+        second_json["context_usage"]["capture_reason"],
+        "state_or_profile_changed"
+    );
+    assert_ne!(
+        second_json["snapshot_usage"]["requested_parent"],
+        first_parent
+    );
+}

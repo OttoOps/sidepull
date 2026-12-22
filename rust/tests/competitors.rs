@@ -1923,3 +1923,42 @@ fn lean_cli_refuses_live_kev_http_without_server_feature() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("server"));
 }
+
+#[test]
+fn so1_import_rejects_positional_array_decisions_and_call() {
+    let tmp = tempdir().unwrap();
+    let suite_path = write_synthetic_suite(tmp.path());
+    let (a_dec, a_call, _, _) = make_so1_case_data(So1Mode::Separate);
+    let bad_jsonl = tmp.path().join("bad-so1.jsonl");
+    let array_decision = json!([[a_dec[0].raw_scores, a_dec[0].probabilities]]);
+    let array_call = json!([
+        a_call.label_ids,
+        a_call.prompt_tokens,
+        a_call.decode_ms,
+        a_call.positions,
+        a_call.readouts,
+        a_call.scores,
+        a_call.helper_total_ms,
+    ]);
+    fs::write(
+        &bad_jsonl,
+        format!(
+            "{}\n{}\n",
+            json!({"suite": "synthetic-competitor-suite", "case": "case-alpha", "mode": "separate", "decisions": array_decision, "call": a_call}),
+            json!({"suite": "synthetic-competitor-suite", "case": "case-beta", "mode": "separate", "decisions": a_dec, "call": array_call}),
+        ),
+    )
+    .unwrap();
+    let out_dir = tmp.path().join("out-bad-so1");
+    let opts = CompetitorSo1ImportOptions {
+        suites: vec![suite_path],
+        responses: bad_jsonl,
+        mode: So1Mode::Separate,
+        out: out_dir,
+        reference: None,
+        provenance: None,
+    };
+    let report = run_competitor_so1_import(&opts).unwrap();
+    assert_eq!(report["summary"]["totals"]["errored_cases"], 2);
+    assert_eq!(report["summary"]["totals"]["scored_questions"], 0);
+}

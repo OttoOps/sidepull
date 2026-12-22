@@ -501,6 +501,24 @@ fn steering_rejects_invalid_shapes_widths_nonfinite_and_zeros() {
         );
     }
 
+    // Reject positional JSON arrays where only JSON objects are valid
+    let b64 = encode_f32_b64(&[1.0_f32, -2.0_f32]);
+    assert!(SteeringVector::from_json_value(&json!(["f32", "little", [2], b64])).is_err());
+    assert!(SteeringVector::from_json_value(&json!([])).is_err());
+    assert!(
+        H18Steering::from_json_value(&json!([0.5, "all", ["f32", "little", [2], b64]])).is_err()
+    );
+    assert!(
+        H18Steering::from_json_value(&json!({
+            "alpha": 0.5,
+            "scope": "all",
+            "vector": ["f32", "little", [2], b64],
+        }))
+        .is_err()
+    );
+    assert!(H18Steering::from_json_str("[]").is_err());
+    assert!(decode_rows_value(&json!(["f32", "little", [2], b64, null])).is_err());
+
     // decode_f32 rejections
     assert!(decode_f32(&[], "").is_err());
     assert!(decode_f32(&[0], "").is_err());
@@ -3165,6 +3183,79 @@ async fn usecase_suites_allow_gpu_guard_and_offline_cpu_worker_runner() {
             .await
             .unwrap_err();
         assert_eq!(dup_err.exit_code(), 2);
+
+        // Invalid suite is rejected BEFORE attempting to load a worker (even with missing manifest)
+        let broken_dir = dir.path().join("broken-suites");
+        fs::create_dir(&broken_dir).unwrap();
+        let mut broken = sample_suite_doc();
+        broken["suite"] = json!("broken");
+        broken["cases"][0]["targets"]["route"]["expected"] = json!("shipping");
+        fs::write(broken_dir.join("broken.json"), broken.to_string()).unwrap();
+        let broken_out = dir.path().join("out-broken");
+        let broken_opts = UseCaseSuitesOptions {
+            suites: vec![broken_dir],
+            out: broken_out.clone(),
+            allow_gpu: true,
+            ..UseCaseSuitesOptions::default()
+        };
+        let bad_cfg = NativeConfig {
+            manifest: dir.path().join("does-not-exist-build.json"),
+            model: dir.path().join("does-not-exist.gguf"),
+            ..NativeConfig::default()
+        };
+        let suite_err = run_usecase_suites_with_config(&broken_opts, bad_cfg)
+            .await
+            .unwrap_err();
+        assert_eq!(suite_err.exit_code(), 2);
+        assert!(suite_err.to_string().contains("shipping"));
+        assert!(!broken_out.join("observations.jsonl").exists());
+
+        // Wrong answers populate summary.failed_questions and summary.failed_rankings
+        let wrong_dir = dir.path().join("wrong-suites");
+        fs::create_dir(&wrong_dir).unwrap();
+        let mut wrong_doc = sample_suite_doc();
+        wrong_doc["suite"] = json!("wrong");
+        // Flip expected answers against the first run's observed answers so failures are guaranteed
+        let alpha_ans = &obs_lines[0]["response"]["answers"];
+        let wrong_route = if alpha_ans["route"]["choice"] == "billing" {
+            "technical"
+        } else {
+            "billing"
+        };
+        let wrong_dup = alpha_ans["duplicate"]["noul"].as_f64().unwrap() < 0.5;
+        wrong_doc["cases"][0]["targets"]["route"]["expected"] = json!(wrong_route);
+        wrong_doc["cases"][0]["targets"]["duplicate"]["expected"] = json!(wrong_dup);
+        fs::write(wrong_dir.join("wrong.json"), wrong_doc.to_string()).unwrap();
+        let wrong_out = dir.path().join("out-wrong");
+        let wrong_opts = UseCaseSuitesOptions {
+            suites: vec![wrong_dir],
+            out: wrong_out,
+            worker: opts.worker.clone(),
+            manifest: opts.manifest.clone(),
+            model_path: opts.model_path.clone(),
+            extra_log: None,
+            allow_gpu: true,
+            ..UseCaseSuitesOptions::default()
+        };
+        let wrong_cfg = NativeConfig {
+            manifest: opts.manifest.clone(),
+            worker: opts.worker.clone(),
+            model: opts.model_path.clone(),
+            gpu: false,
+            log: dir.path().join("worker-wrong.log"),
+            ..NativeConfig::default()
+        };
+        let wrong_summary = run_usecase_suites_with_config(&wrong_opts, wrong_cfg)
+            .await
+            .unwrap();
+        let failed_qids: Vec<&str> = wrong_summary["failed_questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["qid"].as_str().unwrap())
+            .collect();
+        assert!(failed_qids.contains(&"route"));
+        assert!(failed_qids.contains(&"duplicate"));
     }
 }
 

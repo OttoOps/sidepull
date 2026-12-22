@@ -1479,14 +1479,97 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
     let mut reader = BufReader::new(stdin.lock());
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    let start_counter_file = cfg
+        .get("start_counter_file")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(ref path) = start_counter_file {
+        let mut fh = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|err| format!("cannot open start_counter_file {path}: {err}"))?;
+        let _ = writeln!(fh, "{}", std::process::id());
+        let _ = fh.flush();
+    }
+    let control: Value = cfg
+        .get("control_file")
+        .and_then(Value::as_str)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    let fail_start = control
+        .get("fail_start")
+        .or_else(|| cfg.get("fail_start"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if fail_start {
+        let _ = writeln!(io::stderr(), "WORKER_START_FAILED simulated startup error");
+        let _ = io::stderr().flush();
+        return Ok(1);
+    }
+    let fault = control
+        .get("fault")
+        .or_else(|| cfg.get("fault"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let fail_create = control
+        .get("fail_create")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or(fail_create);
+    let echo_file = cfg
+        .get("echo_file")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let resident_file = cfg
+        .get("resident_file")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let gate_entered_file = cfg
+        .get("gate_entered_file")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let gate_release_file = cfg
+        .get("gate_release_file")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let fixed_bytes = cfg.get("fixed_bytes").and_then(Value::as_u64);
+    let save_pad_bytes = cfg
+        .get("save_pad_bytes")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+
+    let mut hello = hello;
+    for src in [cfg.get("hello_override"), control.get("hello_override")] {
+        if let Some(overrides) = src.and_then(Value::as_object)
+            && let Some(hobj) = hello.as_object_mut()
+        {
+            for (k, v) in overrides {
+                hobj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
     if let Some(msg) = stderr_hello {
         let _ = writeln!(io::stderr(), "{msg}");
         let _ = io::stderr().flush();
     }
     write_json_line(&mut out, &hello)?;
+    if fault.as_deref() == Some("block_stdin") {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return Ok(0);
+    }
 
     let mut snaps: HashMap<String, ParitySnap> = HashMap::new();
     let mut resident: HashSet<String> = HashSet::new();
+    let write_resident = |resident: &HashSet<String>| {
+        if let Some(ref path) = resident_file {
+            let mut ids: Vec<&String> = resident.iter().collect();
+            ids.sort();
+            let _ = fs::write(path, json!(ids).to_string());
+        }
+    };
     let mut line = String::new();
 
     loop {
@@ -1513,6 +1596,37 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
             trace_file.as_deref(),
             &json!({"op": op, "snapshot_id": req.get("snapshot_id").cloned().unwrap_or(Value::Null)}),
         )?;
+        append_trace(echo_file.as_deref(), &req)?;
+
+        match fault.as_deref() {
+            Some("hang") => {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                continue;
+            }
+            Some("corrupt") => {
+                out.write_all(b"{\n").map_err(|err| err.to_string())?;
+                out.flush().map_err(|err| err.to_string())?;
+                continue;
+            }
+            Some("bad_id") => {
+                write_json_line(
+                    &mut out,
+                    &json!({
+                        "type": "created",
+                        "id": "nope",
+                        "prompt_sha256": "a".repeat(64),
+                        "tokens": 10,
+                        "snapshots": [],
+                        "readout": Value::Null,
+                        "block_tokens": {"lower": 0, "upper": 0},
+                        "timing_ms": {"lower": 0.0, "upper": 0.0, "total": 0.0},
+                        "generated_tokens": 0,
+                    }),
+                )?;
+                continue;
+            }
+            _ => {}
+        }
 
         match op {
             "create" => {
@@ -1593,6 +1707,7 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                 let paired = id18.is_some() && id_final.is_some();
                 let whole = split_block.is_none();
 
+                let unit = fixed_bytes.unwrap_or(tokens);
                 let mut rows = Vec::new();
                 if let Some(ref s18) = id18 {
                     snaps.insert(
@@ -1604,12 +1719,17 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         },
                     );
                     resident.insert(s18.clone());
+                    let bad_upper = if fault.as_deref() == Some("bad_created_18_upper") {
+                        5
+                    } else {
+                        0
+                    };
                     rows.push(json!({
                         "snapshot_id": s18,
                         "completed_blocks": 18,
                         "parent": Value::Null,
                         "tokens": tokens,
-                        "bytes": {"lower_kv": tokens, "upper_kv": 0, "h18": tokens, "h30": 0},
+                        "bytes": {"lower_kv": unit, "upper_kv": bad_upper, "h18": unit, "h30": 0},
                         "kind": kind,
                         "prompt_sha256": sha,
                     }));
@@ -1625,22 +1745,39 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         },
                     );
                     resident.insert(sf.clone());
+                    let h18_val = if fault.as_deref() == Some("bad_created_h18") {
+                        unit
+                    } else if paired || whole {
+                        0
+                    } else {
+                        unit
+                    };
                     rows.push(json!({
                         "snapshot_id": sf,
                         "completed_blocks": final_block,
                         "parent": parent,
                         "tokens": tokens,
                         "bytes": {
-                            "lower_kv": if paired { 0 } else { tokens },
-                            "upper_kv": if whole { 0 } else { tokens },
-                            "h18": if paired || whole { 0 } else { tokens },
-                            "h30": tokens,
+                            "lower_kv": if paired { 0 } else { unit },
+                            "upper_kv": if whole { 0 } else { unit },
+                            "h18": h18_val,
+                            "h30": unit,
                         },
                         "kind": kind,
                         "prompt_sha256": sha,
                     }));
                 }
-                let readout = if let Some(req_labels) = req
+                write_resident(&resident);
+                let readout = if fault.as_deref() == Some("bad_created_readout_on_18")
+                    && id_final.is_none()
+                {
+                    json!({
+                        "label_logits": [0.0, 1.0],
+                        "label_token_ids": [11, 12],
+                        "allowed_label_mass": 0.5,
+                        "full_vocabulary_argmax": {"token_id": 11, "logit": 2.0},
+                    })
+                } else if let Some(req_labels) = req
                     .get("labels")
                     .and_then(Value::as_array)
                     .filter(|a| !a.is_empty())
@@ -1649,9 +1786,13 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                     let n = req_labels.len();
                     let logits = parity_logits(&content, n);
                     let max_logit = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let mut token_ids: Vec<u64> = label_token_ids[..n].to_vec();
+                    if fault.as_deref() == Some("bad_created_readout_misaligned") {
+                        token_ids.push(99);
+                    }
                     json!({
                         "label_logits": logits,
-                        "label_token_ids": &label_token_ids[..n],
+                        "label_token_ids": token_ids,
                         "allowed_label_mass": 0.5,
                         "full_vocabulary_argmax": {
                             "token_id": label_token_ids[0],
@@ -1697,6 +1838,13 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                 let sha = sha256_hex(parent.content.as_bytes());
                 snaps.insert(new_id.clone(), parent.clone());
                 resident.insert(new_id.clone());
+                write_resident(&resident);
+                let unit = fixed_bytes.unwrap_or(parent.tokens);
+                let lower_blocks = if fault.as_deref() == Some("bad_promote_lower") {
+                    5
+                } else {
+                    0
+                };
                 write_json_line(
                     &mut out,
                     &json!({
@@ -1707,11 +1855,11 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                             "completed_blocks": final_block,
                             "parent": sid,
                             "tokens": parent.tokens,
-                            "bytes": {"lower_kv": 0, "upper_kv": parent.tokens, "h18": 0, "h30": parent.tokens},
+                            "bytes": {"lower_kv": 0, "upper_kv": unit, "h18": 0, "h30": unit},
                             "kind": parent.kind,
                             "prompt_sha256": sha,
                         },
-                        "block_tokens": {"lower": 0, "upper": parent.tokens},
+                        "block_tokens": {"lower": lower_blocks, "upper": parent.tokens},
                         "timing_ms": {"upper": 1.0, "total": 2.0},
                         "generated_tokens": 0,
                     }),
@@ -1734,10 +1882,44 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                     let _ = io::stderr().flush();
                     return Ok(1);
                 }
+                if fault.as_deref() == Some("eval_execution_error") {
+                    write_json_line(
+                        &mut out,
+                        &json!({
+                            "type": "error",
+                            "id": cid,
+                            "code": "execution_error",
+                            "reason": Value::Null,
+                            "message": "simulated execution error",
+                        }),
+                    )?;
+                    continue;
+                }
                 let parent = snaps
                     .get(sid)
                     .ok_or_else(|| format!("unknown snapshot {sid}"))?
                     .clone();
+                if fault.as_deref() == Some("eval_followup_unsupported") && parent.kind == "readout"
+                {
+                    write_json_line(
+                        &mut out,
+                        &json!({
+                            "type": "error",
+                            "id": cid,
+                            "code": "followup_unsupported",
+                            "reason": Value::Null,
+                            "message": "cannot continue readout snapshot",
+                        }),
+                    )?;
+                    continue;
+                }
+                if let (Some(entered), Some(release)) = (&gate_entered_file, &gate_release_file) {
+                    let _ = fs::write(entered, b"entered\n");
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while !Path::new(release).exists() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
                 let steering_alpha = req
                     .get("steering")
                     .and_then(Value::as_object)
@@ -1777,12 +1959,16 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                             },
                         );
                         resident.insert(child_id.to_owned());
+                        let (child_upper, child_h30) = match fixed_bytes {
+                            Some(unit) => (unit, unit),
+                            None => (suffix, reused + suffix),
+                        };
                         json!({
                             "snapshot_id": child_id,
                             "completed_blocks": final_block,
                             "parent": sid,
                             "tokens": reused + suffix,
-                            "bytes": {"lower_kv": 0, "upper_kv": suffix, "h18": 0, "h30": reused + suffix},
+                            "bytes": {"lower_kv": 0, "upper_kv": child_upper, "h18": 0, "h30": child_h30},
                             "kind": "readout",
                             "prompt_sha256": sha,
                         })
@@ -1794,6 +1980,17 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                     } else {
                         sid
                     };
+                    let reported_suffix = if fault.as_deref() == Some("bad_branch_suffix") {
+                        suffix + 1
+                    } else {
+                        suffix
+                    };
+                    let reported_restored_bytes =
+                        if fault.as_deref() == Some("bad_branch_resident_bytes") {
+                            10
+                        } else {
+                            0
+                        };
                     rows.push(json!({
                         "id": q_id,
                         "label_logits": logits,
@@ -1813,10 +2010,10 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         "timing_ms": 1.0,
                         "snapshot": {
                             "parent": reported_parent,
-                            "suffix_tokens": suffix,
+                            "suffix_tokens": reported_suffix,
                             "block_tokens": {"lower": suffix, "upper": suffix},
                             "restore": "resident",
-                            "restored_bytes": 0,
+                            "restored_bytes": reported_restored_bytes,
                             "restore_ms": 0.0,
                             "inference_ms": 1.0,
                             "readout_source": readout_source,
@@ -1824,6 +2021,7 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         },
                     }));
                 }
+                write_resident(&resident);
                 write_json_line(
                     &mut out,
                     &json!({
@@ -1900,18 +2098,23 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         },
                     );
                     resident.insert(child_id.to_owned());
+                    let (child_upper, child_h30) = match fixed_bytes {
+                        Some(unit) => (unit, unit),
+                        None => (suffix, reused + suffix),
+                    };
                     json!({
                         "snapshot_id": child_id,
                         "completed_blocks": final_block,
                         "parent": sid,
                         "tokens": reused + suffix,
-                        "bytes": {"lower_kv": 0, "upper_kv": suffix, "h18": 0, "h30": reused + suffix},
+                        "bytes": {"lower_kv": 0, "upper_kv": child_upper, "h18": 0, "h30": child_h30},
                         "kind": "readout",
                         "prompt_sha256": sha,
                     })
                 } else {
                     Value::Null
                 };
+                write_resident(&resident);
                 write_json_line(
                     &mut out,
                     &json!({
@@ -2009,13 +2212,22 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                 let row_begin = req["row_begin"].as_u64().unwrap_or(0);
                 let row_end = req["row_end"].as_u64().unwrap_or(0);
                 let returned = row_end.saturating_sub(row_begin) as usize;
-                let rep = match which {
-                    "h18" => "raw_residual_after_block_18",
-                    "h30" => final_rep,
-                    "last_normalized" => "post_final_norm_head_input",
-                    other => return Err(format!("unknown vector slot {other:?}")),
+                let rep = if fault.as_deref() == Some("bad_vector_rep") {
+                    "post_final_norm_head_input"
+                } else {
+                    match which {
+                        "h18" => "raw_residual_after_block_18",
+                        "h30" => final_rep,
+                        "last_normalized" => "post_final_norm_head_input",
+                        other => return Err(format!("unknown vector slot {other:?}")),
+                    }
                 };
                 let vals: Vec<f32> = (0..returned * 2).map(|i| i as f32).collect();
+                let shape = if fault.as_deref() == Some("bad_vector_len") {
+                    json!([returned, 3])
+                } else {
+                    json!([returned, 2])
+                };
                 write_json_line(
                     &mut out,
                     &json!({
@@ -2029,7 +2241,7 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         "tensor": {
                             "dtype": "f32",
                             "byte_order": "little",
-                            "shape": [returned, 2],
+                            "shape": shape,
                             "representation": rep,
                             "base64": encode_f32_b64(&vals),
                         },
@@ -2051,8 +2263,18 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                 let snap = snaps
                     .get(sid)
                     .ok_or_else(|| format!("unknown snapshot {sid}"))?;
-                let payload = serde_json::to_vec(snap).map_err(|err| err.to_string())?;
+                let mut payload = serde_json::to_vec(snap).map_err(|err| err.to_string())?;
+                if let Some(target_len) = save_pad_bytes
+                    && payload.len() < target_len
+                {
+                    payload.resize(target_len, b' ');
+                }
                 fs::write(dir.join("state.json"), &payload).map_err(|err| err.to_string())?;
+                let reported_name = if fault.as_deref() == Some("bad_save_name") {
+                    "../escape"
+                } else {
+                    "state.json"
+                };
                 write_json_line(
                     &mut out,
                     &json!({
@@ -2060,7 +2282,7 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                         "id": cid,
                         "snapshot_id": sid,
                         "files": {
-                            "state.json": {
+                            reported_name: {
                                 "bytes": payload.len(),
                                 "sha256": sha256_hex(&payload),
                             }
@@ -2100,6 +2322,7 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                     serde_json::from_slice(&payload).map_err(|err| err.to_string())?;
                 snaps.insert(sid.clone(), snap);
                 resident.insert(sid.clone());
+                write_resident(&resident);
                 let manifest: Value = serde_json::from_slice(
                     &fs::read(dir.join("manifest.json")).map_err(|err| err.to_string())?,
                 )
@@ -2124,6 +2347,7 @@ fn run_parity_snapshot(args: &[String], cfg: &Value) -> Result<i32, String> {
                     .as_str()
                     .ok_or_else(|| "drop missing snapshot_id".to_owned())?;
                 resident.remove(sid);
+                write_resident(&resident);
                 write_json_line(
                     &mut out,
                     &json!({
