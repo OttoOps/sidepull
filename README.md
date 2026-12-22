@@ -509,7 +509,7 @@ commit and records the library hashes in `build.json`. Both workers default
 to the official [llama.cpp v1.2.0 release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)
 at `7b923e60af99`. The old v0.6.0 bundles cannot read
 Glimmer's `inkling2` vocabulary. Fetch the v0.7.0 worker into a fresh
-directory or rebuild both stages above. Add `--check-glimmer` to the second command to test the
+directory or rebuild both stages above. Add `--check-glimmer` to `sidepull worker build` to test the
 linked tokenizer without weights on a machine with the runtime dependencies.
 
 The `tested_revision` field identifies the historical Gemma benchmark
