@@ -16,18 +16,20 @@ use sidepull::{
         parse_otool_output,
     },
     build_worker::{
-        self, BuildError, CommandRunner, SNAPSHOT_BINARY_NAME, SNAPSHOT_EXECUTABLE_RELATIVE,
-        SNAPSHOT_FULL_PROFILE, SNAPSHOT_PATCH_NAME, SNAPSHOT_PROFILE, SNAPSHOT_PROTOCOL,
-        TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG, UPSTREAM_LLAMA_REVISION, UPSTREAM_LLAMA_TAG,
-        build_snapshot_from_source, default_source_dir, is_tested_revision,
-        require_layer_range_base, sha256_helper, snapshot_patch_path, stage_runtime, validate_base,
+        self, BUILDER_SOURCE_KEY, BuildError, CommandRunner, SNAPSHOT_BINARY_NAME,
+        SNAPSHOT_EXECUTABLE_RELATIVE, SNAPSHOT_FULL_PROFILE, SNAPSHOT_PATCH_NAME, SNAPSHOT_PROFILE,
+        SNAPSHOT_PROTOCOL, TESTED_LLAMA_REVISION, TESTED_LLAMA_TAG, UPSTREAM_LLAMA_REVISION,
+        UPSTREAM_LLAMA_TAG, build_snapshot_from_source, builder_source_sha256, default_source_dir,
+        is_tested_revision, require_layer_range_base, sha256_helper, snapshot_patch_path,
+        stage_runtime, validate_base,
     },
     bundle::{self, MANIFEST_NAME, MANIFEST_SCHEMA_VERSION, RUNTIME_RELATIVE, WORKER_RELATIVE},
-    cache,
+    cache, fetch,
     semif::{
         SemIfDirection, SemIfError, convert_jsonl, export_semif_row, import_semif_row,
         parse_strict_json,
     },
+    snapshots::{SnapshotConfig, Snapshots},
 };
 use std::{
     collections::BTreeMap,
@@ -1223,12 +1225,28 @@ fn build_worker_validate_base_and_full_build_contracts() {
     assert!(manifest["base_build_json_sha256"].is_string());
     assert!(manifest["helper_sha256"]["sha256.c"].is_string());
     assert!(manifest["helper_sha256"]["sha256.h"].is_string());
-    assert!(manifest["source_sha256"]["worker-tokenizer.h"].is_string());
-    assert!(
-        manifest["source_sha256"]
-            .get("glimmer-vocab-test.cpp")
-            .is_none()
+    let expected_builder_sha = builder_source_sha256();
+    assert_eq!(
+        expected_builder_sha,
+        bundle::digest(&Path::new(env!("CARGO_MANIFEST_DIR")).join("rust/src/build_worker.rs"))
+            .unwrap()
     );
+    let src_hashes = manifest["source_sha256"].as_object().unwrap();
+    let src_keys: Vec<&str> = src_hashes.keys().map(String::as_str).collect();
+    assert_eq!(
+        src_keys,
+        vec![
+            "CMakeLists.txt",
+            "worker.cpp",
+            "worker-tokenizer.h",
+            "worker-utils.h",
+            "worker-utils-test.cpp",
+            BUILDER_SOURCE_KEY,
+        ]
+    );
+    assert_eq!(src_hashes[BUILDER_SOURCE_KEY], expected_builder_sha);
+    assert!(src_hashes.get("build.py").is_none());
+    assert!(src_hashes.get("glimmer-vocab-test.cpp").is_none());
 
     let serialized = fs::read_to_string(output.join(MANIFEST_NAME)).unwrap();
     assert!(
@@ -1562,7 +1580,8 @@ fn build_worker_snapshot_from_source_contracts() {
         })
     );
 
-    // `source_sha256` hashes snapshots/build.py (NOT v1 build.py) plus the 4 other snapshot inputs
+    // `source_sha256` records deterministic Rust builder provenance (`build_worker.rs`)
+    // plus the 4 native snapshot C++/CMake/patch inputs, with no `.py` file required.
     let src_hashes = manifest["source_sha256"].as_object().unwrap();
     let src_keys: Vec<&str> = src_hashes.keys().map(String::as_str).collect();
     assert_eq!(
@@ -1571,7 +1590,7 @@ fn build_worker_snapshot_from_source_contracts() {
             "CMakeLists.txt",
             "worker-utils.h",
             "snapshot-worker.cpp",
-            "build.py",
+            BUILDER_SOURCE_KEY,
             SNAPSHOT_PATCH_NAME,
         ]
     );
@@ -1587,10 +1606,14 @@ fn build_worker_snapshot_from_source_contracts() {
         src_hashes["snapshot-worker.cpp"],
         bundle::digest(&native_dir.join("snapshots/snapshot-worker.cpp")).unwrap()
     );
-    let snapshot_build_py_sha = bundle::digest(&native_dir.join("snapshots/build.py")).unwrap();
-    let v1_build_py_sha = bundle::digest(&native_dir.join("build.py")).unwrap();
-    assert_ne!(snapshot_build_py_sha, v1_build_py_sha);
-    assert_eq!(src_hashes["build.py"], snapshot_build_py_sha);
+    let expected_builder_sha = builder_source_sha256();
+    assert_eq!(
+        expected_builder_sha,
+        bundle::digest(&Path::new(env!("CARGO_MANIFEST_DIR")).join("rust/src/build_worker.rs"))
+            .unwrap()
+    );
+    assert_eq!(src_hashes[BUILDER_SOURCE_KEY], expected_builder_sha);
+    assert!(src_hashes.get("build.py").is_none());
     assert_eq!(src_hashes[SNAPSHOT_PATCH_NAME], patch_sha);
     assert!(manifest["helper_sha256"]["sha256.c"].is_string());
     assert!(manifest["helper_sha256"]["sha256.h"].is_string());
@@ -2177,6 +2200,7 @@ fn sidepull_cli_help_smoke_all_subcommands() {
         &["bundle", "unpack", "--help"],
         &["bundle", "verify", "--help"],
         &["evict-cache", "--help"],
+        &["changelog-notes", "--help"],
         &["fit-calibration", "--help"],
         &["evaluate-gate", "--help"],
         #[cfg(feature = "server")]
@@ -2300,4 +2324,252 @@ fn semif_rejects_positional_array_options_and_release_workflow_pins_cuda_archs()
         cuda_branch.contains("args+=(--cuda --cuda-architectures \"${CUDA_ARCHITECTURES}\")"),
         "release.yml bundle job must forward CUDA_ARCHITECTURES inside CUDA condition"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compat() {
+    let dir = tempdir().unwrap();
+
+    // 1. Assemble a C++-only native source tree with ZERO `.py` files anywhere inside.
+    let real_native = default_source_dir().unwrap();
+    let py_free_native = dir.path().join("native-cpp-only");
+    fs::create_dir_all(py_free_native.join("snapshots")).unwrap();
+    fs::create_dir_all(py_free_native.join("patches")).unwrap();
+    for rel in [
+        "CMakeLists.txt",
+        "worker.cpp",
+        "worker-tokenizer.h",
+        "worker-utils.h",
+        "worker-utils-test.cpp",
+        "glimmer-vocab-test.cpp",
+        "snapshots/snapshot-worker.cpp",
+        "patches/gemma4-layer-range.patch",
+    ] {
+        fs::copy(real_native.join(rel), py_free_native.join(rel)).unwrap();
+    }
+    assert!(
+        !py_free_native.join("build.py").exists()
+            && !py_free_native.join("snapshots/build.py").exists()
+    );
+
+    // Build both v1 (regular + check_glimmer) and snapshot bundles from the Python-free source tree.
+    let linux_env = FakeBaseEnv::new("linux-x64", ".so");
+    let v1_base = dir.path().join("v1-base");
+    build_base::build_with(
+        &BaseBuildOptions {
+            out: v1_base.clone(),
+            revision: TESTED_LLAMA_TAG.to_owned(),
+            repository: "https://example.invalid/llama.cpp.git".to_owned(),
+            cuda_redistributables: false,
+            host: Some("linux-x64".to_owned()),
+            ..Default::default()
+        },
+        &linux_env,
+    )
+    .unwrap();
+
+    let runner = FakeWorkerRunner::new();
+    let v1_out = dir.path().join("v1-bundle");
+    let v1_manifest =
+        build_worker::build_from_source(&py_free_native, &v1_base, &v1_out, true, &runner).unwrap();
+    assert_eq!(
+        v1_manifest["source_sha256"][BUILDER_SOURCE_KEY],
+        builder_source_sha256()
+    );
+    assert!(v1_manifest["source_sha256"].get("build.py").is_none());
+    assert!(v1_manifest["source_sha256"]["glimmer-vocab-test.cpp"].is_string());
+    assert_eq!(bundle::verify(&v1_out).unwrap(), v1_manifest);
+    fetch::check_bundle(
+        &v1_manifest,
+        "unridden-worker-0.8.0-linux-x64-cpu.tar.gz",
+        "worker",
+        "cpu",
+    )
+    .unwrap();
+
+    let patch_path = snapshot_patch_path(&py_free_native);
+    let snap_env = FakeBaseEnv::new("linux-x64", ".so");
+    let snap_base = dir.path().join("snap-base");
+    build_base::build_with(
+        &BaseBuildOptions {
+            out: snap_base.clone(),
+            revision: TESTED_LLAMA_TAG.to_owned(),
+            repository: "https://example.invalid/llama.cpp.git".to_owned(),
+            cuda_redistributables: false,
+            patches: vec![patch_path],
+            host: Some("linux-x64".to_owned()),
+            ..Default::default()
+        },
+        &snap_env,
+    )
+    .unwrap();
+    let snap_out = dir.path().join("snap-bundle");
+    let snap_manifest =
+        build_snapshot_from_source(&snap_base, &snap_out, &py_free_native, &runner).unwrap();
+    assert_eq!(
+        snap_manifest["source_sha256"][BUILDER_SOURCE_KEY],
+        builder_source_sha256()
+    );
+    assert!(snap_manifest["source_sha256"].get("build.py").is_none());
+    assert_eq!(bundle::verify(&snap_out).unwrap(), snap_manifest);
+    fetch::check_bundle(
+        &snap_manifest,
+        "unridden-snapshot-worker-0.8.0-linux-x64-cpu.tar.gz",
+        "snapshot-worker",
+        "cpu",
+    )
+    .unwrap();
+
+    // 2. Historical Python-built manifests carrying `source_sha256["build.py"]` AND
+    //    new Rust-built manifests carrying `source_sha256["build_worker.rs"]` both verify,
+    //    pack/unpack, pass fetch checks, and start `Engine` and `Snapshots` cleanly.
+    let historical_sha = sha256_bytes(b"historical-python-build-py");
+    for (tag, source_key, source_val) in [
+        ("historical-build-py", "build.py", historical_sha.as_str()),
+        ("rust-build-worker-rs", BUILDER_SOURCE_KEY, ""),
+    ] {
+        let val = if source_val.is_empty() {
+            builder_source_sha256()
+        } else {
+            source_val.to_owned()
+        };
+
+        // v1 worker manifest compatibility
+        let v1_dir = dir.path().join(format!("v1-{tag}"));
+        let v1_worker = v1_dir.join(WORKER_RELATIVE);
+        fs::create_dir_all(v1_worker.parent().unwrap()).unwrap();
+        support::install_fixture_worker(&v1_worker);
+        let v1_runtime = v1_dir.join(RUNTIME_RELATIVE);
+        fs::create_dir_all(&v1_runtime).unwrap();
+        fs::write(v1_runtime.join("libfixture.so"), b"fixture").unwrap();
+        let mut checksums = BTreeMap::new();
+        checksums.insert(
+            "libfixture.so".to_owned(),
+            bundle::digest(&v1_runtime.join("libfixture.so")).unwrap(),
+        );
+        let v1_m = json!({
+            "schema_version": MANIFEST_SCHEMA_VERSION,
+            "llama_revision": TESTED_LLAMA_REVISION,
+            "platform": "linux-x64",
+            "backend": "cpu",
+            "cuda": false,
+            "executable": WORKER_RELATIVE,
+            "executable_sha256": support::fixture_worker_sha256(),
+            "runtime_dir": RUNTIME_RELATIVE,
+            "runtime_sha256": checksums,
+            "runtime_bundle_sha256": bundle::bundle_digest(&checksums),
+            "source_sha256": {
+                "CMakeLists.txt": sha256_bytes(b"cmake"),
+                source_key: val,
+            },
+            "execution_mode": "full",
+            "generated_tokens": 0,
+            "callbacks_enabled": false,
+            "prepared_capability": CAPABILITY,
+        });
+        fs::write(v1_dir.join(MANIFEST_NAME), format!("{v1_m}\n")).unwrap();
+        assert_eq!(bundle::verify(&v1_dir).unwrap(), v1_m);
+        let archive = dir.path().join(format!("v1-{tag}.tar.gz"));
+        bundle::pack(&v1_dir, &archive).unwrap();
+        let unpacked = dir.path().join(format!("v1-{tag}-unpacked"));
+        bundle::unpack(&archive, &unpacked).unwrap();
+        assert_eq!(bundle::verify(&unpacked).unwrap(), v1_m);
+        fetch::check_bundle(
+            &v1_m,
+            "unridden-worker-0.8.0-linux-x64-cpu.tar.gz",
+            "worker",
+            "cpu",
+        )
+        .unwrap();
+
+        let v1_model = dir.path().join(format!("v1-{tag}.gguf"));
+        fs::write(&v1_model, GEMMA).unwrap();
+        let engine = Engine::start(NativeConfig {
+            manifest: unpacked.join(MANIFEST_NAME),
+            model: v1_model,
+            log: dir.path().join(format!("v1-{tag}.log")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(engine.health().unwrap()["status"], "ok");
+        engine.close().await;
+
+        // Snapshot worker manifest compatibility
+        let snap_dir = dir.path().join(format!("snap-{tag}"));
+        let snap_worker = snap_dir.join(SNAPSHOT_EXECUTABLE_RELATIVE);
+        fs::create_dir_all(snap_worker.parent().unwrap()).unwrap();
+        support::install_fixture_worker(&snap_worker);
+        let snap_runtime = snap_dir.join(RUNTIME_RELATIVE);
+        fs::create_dir_all(&snap_runtime).unwrap();
+        fs::write(snap_runtime.join("libfixture.so"), b"fixture").unwrap();
+        let snap_m = json!({
+            "schema_version": MANIFEST_SCHEMA_VERSION,
+            "llama_revision": TESTED_LLAMA_REVISION,
+            "platform": "linux-x64",
+            "backend": "cpu",
+            "cuda": false,
+            "executable": SNAPSHOT_EXECUTABLE_RELATIVE,
+            "executable_sha256": support::fixture_worker_sha256(),
+            "runtime_dir": RUNTIME_RELATIVE,
+            "runtime_sha256": checksums,
+            "runtime_bundle_sha256": bundle::bundle_digest(&checksums),
+            "source_sha256": {
+                "CMakeLists.txt": sha256_bytes(b"cmake"),
+                source_key: val,
+            },
+            "protocol": SNAPSHOT_PROTOCOL,
+            "profile": SNAPSHOT_PROFILE,
+            "profiles": {
+                SNAPSHOT_PROFILE: "split18-30",
+                SNAPSHOT_FULL_PROFILE: "full",
+            },
+            "execution_mode": "split18-30",
+            "generated_tokens": 0,
+            "callbacks_enabled": false,
+        });
+        fs::write(snap_dir.join(MANIFEST_NAME), format!("{snap_m}\n")).unwrap();
+        assert_eq!(bundle::verify(&snap_dir).unwrap(), snap_m);
+        let snap_archive = dir.path().join(format!("snap-{tag}.tar.gz"));
+        bundle::pack(&snap_dir, &snap_archive).unwrap();
+        let snap_unpacked = dir.path().join(format!("snap-{tag}-unpacked"));
+        bundle::unpack(&snap_archive, &snap_unpacked).unwrap();
+        assert_eq!(bundle::verify(&snap_unpacked).unwrap(), snap_m);
+        fetch::check_bundle(
+            &snap_m,
+            "unridden-snapshot-worker-0.8.0-linux-x64-cpu.tar.gz",
+            "snapshot-worker",
+            "cpu",
+        )
+        .unwrap();
+
+        let snap_model = dir.path().join(format!("snap-{tag}.gguf"));
+        fs::write(
+            &snap_model,
+            json!({
+                "mode": "parity",
+                "echo_file": dir.path().join(format!("snap-{tag}-echo.jsonl")),
+                "resident_file": dir.path().join(format!("snap-{tag}-res.json")),
+                "start_counter_file": dir.path().join(format!("snap-{tag}-starts.txt")),
+                "control_file": dir.path().join(format!("snap-{tag}-ctrl.json")),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let snapshots = Snapshots::start(SnapshotConfig {
+            native: NativeConfig {
+                manifest: snap_unpacked.join(MANIFEST_NAME),
+                model: snap_model,
+                log: dir.path().join(format!("snap-{tag}.log")),
+                ..Default::default()
+            },
+            store: dir.path().join(format!("snap-{tag}-store")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(snapshots.health().await.unwrap()["status"], "ok");
+        snapshots.close().await;
+    }
 }
