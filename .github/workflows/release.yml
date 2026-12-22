@@ -170,7 +170,7 @@ jobs:
           verify_dir="$RUNNER_TEMP/verify-$ARCHIVE"
           rm -rf "$verify_dir"
           mkdir -p "$verify_dir"
-          tar -C "$verify_dir" -xzf "dist/$ARCHIVE.tar.gz"
+          tar -C "$verify_dir" -xzpf "dist/$ARCHIVE.tar.gz"
           extracted="$verify_dir/$ARCHIVE"
           mode_of() {
             if stat -c '%a' "$1" >/dev/null 2>&1; then
@@ -444,7 +444,7 @@ jobs:
           verify_dir="$RUNNER_TEMP/verify-signed-$ARCHIVE"
           rm -rf "$verify_dir"
           mkdir -p "$verify_dir"
-          tar -C "$verify_dir" -xzf "dist/$ARCHIVE.tar.gz"
+          tar -C "$verify_dir" -xzpf "dist/$ARCHIVE.tar.gz"
           extracted="$verify_dir/$ARCHIVE"
           mode_of() {
             if stat -c '%a' "$1" >/dev/null 2>&1; then

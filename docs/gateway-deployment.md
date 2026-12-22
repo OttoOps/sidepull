@@ -41,7 +41,9 @@ cargo install --path . --locked --features server,cli --bin sidepull
 
 ```bash
 # Option 2: extract from a release archive cut after 70e98ca (PR #110)
-tar -xzf sidepull-server-<version>-<target>.tar.gz
+# Use -p when unpacking verified artifacts under a private umask for a different service UID
+# so the archive's 0755/0644 modes are preserved.
+tar -xzpf sidepull-server-<version>-<target>.tar.gz
 install -m 0755 sidepull-server-<version>-<target>/sidepull "$HOME/.local/bin/sidepull"
 ```
 
