@@ -1928,24 +1928,28 @@ fn lean_cli_refuses_live_kev_http_without_server_feature() {
 fn so1_import_rejects_positional_array_decisions_and_call() {
     let tmp = tempdir().unwrap();
     let suite_path = write_synthetic_suite(tmp.path());
-    let (a_dec, a_call, _, _) = make_so1_case_data(So1Mode::Separate);
+    let (a_dec, a_call, b_dec, b_call) = make_so1_case_data(So1Mode::Separate);
     let bad_jsonl = tmp.path().join("bad-so1.jsonl");
-    let array_decision = json!([[a_dec[0].raw_scores, a_dec[0].probabilities]]);
-    let array_call = json!([
-        a_call.label_ids,
-        a_call.prompt_tokens,
-        a_call.decode_ms,
-        a_call.positions,
-        a_call.readouts,
-        a_call.scores,
-        a_call.helper_total_ms,
+    let mut alpha_decisions: Vec<Value> = a_dec
+        .iter()
+        .map(|d| serde_json::to_value(d).unwrap())
+        .collect();
+    alpha_decisions[0] = json!([a_dec[0].raw_scores, a_dec[0].probabilities]);
+    let array_beta_call = json!([
+        b_call.label_ids,
+        b_call.prompt_tokens,
+        b_call.decode_ms,
+        b_call.positions,
+        b_call.readouts,
+        b_call.scores,
+        b_call.helper_total_ms,
     ]);
     fs::write(
         &bad_jsonl,
         format!(
             "{}\n{}\n",
-            json!({"suite": "synthetic-competitor-suite", "case": "case-alpha", "mode": "separate", "decisions": array_decision, "call": a_call}),
-            json!({"suite": "synthetic-competitor-suite", "case": "case-beta", "mode": "separate", "decisions": a_dec, "call": array_call}),
+            json!({"suite": "synthetic-competitor-suite", "case": "case-alpha", "mode": "separate", "decisions": alpha_decisions, "call": a_call}),
+            json!({"suite": "synthetic-competitor-suite", "case": "case-beta", "mode": "separate", "decisions": b_dec, "call": array_beta_call}),
         ),
     )
     .unwrap();
