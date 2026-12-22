@@ -1,9 +1,10 @@
 //! Build the native API workers against a `llama.cpp` base runtime.
 //!
-//! Mirrors `unridden/api/native/build.py` (full-only API worker) and
-//! `unridden/api/native/snapshots/build.py` (state-snapshot worker): each produces a
-//! self-contained schema 2 bundle (`build.json`, `build/<binary>`, and `runtime/`) with
-//! no machine-local base path in the manifest, interchangeable with `sidepull worker fetch`.
+//! Produces a self-contained schema 2 bundle (`build.json`, `build/<binary>`, and
+//! `runtime/`) with no machine-local base path in the manifest, interchangeable with
+//! `sidepull worker fetch` and historical Python-built bundles. Records deterministic
+//! Rust builder provenance (`source_sha256["build_worker.rs"]`) without reading any
+//! `.py` files on disk.
 
 use crate::{
     CAPABILITY,
@@ -36,15 +37,21 @@ pub const SNAPSHOT_EXECUTABLE_RELATIVE: &str = SNAPSHOT_WORKER_RELATIVE;
 pub const SNAPSHOT_PROFILE: &str = "split18-30-v1";
 pub const SNAPSHOT_FULL_PROFILE: &str = "full-v1";
 pub const SNAPSHOT_PROTOCOL: &str = "unridden-snapshot-v1";
+pub const BUILDER_SOURCE_KEY: &str = "build_worker.rs";
 
-const WORKER_SOURCE_FILES: [&str; 6] = [
+const WORKER_SOURCE_FILES: [&str; 5] = [
     "CMakeLists.txt",
-    "build.py",
     "worker.cpp",
     "worker-tokenizer.h",
     "worker-utils.h",
     "worker-utils-test.cpp",
 ];
+
+/// Deterministic SHA-256 digest of this Rust worker builder module (`rust/src/build_worker.rs`),
+/// embedded at compile time so worker builds require zero `.py` files on disk.
+pub fn builder_source_sha256() -> String {
+    crate::native::hash(include_bytes!("build_worker.rs"))
+}
 
 #[derive(Debug)]
 pub enum BuildError {
@@ -450,6 +457,10 @@ pub fn build_from_source(
         let path = source.join(name);
         source_sha256.insert(name.to_owned(), Value::String(digest(&path)?));
     }
+    source_sha256.insert(
+        BUILDER_SOURCE_KEY.to_owned(),
+        Value::String(builder_source_sha256()),
+    );
     if check_glimmer {
         let name = "glimmer-vocab-test.cpp";
         let path = source.join(name);
@@ -613,11 +624,17 @@ pub fn build_snapshot_from_source(
             "snapshot-worker.cpp",
             native_dir.join("snapshots").join("snapshot-worker.cpp"),
         ),
-        ("build.py", native_dir.join("snapshots").join("build.py")),
-        (SNAPSHOT_PATCH_NAME, patch_path),
     ] {
         source_sha256.insert(key.to_owned(), Value::String(digest(&path)?));
     }
+    source_sha256.insert(
+        BUILDER_SOURCE_KEY.to_owned(),
+        Value::String(builder_source_sha256()),
+    );
+    source_sha256.insert(
+        SNAPSHOT_PATCH_NAME.to_owned(),
+        Value::String(digest(&patch_path)?),
+    );
 
     let sha_source = sha256_helper(&headers)?;
     let sha_header = sha_source.with_extension("h");
