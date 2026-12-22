@@ -11,6 +11,14 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.9.3](https://github.com/OttoOps/sidepull/compare/v0.9.2...v0.9.3) - 2026-12-22
+
+### Other
+
+- hold a Mac only for Metal changes
+- compile release bundles through ccache
+- compile the macOS server on Linux
+
 ## [0.9.2](https://github.com/OttoOps/sidepull/compare/v0.9.1...v0.9.2) - 2026-12-22
 
 ### Other
