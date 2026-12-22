@@ -406,7 +406,7 @@ struct ChangelogNotesArgs {
 
 #[derive(Args)]
 struct FitCalibrationArgs {
-    /// observations.jsonl from run_usecase_suites.py --diagnostics.
+    /// observations.jsonl from `sidepull research run-usecase-suites`.
     #[arg(long)]
     observations: PathBuf,
     /// Where to write the TemperatureCalibrationTable JSON (must not exist).
