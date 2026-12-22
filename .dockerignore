@@ -20,7 +20,16 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 sidepull/
-unridden/
+unridden/*
+!unridden/examples/
+unridden/examples/*
+!unridden/examples/hello.json
+!unridden/examples/api-v1-cases.json
+!unridden/examples/usecases/
+unridden/examples/usecases/*
+!unridden/examples/usecases/guardrail-policy-gates.json
+!unridden/examples/usecases/candidate-span-and-date-extraction.json
+!unridden/examples/usecases/passage-rerank-and-line-search.json
 scripts/
 pyproject.toml
 uv.lock

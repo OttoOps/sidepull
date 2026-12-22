@@ -139,8 +139,13 @@ jobs:
         env:
           COPYFILE_DISABLE: "1"
         run: |
-          mkdir -p "dist/$ARCHIVE"
+          mkdir -p "dist/$ARCHIVE/unridden/examples/usecases"
           cp "target/$TARGET/dist/sidepull" "target/$TARGET/dist/sidepull-server" README.md LICENSE NOTICE CHANGELOG.md "dist/$ARCHIVE/"
+          cp unridden/examples/hello.json unridden/examples/api-v1-cases.json "dist/$ARCHIVE/unridden/examples/"
+          cp unridden/examples/usecases/guardrail-policy-gates.json \
+            unridden/examples/usecases/candidate-span-and-date-extraction.json \
+            unridden/examples/usecases/passage-rerank-and-line-search.json \
+            "dist/$ARCHIVE/unridden/examples/usecases/"
           ln -s sidepull-server "dist/$ARCHIVE/unridden-server"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
       - name: Verify the extracted archive
@@ -158,6 +163,33 @@ jobs:
           "$extracted/sidepull" gateway --help >/dev/null
           "$extracted/sidepull" serve --help >/dev/null
           "$extracted/sidepull" bundle info --version "$VERSION" >/dev/null
+          (
+            cd "$extracted"
+            for f in \
+              unridden/examples/hello.json \
+              unridden/examples/api-v1-cases.json \
+              unridden/examples/usecases/guardrail-policy-gates.json \
+              unridden/examples/usecases/candidate-span-and-date-extraction.json \
+              unridden/examples/usecases/passage-rerank-and-line-search.json; do
+              test -f "$f"
+            done
+            if out=$(./sidepull validate harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 1 2>&1); then
+              echo "expected connection failure from validate harness"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(./sidepull validate harness-automatic --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
+              echo "expected connection failure from validate harness-automatic"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(./sidepull bench harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 10 --output "$verify_dir/bench.json" 2>&1); then
+              echo "expected connection failure from bench harness"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(./sidepull validate harness --hello "$verify_dir/nonexistent.json" --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
+              echo "expected missing --hello error"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "cannot read .*nonexistent.json"
+          )
           rm -rf "$verify_dir"
       - uses: actions/upload-artifact@v7
         with:
@@ -357,6 +389,33 @@ jobs:
           "$extracted/sidepull" gateway --help >/dev/null
           "$extracted/sidepull" serve --help >/dev/null
           "$extracted/sidepull" bundle info --version "$VERSION" >/dev/null
+          (
+            cd "$extracted"
+            for f in \
+              unridden/examples/hello.json \
+              unridden/examples/api-v1-cases.json \
+              unridden/examples/usecases/guardrail-policy-gates.json \
+              unridden/examples/usecases/candidate-span-and-date-extraction.json \
+              unridden/examples/usecases/passage-rerank-and-line-search.json; do
+              test -f "$f"
+            done
+            if out=$(./sidepull validate harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 1 2>&1); then
+              echo "expected connection failure from validate harness"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(./sidepull validate harness-automatic --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
+              echo "expected connection failure from validate harness-automatic"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(./sidepull bench harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 10 --output "$verify_dir/bench.json" 2>&1); then
+              echo "expected connection failure from bench harness"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(./sidepull validate harness --hello "$verify_dir/nonexistent.json" --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
+              echo "expected missing --hello error"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "cannot read .*nonexistent.json"
+          )
           rm -rf "$verify_dir"
       - uses: actions/upload-artifact@v7
         with:

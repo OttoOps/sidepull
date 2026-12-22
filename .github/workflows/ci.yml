@@ -150,9 +150,34 @@ jobs:
           docker run --rm sidepull:ci --model-path /models/custom.gguf --help | grep -q -- --model-path
           docker run --rm --entrypoint /bin/sh -e WANT="$version" sidepull:ci -ec '
             test -f build/api-worker/build.json
+            for f in \
+              unridden/examples/hello.json \
+              unridden/examples/api-v1-cases.json \
+              unridden/examples/usecases/guardrail-policy-gates.json \
+              unridden/examples/usecases/candidate-span-and-date-extraction.json \
+              unridden/examples/usecases/passage-rerank-and-line-search.json; do
+              test -f "$f"
+            done
             test "$(sidepull --version)" = "sidepull $WANT"
             test "$(sidepull-server --version)" = "sidepull-server $WANT"
             sidepull gateway --help >/dev/null
+            # Default example JSONs resolve from WORKDIR without explicit --hello / --guardrail-suite flags.
+            if out=$(sidepull validate harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 1 2>&1); then
+              echo "expected connection failure from validate harness"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(sidepull validate harness-automatic --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
+              echo "expected connection failure from validate harness-automatic"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(sidepull bench harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 10 --output /tmp/bench.json 2>&1); then
+              echo "expected connection failure from bench harness"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "Connection refused"
+            if out=$(sidepull validate harness --hello /nonexistent.json --front http://127.0.0.1:1 --backend http://127.0.0.1:1 2>&1); then
+              echo "expected missing --hello error"; exit 1
+            fi
+            printf "%s\n" "$out" | grep -q "cannot read /nonexistent.json"
             ! command -v python3
             ! command -v python'
 
