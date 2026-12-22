@@ -11,6 +11,58 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/OttoOps/sidepull/compare/v0.7.0...v0.8.0) - 2026-12-22
+
+### Added
+
+- *(rust)* port competitor adapters and kev
+- *(rust)* port phase 5c benchmarks and tetris
+- *(rust)* port steering, compare and research
+- *(rust)* port snapshot lens and deliberation
+- *(rust)* add validation and parity CLI drivers
+- *(rust)* add gate calibration module and CLI
+- *(rust)* add standalone HTTP/UDS gateway
+- *(rust)* add snapshot worker builder and CLI
+- *(rust)* add Phase 2 CLI, SemIf, and builders
+- *(rust)* migrate bundle tools and fetch CLI
+- ship Sidepull with legacy entry points
+
+### Fixed
+
+- *(rust)* enforce SO1 archived qid order
+- *(rust)* address Codex PR #101 P2 findings
+- *(rust)* validate competitor import inputs
+- *(rust)* validate bench harness answer shapes
+- *(rust)* validate bench snapshots replies
+- *(rust)* harden bench harness contract checks
+- *(ci)* recognize Copilot failure notices
+- *(ci)* preserve Copilot verdicts on retry
+- *(rust)* verify outcome correct flag
+- *(rust)* harden compare input validation
+- *(rust)* harden qualify_snapshots checks
+- *(rust)* verify GGUF model digest in lens CLI
+- *(rust)* prevent val leakage in lens recovery
+- *(rust)* reject auxiliary key overlap
+- *(rust)* match Python splitlines in deliberation
+- *(rust)* use Neumaier sum in softmax
+- *(rust)* validate evaluate-gate inputs
+
+### Other
+
+- exempt Dependabot PRs from AI review
+- *(deps)* Bump certifi from 2026.7.22 to 2026.10.18
+- describe rebase merges and code owners
+- add CODEOWNERS for CI and agent config
+- count all AI reviews of the head (ADR 0020)
+- start the image through its entrypoint
+- install release Python from wheels
+- build the Docker image on pull requests
+- note Inspan #1479 owns source pin
+- lead with Muse Glimmer 1.5 in Inspan
+- guide existing installs to Sidepull
+- introduce the Sidepull identity and artwork
+- pin Sidepull release identities (ADR 0019)
+
 ## [0.7.0](https://github.com/OttoOps/unridden/compare/v0.6.1...v0.7.0) - 2026-12-21
 
 ### Added
