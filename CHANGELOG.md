@@ -11,6 +11,17 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.9.1](https://github.com/OttoOps/sidepull/compare/v0.9.0...v0.9.1) - 2026-12-22
+
+### Other
+
+- update fit-calibration CLI help text
+- remove active application Python references
+- record application Python retirement ADR
+- switch remaining jobs off application Python
+- name sidepull worker build for check-glimmer
+- use Rust CLI in remaining README sections
+
 ## [0.9.0](https://github.com/OttoOps/sidepull/compare/v0.8.0...v0.9.0) - 2026-12-22
 
 ### Added
