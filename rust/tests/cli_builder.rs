@@ -2264,18 +2264,40 @@ fn semif_rejects_positional_array_options_and_release_workflow_pins_cuda_archs()
     let (bundle, _) = after_bundle
         .split_once("\n  metal:\n")
         .expect("metal job in release.yml");
-    for kind in ["worker", "snapshot-worker"] {
-        for flavor in ["cuda12", "cuda13"] {
-            let needle = format!("- kind: {kind}\n");
-            assert!(bundle.contains(&needle), "missing {kind} in bundle matrix");
-            assert!(
-                bundle.contains(&format!("flavor: {flavor}")),
-                "missing {flavor} in bundle matrix"
-            );
-        }
+    let (_, after_include) = bundle
+        .split_once("      matrix:\n        include:\n")
+        .expect("matrix.include in bundle job");
+    let (matrix_block, _) = after_include
+        .split_once("\n    steps:\n")
+        .expect("steps after matrix.include");
+    let entries: Vec<&str> = matrix_block.split("          - kind: ").skip(1).collect();
+    for (kind, flavor, cuda) in [
+        ("worker", "cuda13", true),
+        ("worker", "cuda12", true),
+        ("worker", "cpu", false),
+        ("snapshot-worker", "cuda13", true),
+        ("snapshot-worker", "cuda12", true),
+    ] {
+        let matched = entries.iter().any(|entry| {
+            let mut lines = entry.lines();
+            let entry_kind = lines.next().map(str::trim);
+            entry_kind == Some(kind)
+                && lines.any(|l| l.trim() == format!("flavor: {flavor}"))
+                && entry.lines().any(|l| l.trim() == format!("cuda: {cuda}"))
+        });
+        assert!(
+            matched,
+            "release.yml bundle matrix missing entry kind={kind} flavor={flavor} cuda={cuda}"
+        );
     }
+    let (_, after_cuda_if) = bundle
+        .split_once("if [ \"${{ matrix.cuda }}\" = \"true\" ]; then\n")
+        .expect("CUDA condition in bundle job");
+    let (cuda_branch, _) = after_cuda_if
+        .split_once("\n          fi")
+        .expect("closing fi for CUDA condition");
     assert!(
-        bundle.contains("args+=(--cuda --cuda-architectures \"${CUDA_ARCHITECTURES}\")"),
-        "release.yml bundle job must forward CUDA_ARCHITECTURES"
+        cuda_branch.contains("args+=(--cuda --cuda-architectures \"${CUDA_ARCHITECTURES}\")"),
+        "release.yml bundle job must forward CUDA_ARCHITECTURES inside CUDA condition"
     );
 }

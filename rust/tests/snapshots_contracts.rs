@@ -529,12 +529,17 @@ async fn app_06_branches_are_isolated_and_parent_is_immutable() {
         .unwrap()
         .to_owned();
 
+    let mut branch_b = decision_body(&snap30, "b", 30);
+    branch_b["questions"]["b"]["instructions"] = json!("which carrier delay applies?");
+    branch_b["questions"]["b"]["criteria"] = json!({
+        "lost_parcel": "tracking stalled",
+        "late_delivery": "past estimate",
+    });
+
     let a1 = client
         .post_json("/v2/decisions", &decision_body(&snap30, "a", 30))
         .await;
-    let b1 = client
-        .post_json("/v2/decisions", &decision_body(&snap30, "b", 30))
-        .await;
+    let b1 = client.post_json("/v2/decisions", &branch_b).await;
     let a2 = client
         .post_json("/v2/decisions", &decision_body(&snap30, "a", 30))
         .await;
@@ -543,7 +548,10 @@ async fn app_06_branches_are_isolated_and_parent_is_immutable() {
     assert_eq!(a1.status, 200);
     assert_eq!(b1.status, 200);
     assert_eq!(a2.status, 200);
-    assert_eq!(a1.json()["answers"]["a"], a2.json()["answers"]["a"]);
+    let a1_ans = &a1.json()["answers"]["a"];
+    let b1_ans = &b1.json()["answers"]["b"];
+    assert_ne!(a1_ans, b1_ans, "branch B must evaluate a distinct suffix");
+    assert_eq!(a1_ans, &a2.json()["answers"]["a"]);
     assert_eq!(meta.status, 200);
     assert_eq!(meta.json()["completed_blocks"], 30);
     assert_eq!(meta.json()["boundary"], "context");
@@ -1185,6 +1193,15 @@ async fn backend_06_bad_hello_is_refused_and_reaped() {
         .err()
         .expect("bad hello must fail startup");
     assert_eq!(err.status, 500);
+    let starts = fs::read_to_string(&fx.start_counter_file).expect("worker recorded pid");
+    let pid: u32 = starts
+        .lines()
+        .next()
+        .expect("at least one worker pid")
+        .trim()
+        .parse()
+        .expect("valid pid");
+    assert_pid_reaped(pid);
 }
 
 #[tokio::test]
