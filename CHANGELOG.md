@@ -11,6 +11,16 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/OttoOps/sidepull/compare/v0.9.3...v0.10.0) - 2026-12-22
+
+### Added
+
+- add explicit evidence policies (ADR 0026)
+
+### Fixed
+
+- pin Glimmer date and prefill split (ADR 0025)
+
 ## [0.9.3](https://github.com/OttoOps/sidepull/compare/v0.9.2...v0.9.3) - 2026-12-22
 
 ### Other
