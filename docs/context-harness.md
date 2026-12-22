@@ -138,10 +138,14 @@ For several simultaneously reusable contexts, use separate clients or manual
 contexts. There is no global answer cache.
 
 The cookie (`unridden_context`) is `HttpOnly`, `SameSite=Strict`, limited to
-`/v1`, and `Secure` on HTTPS. Its remaining lifetime follows the original fixed
-expiry. This is a local capability mechanism, not user authentication. Treat
-cookies and manual handles as private. Access logging is disabled by the
-gateway.
+`/v1`, and `Secure` only when the request URI scheme seen by the gateway is
+`https`. Because the standalone listener speaks plain HTTP over TCP and does
+not interpret forwarded scheme headers such as `X-Forwarded-Proto`, a
+TLS-terminating ingress proxy must enforce the `Secure` attribute on the cookie
+itself unless the gateway receives an HTTPS URI scheme. Its remaining lifetime
+follows the original fixed expiry. This is a local capability mechanism, not
+user authentication. Treat cookies and manual handles as private. Access
+logging is disabled by the gateway.
 
 Automatic policy does not infer which *part* of arbitrary state is invariant,
 predict future requests, rewrite questions, switch models, or silently use
@@ -153,7 +157,7 @@ no-snapshots mode.
 One or a few questions remain the ordinary integration. The ceiling is **64
 independent questions**, within the 1 MiB body limit. This provides bounded
 headroom for the verified Tetris Score caller's up to 34 placement questions
-(`sidepull play-tetris --api gateway --url http://127.0.0.1:8092`); the largest
+(`sidepull play-tetris --agent score --api gateway --url http://127.0.0.1:8092`); the largest
 inspected use-case-suite bundle has 13 and hello has three. There is no
 demonstrated need for 256 questions, and the initially chosen ceiling was
 reduced. This is not a bulk-performance feature or parallel model evaluation.
