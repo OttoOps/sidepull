@@ -49,10 +49,12 @@ jobs:
     # llama.cpp's own ubuntu-cuda release job builds CUDA on a plain
     # ubuntu-24.04 runner inside the devel container, with no GPU present.
     # The cpu flavor runs in plain ubuntu:24.04 rather than bare on the runner,
-    # so all three bundles are built against the same glibc 2.39 floor and the
-    # container field is never empty. The digest is part of the ccache key, which
-    # covers what ccache does not hash: the assembler and the programs nvcc runs.
-    container: ${{ matrix.container }}
+    # so all three bundles are built against the same glibc 2.39 floor.
+    # Pulling the container image in parallel with compiling the host sidepull
+    # CLI hides the CLI build completely behind the CUDA image download while
+    # running all C++/CUDA builds inside the exact pinned container digest.
+    # The digest is part of the ccache key, which covers what ccache does not
+    # hash: the assembler and the programs nvcc runs.
     # Compiling ggml's CUDA kernels for six architectures is the slowest step.
     # Cap the job at half the 360 minutes used upstream.
     timeout-minutes: 180
@@ -86,21 +88,7 @@ jobs:
             container: nvidia/cuda:12.8.2-devel-ubuntu24.04@sha256:7fc48a36965c6d0e5c9717dd899b2851cabb2dfef43d95dd12046a2d40bdc90f
             cuda: true
     steps:
-      # The containers ship no git, and actions/checkout needs one to create a
-      # real repository. actions/cache compresses with zstd when it finds it.
-      # --no-upgrade keeps the compiler the pinned CUDA image came with.
-      - name: Install container dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends --no-upgrade \
-            git build-essential cmake ca-certificates curl patch zstd ccache
-
       - uses: actions/checkout@v5
-
-      # checkout runs as the host user and in-container steps run as root, so
-      # git refuses to touch a repository it does not own.
-      - name: Git safe directory
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Resolve version
         id: version
@@ -119,14 +107,62 @@ jobs:
           fi
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Install Rust and build sidepull CLI
+      - name: Install mold linker
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+
+      # Overlap the ~85-92s CUDA container image pull with compiling the debug
+      # `sidepull` CLI on the ubuntu-24.04 host (same glibc 2.39 floor).
+      # `sha2`, `miniz_oxide`, and `crc32fast` are already optimized at level 3
+      # in [profile.dev.package.*], and the CLI is not shipped in the bundle.
+      - name: Pull build container and build sidepull CLI
         shell: bash
+        env:
+          CONTAINER: ${{ matrix.container }}
+          RUSTFLAGS: -C link-arg=-fuse-ld=mold
         run: |
-          .github/scripts/retry.sh bash -o pipefail -c \
-            "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --profile minimal --default-toolchain 1.95.0"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" +1.95.0 build --locked --release --features cli --bin sidepull
+          set -euo pipefail
+          .github/scripts/retry.sh docker pull "$CONTAINER" >"$RUNNER_TEMP/docker-pull.log" 2>&1 &
+          pull_pid=$!
+          cleanup_pull() {
+            if [ -n "${pull_pid:-}" ] && kill -0 "$pull_pid" 2>/dev/null; then
+              kill "$pull_pid" 2>/dev/null || true
+              wait "$pull_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_pull EXIT
+          .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 build --locked --features cli --bin sidepull
+          if ! wait "$pull_pid"; then
+            cat "$RUNNER_TEMP/docker-pull.log"
+            exit 1
+          fi
+          pull_pid=""
+
+      # The containers ship no git or cmake, and --no-upgrade keeps the
+      # compiler the pinned CUDA image came with. Mount the workspace at
+      # `/__w/<repo>/<repo>` (the same path Actions job containers use) so
+      # ccache keeps exact 99%+ hits against existing caches on main.
+      - name: Start build container and install dependencies
+        shell: bash
+        env:
+          CONTAINER: ${{ matrix.container }}
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          container_workdir="/__w/${repo_name}/${repo_name}"
+          docker run -d --name worker-build \
+            -v "$GITHUB_WORKSPACE:$container_workdir" \
+            -v "$CCACHE_DIR:/tmp/ccache" \
+            -w "$container_workdir" \
+            -e CCACHE_DIR=/tmp/ccache \
+            -e CCACHE_MAXSIZE="$CCACHE_MAXSIZE" \
+            "$CONTAINER" sleep infinity
+          docker exec -e CONTAINER_WORKDIR="$container_workdir" worker-build bash -euo pipefail -c '
+            apt-get update
+            apt-get install -y --no-install-recommends --no-upgrade \
+              git build-essential cmake ca-certificates patch ccache
+            git config --global --add safe.directory "$CONTAINER_WORKDIR"
+          '
 
       # ggml compiles through ccache whenever it is installed. ccache hashes the
       # sources, flags and compiler of every file, so this key only has to
@@ -140,7 +176,7 @@ jobs:
         run: |
           {
             echo "$CONTAINER $CUDA_ARCHITECTURES"
-            dpkg-query -W binutils ccache cmake g++-13 libc6-dev libstdc++-13-dev
+            docker exec worker-build dpkg-query -W binutils ccache cmake g++-13 libc6-dev libstdc++-13-dev
             sha256sum rust/src/build_base.rs rust/src/build_worker.rs \
               unridden/api/native/patches/gemma4-layer-range.patch
           } | tee "$RUNNER_TEMP/ccache-key"
@@ -167,9 +203,12 @@ jobs:
           if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
             args+=(--patch unridden/api/native/patches/gemma4-layer-range.patch)
           fi
-          ccache --zero-stats
-          ./target/release/sidepull worker build-base "${args[@]}"
-          ccache --show-stats
+          docker exec worker-build bash -euo pipefail -c '
+            ccache --zero-stats
+            ./target/debug/sidepull worker build-base "$@"
+            ccache --show-stats
+            chmod -R a+rX /tmp/ccache
+          ' _ "${args[@]}"
 
       - name: Save the compiler cache
         if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
@@ -188,11 +227,6 @@ jobs:
       - name: Build the worker bundle
         shell: bash
         run: |
-          if [ "${{ matrix.cuda }}" = "true" ]; then
-            stubs=/usr/local/cuda/lib64/stubs
-            [ -e "$stubs/libcuda.so.1" ] || ln -s libcuda.so "$stubs/libcuda.so.1"
-            export LDFLAGS="-Wl,-rpath-link,$stubs"
-          fi
           subcommand=build
           args=(--base build/llama-base --output build/api-worker)
           if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
@@ -200,7 +234,17 @@ jobs:
           elif [ "${{ matrix.cuda }}" != "true" ]; then
             args+=(--check-glimmer)
           fi
-          ./target/release/sidepull worker "$subcommand" "${args[@]}"
+          docker exec -e IS_CUDA="${{ matrix.cuda }}" worker-build bash -euo pipefail -c '
+            if [ "$IS_CUDA" = "true" ]; then
+              stubs=/usr/local/cuda/lib64/stubs
+              [ -e "$stubs/libcuda.so.1" ] || ln -s libcuda.so "$stubs/libcuda.so.1"
+              export LDFLAGS="-Wl,-rpath-link,$stubs"
+            fi
+            subcommand=$1
+            shift
+            ./target/debug/sidepull worker "$subcommand" "$@"
+            chmod -R a+rX build/api-worker
+          ' _ "$subcommand" "${args[@]}"
 
       - name: Pack the bundle
         id: pack
@@ -208,7 +252,7 @@ jobs:
         shell: bash
         run: |
           name="unridden-${{ matrix.kind }}-${{ steps.version.outputs.version }}-linux-x64-${{ matrix.flavor }}.tar.gz"
-          ./target/release/sidepull bundle pack \
+          ./target/debug/sidepull bundle pack \
             --directory build/api-worker --output "dist/${name}"
           echo "name=${name}" >> "$GITHUB_OUTPUT"
 
@@ -219,3 +263,8 @@ jobs:
           path: dist/${{ steps.pack.outputs.name }}
           if-no-files-found: error
           compression-level: 0
+
+      - name: Stop build container
+        if: always()
+        shell: bash
+        run: docker rm -f worker-build 2>/dev/null || true

@@ -19,13 +19,24 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Build sidepull CLI
-      id: cli
+    - name: Install Rust toolchain
       shell: bash
       run: |
         if ! rustup run 1.95.0 rustc --version >/dev/null 2>&1; then
           .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
         fi
+
+    - uses: Swatinem/rust-cache@v2
+      env:
+        RUSTUP_TOOLCHAIN: "1.95.0"
+      with:
+        shared-key: metal-cli
+        save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
+
+    - name: Build sidepull CLI
+      id: cli
+      shell: bash
+      run: |
         cargo +1.95.0 build --locked --features cli --bin sidepull
         echo "bin=$PWD/target/debug/sidepull" >> "$GITHUB_OUTPUT"
 

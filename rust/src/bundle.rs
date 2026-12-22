@@ -9,7 +9,8 @@
 //! bytes verify wherever they are unpacked. Schema 1 manifests record absolute paths and remain
 //! readable for pre-0.2.0 installs, but are not relocatable.
 
-use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use crc32fast::Hasher as Crc32Hasher;
+use flate2::{Compress, Compression, FlushCompress, Status, read::GzDecoder};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,8 +19,9 @@ use std::{
     ffi::OsString,
     fmt,
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     path::{Component, Path, PathBuf},
+    thread,
 };
 use tar::{Archive, Builder, EntryType};
 
@@ -480,6 +482,190 @@ fn append_tree<W: io::Write>(
     )))
 }
 
+const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff];
+const GZIP_CHUNK_BYTES: usize = 1024 * 1024;
+const GZIP_MAX_THREADS: usize = 8;
+
+struct CompressedChunk {
+    bytes: Vec<u8>,
+    crc: Crc32Hasher,
+    uncompressed_len: u32,
+}
+
+fn compress_deflate_chunk(
+    input: &[u8],
+    level: Compression,
+    is_final: bool,
+) -> io::Result<CompressedChunk> {
+    let mut crc = Crc32Hasher::new();
+    crc.update(input);
+    let mut compressor = Compress::new(level, false);
+    let mut out = Vec::with_capacity(input.len().saturating_add(64).max(1024));
+    let mut consumed = 0usize;
+
+    while consumed < input.len() {
+        if out.capacity() - out.len() < 65_536 {
+            out.reserve(65_536);
+        }
+        let status = compressor
+            .compress_vec(&input[consumed..], &mut out, FlushCompress::None)
+            .map_err(io::Error::other)?;
+        consumed = compressor.total_in() as usize;
+        if status == Status::StreamEnd {
+            break;
+        }
+    }
+
+    let flush = if is_final {
+        FlushCompress::Finish
+    } else {
+        FlushCompress::Sync
+    };
+    loop {
+        if out.capacity() - out.len() < 65_536 {
+            out.reserve(65_536);
+        }
+        let cap = out.capacity();
+        let status = compressor
+            .compress_vec(&[], &mut out, flush)
+            .map_err(io::Error::other)?;
+        if is_final {
+            if status == Status::StreamEnd {
+                break;
+            }
+        } else if out.len() < cap {
+            break;
+        }
+    }
+
+    Ok(CompressedChunk {
+        bytes: out,
+        crc,
+        uncompressed_len: input.len() as u32,
+    })
+}
+
+/// Single-member RFC 1952 gzip writer that compresses independent 1 MiB chunks
+/// in parallel using `Z_SYNC_FLUSH` and `crc32fast::Hasher::combine`, matching
+/// `pigz`'s wire format so any standard gzip decoder (`GzDecoder`, `tar -xzf`)
+/// reads the output as one stream.
+struct ParallelGzipWriter<W: Write> {
+    writer: W,
+    level: Compression,
+    threads: usize,
+    header_written: bool,
+    pending: Vec<Vec<u8>>,
+    current: Vec<u8>,
+    crc: Crc32Hasher,
+    total_len: u32,
+}
+
+impl<W: Write> ParallelGzipWriter<W> {
+    fn new(writer: W, level: Compression) -> Self {
+        let threads = thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .clamp(1, GZIP_MAX_THREADS);
+        Self {
+            writer,
+            level,
+            threads,
+            header_written: false,
+            pending: Vec::with_capacity(threads),
+            current: Vec::with_capacity(GZIP_CHUNK_BYTES),
+            crc: Crc32Hasher::new(),
+            total_len: 0,
+        }
+    }
+
+    fn write_header_if_needed(&mut self) -> io::Result<()> {
+        if !self.header_written {
+            self.writer.write_all(&GZIP_HEADER)?;
+            self.header_written = true;
+        }
+        Ok(())
+    }
+
+    fn flush_batch(&mut self, chunks: Vec<Vec<u8>>, final_batch: bool) -> io::Result<()> {
+        self.write_header_if_needed()?;
+        let count = chunks.len();
+        let level = self.level;
+        let results: Vec<io::Result<CompressedChunk>> = if count <= 1 || self.threads <= 1 {
+            chunks
+                .iter()
+                .enumerate()
+                .map(|(i, chunk)| {
+                    compress_deflate_chunk(chunk, level, final_batch && i + 1 == count)
+                })
+                .collect()
+        } else {
+            thread::scope(|scope| {
+                let handles: Vec<_> = chunks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, chunk)| {
+                        let is_final = final_batch && i + 1 == count;
+                        scope.spawn(move || compress_deflate_chunk(chunk, level, is_final))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err(io::Error::other("gzip worker panicked")))
+                    })
+                    .collect()
+            })
+        };
+
+        for res in results {
+            let chunk = res?;
+            self.writer.write_all(&chunk.bytes)?;
+            self.crc.combine(&chunk.crc);
+            self.total_len = self.total_len.wrapping_add(chunk.uncompressed_len);
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<W> {
+        let mut chunks = std::mem::take(&mut self.pending);
+        if !self.current.is_empty() || chunks.is_empty() {
+            chunks.push(std::mem::take(&mut self.current));
+        }
+        self.flush_batch(chunks, true)?;
+        self.writer.write_all(&self.crc.finalize().to_le_bytes())?;
+        self.writer.write_all(&self.total_len.to_le_bytes())?;
+        self.writer.flush()?;
+        Ok(self.writer)
+    }
+}
+
+impl<W: Write> Write for ParallelGzipWriter<W> {
+    fn write(&mut self, mut buf: &[u8]) -> io::Result<usize> {
+        let written = buf.len();
+        while !buf.is_empty() {
+            let space = GZIP_CHUNK_BYTES - self.current.len();
+            let take = space.min(buf.len());
+            self.current.extend_from_slice(&buf[..take]);
+            buf = &buf[take..];
+            if self.current.len() == GZIP_CHUNK_BYTES {
+                let full =
+                    std::mem::replace(&mut self.current, Vec::with_capacity(GZIP_CHUNK_BYTES));
+                self.pending.push(full);
+                if self.pending.len() >= self.threads {
+                    let batch = std::mem::take(&mut self.pending);
+                    self.flush_batch(batch, false)?;
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn pack(directory: &Path, archive: &Path) -> Result<PathBuf> {
     let directory = resolve_path(directory)?;
     let manifest_path = directory.join(MANIFEST_NAME);
@@ -520,7 +706,7 @@ pub fn pack(directory: &Path, archive: &Path) -> Result<PathBuf> {
         Err(err) => return Err(BundleError::Io(err)),
     };
     let result = (|| -> Result<()> {
-        let encoder = GzEncoder::new(file, Compression::default());
+        let encoder = ParallelGzipWriter::new(file, Compression::default());
         let mut builder = Builder::new(encoder);
         builder.follow_symlinks(false);
         builder.sparse(false);

@@ -1740,3 +1740,77 @@ fn cli_help_bundle_roundtrip_and_exit_codes() {
     assert_eq!(empty_ver.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&empty_ver.stderr).contains("--version must not be empty"));
 }
+
+#[test]
+fn packed_multi_chunk_bundle_roundtrips_as_single_member_gzip() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src-bundle");
+    let worker = src.join(WORKER_RELATIVE);
+    fs::create_dir_all(worker.parent().unwrap()).unwrap();
+    fs::write(&worker, b"#!/bin/false\n").unwrap();
+    let runtime = src.join(RUNTIME_RELATIVE);
+    fs::create_dir_all(&runtime).unwrap();
+
+    // > 5 MiB spanning multiple 1 MiB parallel chunks and batches, with mixed
+    // compressible and pseudo-random bytes so CRC combining and sync flushes
+    // are exercised end-to-end.
+    let mut payload = vec![0u8; 5 * 1024 * 1024 + 137_911];
+    let mut state = 0x1234_5678_9abc_def0u64;
+    for (idx, chunk) in payload.chunks_mut(4096).enumerate() {
+        if idx % 3 == 0 {
+            chunk.fill((idx & 0xff) as u8);
+        } else {
+            for b in chunk.iter_mut() {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                *b = (state >> 56) as u8;
+            }
+        }
+    }
+    let lib = runtime.join("libggml-cuda.so.0.24.0");
+    fs::write(&lib, &payload).unwrap();
+    let mut checksums = BTreeMap::new();
+    checksums.insert("libggml-cuda.so.0.24.0".to_owned(), digest(&lib).unwrap());
+    let manifest = json!({
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "llama_revision": "0".repeat(40),
+        "executable": WORKER_RELATIVE,
+        "executable_sha256": digest(&worker).unwrap(),
+        "runtime_dir": RUNTIME_RELATIVE,
+        "runtime_sha256": checksums,
+        "runtime_bundle_sha256": bundle_digest(&checksums),
+    });
+    fs::write(
+        src.join(MANIFEST_NAME),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let archive = tmp.path().join("multi-chunk.tar.gz");
+    pack(&src, &archive).unwrap();
+
+    // Unpack via `bundle::unpack` (which uses `flate2::read::GzDecoder`, requiring
+    // a single valid RFC 1952 gzip member and verified CRC32/ISIZE trailer).
+    let unpacked = tmp.path().join("unpacked");
+    unpack(&archive, &unpacked).unwrap();
+    verify(&unpacked).unwrap();
+    assert_eq!(
+        fs::read(
+            unpacked
+                .join(RUNTIME_RELATIVE)
+                .join("libggml-cuda.so.0.24.0")
+        )
+        .unwrap(),
+        payload
+    );
+
+    // Also verify external gzip tooling accepts the stream if installed.
+    if let Ok(output) = Command::new("gzip").args(["-t"]).arg(&archive).output() {
+        assert!(
+            output.status.success(),
+            "gzip -t failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

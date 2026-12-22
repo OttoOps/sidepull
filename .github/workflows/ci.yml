@@ -135,11 +135,30 @@ jobs:
       # place of the bundle proves every other layer without compiling one.
       - name: Build the image around a stub bundle
         run: |
-          mkdir -p dist "$RUNNER_TEMP/stub"
+          mkdir -p dist "$RUNNER_TEMP/stub/build" "$RUNNER_TEMP/stub/runtime"
           echo '{}' > "$RUNNER_TEMP/stub/build.json"
-          tar -C "$RUNNER_TEMP/stub" -czf dist/stub.tar.gz build.json
+          tar -C "$RUNNER_TEMP/stub" -czf dist/stub.tar.gz build.json build runtime
           docker build -f docker/Dockerfile \
             --build-arg BUNDLE=dist/stub.tar.gz -t sidepull:ci .
+      - name: Build the image from prebuilt binaries (release path)
+        run: |
+          mkdir -p dist/prebuilt-bin
+          cid=$(docker create sidepull:ci)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          docker cp "$cid:/usr/local/bin/sidepull" dist/prebuilt-bin/sidepull
+          docker cp "$cid:/usr/local/bin/sidepull-server" dist/prebuilt-bin/sidepull-server
+          docker build -f docker/Dockerfile \
+            --build-arg BINARY_STAGE=prebuilt \
+            --build-arg PREBUILT_BIN_DIR=dist/prebuilt-bin \
+            --build-arg BUNDLE=dist/stub.tar.gz \
+            -t sidepull:ci-prebuilt .
+          docker run --rm --user 65534:65534 --entrypoint /bin/sh sidepull:ci-prebuilt -ec '
+            test -f build/api-worker/build.json
+            test -d build/api-worker/build
+            test -d build/api-worker/runtime
+            sidepull --version >/dev/null
+            sidepull-server --version >/dev/null
+            unridden-server --version >/dev/null'
       - name: The installed CLI starts and the bundle is in place
         run: |
           version=$(awk '
