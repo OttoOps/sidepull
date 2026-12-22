@@ -1,0 +1,27 @@
+.git/
+.github/
+.venv/
+venv/
+target/
+build/
+cmake-build-*/
+models/
+*.gguf
+outputs/
+*.log
+docs/
+
+# Exclude Python sources, packaging metadata, and caches so docker/Dockerfile
+# always proves it builds cleanly with zero .py files in the context.
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+sidepull/
+unridden/
+scripts/
+pyproject.toml
+uv.lock
+**/*.py
