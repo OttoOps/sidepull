@@ -137,8 +137,11 @@ backends:
 # Snapshot-only Gemma 4 backend over local TCP (from repo root, or with explicit absolute paths):
 sidepull serve --gpu --snapshots --no-v1 --port 8091
 
-# Snapshot-only Gemma 4 backend over a local Unix socket (matches 90-private-backend.conf):
-sidepull serve --gpu --snapshots --no-v1 --uds /run/user/1000/unridden-backend/api.sock
+# Snapshot-only Gemma 4 backend over a private local Unix socket
+# (create the 0700 directory first when running without the systemd drop-in;
+# `sidepull serve --uds` does not create parent directories):
+install -d -m 0700 "${XDG_RUNTIME_DIR:?}/unridden-backend"
+sidepull serve --gpu --snapshots --no-v1 --uds "${XDG_RUNTIME_DIR}/unridden-backend/api.sock"
 ```
 
 ```bash
@@ -156,7 +159,7 @@ sidepull gateway \
 
 # Optional local Unix socket (replaces --backend-url; flags are mutually exclusive):
 sidepull gateway \
-  --backend-uds /run/user/1000/unridden-backend/api.sock --port 8092 --snapshot-policy auto
+  --backend-uds "${XDG_RUNTIME_DIR:?}/unridden-backend/api.sock" --port 8092 --snapshot-policy auto
 ```
 
 HTTP(S) targets the Sidepull `/v2` snapshot contract, not arbitrary cloud
