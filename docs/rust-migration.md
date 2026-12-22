@@ -922,8 +922,13 @@ below is closed, and explicit user cutover approval is given:
 - **Preserve the isolated ADR 0020 AI-review gate**:
   Keep `.github/scripts/ai_review.py`, `.github/workflows/ai-review-gate.yml`,
   `.github/workflows/ai-review-relay.yml`, and its 22 unit tests in
-  `unridden/tests/test_ai_review.py` intact (and keep a minimal CI check for
-  those 22 tests when the main `python` CI matrix retires).
+  `unridden/tests/test_ai_review.py` intact. Those 22 tests run standalone
+  from just those 4 files with zero project dependencies via
+  `PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py`
+  on Python 3.12 and 3.13 (with `git` on `PATH`). Both exact status names
+  `python (3.12)` and `python (3.13)` are required by repository ruleset
+  `23795499`, so preserve those check names for the isolated gate at final
+  cutover unless the repository owner updates the ruleset.
 - **Preserve native C++ worker sources and parity fixture lifecycle**:
   Keep all C++ sources, headers, `CMakeLists.txt`, and patches under
   `unridden/api/native/` (`worker.cpp`, `worker-tokenizer.h`,

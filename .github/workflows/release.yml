@@ -146,6 +146,23 @@ jobs:
             unridden/examples/usecases/candidate-span-and-date-extraction.json \
             unridden/examples/usecases/passage-rerank-and-line-search.json \
             "dist/$ARCHIVE/unridden/examples/usecases/"
+          chmod 0755 \
+            "dist/$ARCHIVE" \
+            "dist/$ARCHIVE/unridden" \
+            "dist/$ARCHIVE/unridden/examples" \
+            "dist/$ARCHIVE/unridden/examples/usecases" \
+            "dist/$ARCHIVE/sidepull" \
+            "dist/$ARCHIVE/sidepull-server"
+          chmod 0644 \
+            "dist/$ARCHIVE/README.md" \
+            "dist/$ARCHIVE/LICENSE" \
+            "dist/$ARCHIVE/NOTICE" \
+            "dist/$ARCHIVE/CHANGELOG.md" \
+            "dist/$ARCHIVE/unridden/examples/hello.json" \
+            "dist/$ARCHIVE/unridden/examples/api-v1-cases.json" \
+            "dist/$ARCHIVE/unridden/examples/usecases/guardrail-policy-gates.json" \
+            "dist/$ARCHIVE/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
+            "dist/$ARCHIVE/unridden/examples/usecases/passage-rerank-and-line-search.json"
           ln -s sidepull-server "dist/$ARCHIVE/unridden-server"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
       - name: Verify the extracted archive
@@ -155,8 +172,38 @@ jobs:
           mkdir -p "$verify_dir"
           tar -C "$verify_dir" -xzf "dist/$ARCHIVE.tar.gz"
           extracted="$verify_dir/$ARCHIVE"
+          mode_of() {
+            if stat -c '%a' "$1" >/dev/null 2>&1; then
+              stat -c '%a' "$1"
+            else
+              stat -f '%Lp' "$1"
+            fi
+          }
           test -L "$extracted/unridden-server"
           test "$(readlink "$extracted/unridden-server")" = "sidepull-server"
+          for path in \
+            "$extracted" \
+            "$extracted/unridden" \
+            "$extracted/unridden/examples" \
+            "$extracted/unridden/examples/usecases" \
+            "$extracted/sidepull" \
+            "$extracted/sidepull-server"; do
+            got=$(mode_of "$path")
+            test "$got" = "755" || { echo "expected 755 on $path, got $got"; exit 1; }
+          done
+          for path in \
+            "$extracted/README.md" \
+            "$extracted/LICENSE" \
+            "$extracted/NOTICE" \
+            "$extracted/CHANGELOG.md" \
+            "$extracted/unridden/examples/hello.json" \
+            "$extracted/unridden/examples/api-v1-cases.json" \
+            "$extracted/unridden/examples/usecases/guardrail-policy-gates.json" \
+            "$extracted/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
+            "$extracted/unridden/examples/usecases/passage-rerank-and-line-search.json"; do
+            got=$(mode_of "$path")
+            test "$got" = "644" || { echo "expected 644 on $path, got $got"; exit 1; }
+          done
           test "$("$extracted/sidepull-server" --version)" = "sidepull-server $VERSION"
           test "$("$extracted/unridden-server" --version)" = "sidepull-server $VERSION"
           test "$("$extracted/sidepull" --version)" = "sidepull $VERSION"
@@ -373,7 +420,25 @@ jobs:
         working-directory: dist
         env:
           COPYFILE_DISABLE: "1"
-        run: tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
+        run: |
+          chmod 0755 \
+            "$ARCHIVE" \
+            "$ARCHIVE/unridden" \
+            "$ARCHIVE/unridden/examples" \
+            "$ARCHIVE/unridden/examples/usecases" \
+            "$ARCHIVE/sidepull" \
+            "$ARCHIVE/sidepull-server"
+          chmod 0644 \
+            "$ARCHIVE/README.md" \
+            "$ARCHIVE/LICENSE" \
+            "$ARCHIVE/NOTICE" \
+            "$ARCHIVE/CHANGELOG.md" \
+            "$ARCHIVE/unridden/examples/hello.json" \
+            "$ARCHIVE/unridden/examples/api-v1-cases.json" \
+            "$ARCHIVE/unridden/examples/usecases/guardrail-policy-gates.json" \
+            "$ARCHIVE/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
+            "$ARCHIVE/unridden/examples/usecases/passage-rerank-and-line-search.json"
+          tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
       - name: Verify the extracted signed archive
         run: |
           verify_dir="$RUNNER_TEMP/verify-signed-$ARCHIVE"
@@ -381,8 +446,38 @@ jobs:
           mkdir -p "$verify_dir"
           tar -C "$verify_dir" -xzf "dist/$ARCHIVE.tar.gz"
           extracted="$verify_dir/$ARCHIVE"
+          mode_of() {
+            if stat -c '%a' "$1" >/dev/null 2>&1; then
+              stat -c '%a' "$1"
+            else
+              stat -f '%Lp' "$1"
+            fi
+          }
           test -L "$extracted/unridden-server"
           test "$(readlink "$extracted/unridden-server")" = "sidepull-server"
+          for path in \
+            "$extracted" \
+            "$extracted/unridden" \
+            "$extracted/unridden/examples" \
+            "$extracted/unridden/examples/usecases" \
+            "$extracted/sidepull" \
+            "$extracted/sidepull-server"; do
+            got=$(mode_of "$path")
+            test "$got" = "755" || { echo "expected 755 on $path, got $got"; exit 1; }
+          done
+          for path in \
+            "$extracted/README.md" \
+            "$extracted/LICENSE" \
+            "$extracted/NOTICE" \
+            "$extracted/CHANGELOG.md" \
+            "$extracted/unridden/examples/hello.json" \
+            "$extracted/unridden/examples/api-v1-cases.json" \
+            "$extracted/unridden/examples/usecases/guardrail-policy-gates.json" \
+            "$extracted/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
+            "$extracted/unridden/examples/usecases/passage-rerank-and-line-search.json"; do
+            got=$(mode_of "$path")
+            test "$got" = "644" || { echo "expected 644 on $path, got $got"; exit 1; }
+          done
           test "$("$extracted/sidepull-server" --version)" = "sidepull-server $VERSION"
           test "$("$extracted/unridden-server" --version)" = "sidepull-server $VERSION"
           test "$("$extracted/sidepull" --version)" = "sidepull $VERSION"
