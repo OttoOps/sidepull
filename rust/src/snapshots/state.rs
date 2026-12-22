@@ -115,8 +115,30 @@ impl Snapshots {
             if !v.is_object() {
                 return Err(invalid("body.steering.vector"));
             }
+            fields(v, "dtype byte_order shape base64", "body.steering.vector")?;
+            if v.get("dtype").and_then(Value::as_str) != Some("f32") {
+                return Err(invalid("body.steering.vector.dtype"));
+            }
             if v.get("byte_order").is_none() {
                 v["byte_order"] = json!("little")
+            }
+            if v.get("byte_order").and_then(Value::as_str) != Some("little") {
+                return Err(invalid("body.steering.vector.byte_order"));
+            }
+            match v.get("shape").and_then(Value::as_array) {
+                Some(dims) if dims.len() == 1 => {
+                    if let Some(w) = dims[0].as_i64() {
+                        if w < 1 {
+                            return Err(invalid("body.steering.vector.shape"));
+                        }
+                    } else if dims[0].as_u64().is_none() {
+                        return Err(invalid("body.steering.vector.shape.0"));
+                    }
+                }
+                _ => return Err(invalid("body.steering.vector.shape")),
+            }
+            if !v.get("base64").is_some_and(Value::is_string) {
+                return Err(invalid("body.steering.vector.base64"));
             }
             tensor(v, None).map_err(|_| invalid("body.steering.vector"))?;
             if !self.split() || self.p["steering_mode"] != true {
@@ -197,13 +219,21 @@ impl Snapshots {
         let exports = readout.get("export").cloned().unwrap_or_else(|| json!([]));
         let exports = exports
             .as_array()
+            .filter(|a| a.len() <= 3)
             .ok_or_else(|| invalid("body.readout.export"))?;
-        if exports.iter().enumerate().any(|(i, k)| {
-            !matches!(
+        for (i, k) in exports.iter().enumerate() {
+            if !matches!(
                 k.as_str(),
                 Some("last_residual" | "last_normalized" | "top_logits")
-            ) || exports[..i].contains(k)
-        }) {
+            ) {
+                return Err(invalid(format!("body.readout.export.{i}")));
+            }
+        }
+        if exports
+            .iter()
+            .enumerate()
+            .any(|(i, k)| exports[..i].contains(k))
+        {
             return Err(invalid("body.readout.export"));
         }
         let n = readout

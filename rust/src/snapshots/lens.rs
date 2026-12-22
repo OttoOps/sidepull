@@ -20,7 +20,8 @@ use crate::{
     semif::parse_strict_json,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -479,13 +480,34 @@ impl LensTensor {
 }
 
 /// Confidence gate controlling early exit at block 18 vs suffix handoff to block 30.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TunedLensGateConfig {
-    #[serde(default = "default_min_logit_margin")]
     pub min_logit_margin: f64,
-    #[serde(default = "default_min_entropy_concentration")]
     pub min_entropy_concentration: f64,
+}
+
+impl<'de> Deserialize<'de> for TunedLensGateConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Helper {
+            #[serde(default = "default_min_logit_margin")]
+            min_logit_margin: f64,
+            #[serde(default = "default_min_entropy_concentration")]
+            min_entropy_concentration: f64,
+        }
+        let value = Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(serde::de::Error::custom(
+                "expected JSON object for TunedLensGateConfig",
+            ));
+        }
+        let helper: Helper = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            min_logit_margin: helper.min_logit_margin,
+            min_entropy_concentration: helper.min_entropy_concentration,
+        })
+    }
 }
 
 impl Default for TunedLensGateConfig {
@@ -997,6 +1019,18 @@ impl TunedLensArtifact {
     /// Parse and strictly validate a `tuned-lens-v1` JSON string.
     pub fn from_json_str(text: &str) -> Result<Self> {
         let value = parse_strict_json(text).map_err(LensError::invalid)?;
+        let Some(obj) = value.as_object() else {
+            return Err(LensError::invalid(
+                "invalid tuned-lens-v1 artifact: expected JSON object",
+            ));
+        };
+        for key in ["gate", "release_gates", "w", "b", "output_norm", "unembed"] {
+            if obj.get(key).is_some_and(|v| !v.is_object()) {
+                return Err(LensError::invalid(format!(
+                    "invalid tuned-lens-v1 artifact: field {key:?} must be a JSON object"
+                )));
+            }
+        }
         let artifact: Self = serde_json::from_value(value)
             .map_err(|err| LensError::invalid(format!("invalid tuned-lens-v1 artifact: {err}")))?;
         artifact.validate()?;
@@ -1702,17 +1736,42 @@ pub fn fit_affine_ridge(
 }
 
 /// Release-gate acceptance thresholds for held-out Tuned Lens evaluation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LensQualityThresholds {
-    #[serde(default = "default_min_top1_agreement")]
     pub min_top1_agreement: f64,
-    #[serde(default = "default_max_mean_kl")]
     pub max_mean_kl: f64,
-    #[serde(default = "default_min_gated_agreement")]
     pub min_gated_agreement: f64,
-    #[serde(default = "default_min_gated_coverage")]
     pub min_gated_coverage: f64,
+}
+
+impl<'de> Deserialize<'de> for LensQualityThresholds {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Helper {
+            #[serde(default = "default_min_top1_agreement")]
+            min_top1_agreement: f64,
+            #[serde(default = "default_max_mean_kl")]
+            max_mean_kl: f64,
+            #[serde(default = "default_min_gated_agreement")]
+            min_gated_agreement: f64,
+            #[serde(default = "default_min_gated_coverage")]
+            min_gated_coverage: f64,
+        }
+        let value = Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(serde::de::Error::custom(
+                "expected JSON object for LensQualityThresholds",
+            ));
+        }
+        let helper: Helper = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            min_top1_agreement: helper.min_top1_agreement,
+            max_mean_kl: helper.max_mean_kl,
+            min_gated_agreement: helper.min_gated_agreement,
+            min_gated_coverage: helper.min_gated_coverage,
+        })
+    }
 }
 
 fn default_min_top1_agreement() -> f64 {

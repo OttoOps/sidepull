@@ -228,6 +228,15 @@ pub fn validate_decision_request(request: &Value) -> crate::Result<()> {
 /// Convert one SemIf row JSON object into a `DecisionRequest` JSON object.
 pub fn import_semif_row(value: &Value) -> Result<Value> {
     fields(value, "id state question options", "semif")?;
+    if !value
+        .get("options")
+        .and_then(Value::as_array)
+        .is_some_and(|opts| opts.iter().all(Value::is_object))
+    {
+        return Err(SemIfError::Invalid(
+            "SemIf rows require 2 to 16 valid option objects".into(),
+        ));
+    }
     let row: SemIfRow = serde_json::from_value(value.clone()).map_err(|err| {
         SemIfError::Invalid(format!("SemIf rows require 2 to 16 valid options: {err}"))
     })?;

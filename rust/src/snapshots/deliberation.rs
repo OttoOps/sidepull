@@ -481,6 +481,11 @@ impl DeliberationConfig {
 
     pub fn from_json_str(text: &str) -> Result<Self> {
         let value = parse_strict_json(text).map_err(DeliberationError::invalid)?;
+        if !value.is_object() {
+            return Err(DeliberationError::invalid(
+                "invalid deliberation config: expected JSON object",
+            ));
+        }
         let cfg: Self = serde_json::from_value(value).map_err(|err| {
             DeliberationError::invalid(format!("invalid deliberation config: {err}"))
         })?;
@@ -565,6 +570,38 @@ impl DeliberationResult {
 
     pub fn from_json_str(text: &str) -> Result<Self> {
         let value = parse_strict_json(text).map_err(DeliberationError::invalid)?;
+        let Some(obj) = value.as_object() else {
+            return Err(DeliberationError::invalid(
+                "invalid deliberation result: expected JSON object",
+            ));
+        };
+        let Some(resp) = obj.get("response").and_then(Value::as_object) else {
+            return Err(DeliberationError::invalid(
+                "invalid deliberation result: response must be a JSON object",
+            ));
+        };
+        if !resp.get("usage").is_some_and(Value::is_object) {
+            return Err(DeliberationError::invalid(
+                "invalid deliberation result: response.usage must be a JSON object",
+            ));
+        }
+        let Some(su) = resp.get("snapshot_usage").and_then(Value::as_object) else {
+            return Err(DeliberationError::invalid(
+                "invalid deliberation result: response.snapshot_usage must be a JSON object",
+            ));
+        };
+        if !su.get("block_tokens").is_some_and(Value::is_object)
+            || !su.get("timing").is_some_and(Value::is_object)
+        {
+            return Err(DeliberationError::invalid(
+                "invalid deliberation result: block_tokens and timing must be JSON objects",
+            ));
+        }
+        if !obj.get("deliberation").is_some_and(Value::is_object) {
+            return Err(DeliberationError::invalid(
+                "invalid deliberation result: deliberation must be a JSON object",
+            ));
+        }
         let result: Self = serde_json::from_value(value).map_err(|err| {
             DeliberationError::invalid(format!("invalid deliberation result: {err}"))
         })?;
@@ -611,6 +648,11 @@ impl DeliberationBackend for Snapshots {
             DeliberationError::invalid(format!("failed to serialize decision request: {err}"))
         })?;
         let raw = self.decide(body).await?;
+        if !raw.is_object() {
+            return Err(DeliberationError::backend(
+                "snapshot backend returned non-object decision response",
+            ));
+        }
         let parsed: V2DecisionResponse = serde_json::from_value(raw).map_err(|err| {
             DeliberationError::backend(format!(
                 "snapshot backend returned unexpected decision response: {err}"

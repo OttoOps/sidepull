@@ -201,6 +201,11 @@ impl SteeringVector {
 
     /// Parse and strictly validate a `SteeringVector` from a JSON value.
     pub fn from_json_value(value: &Value) -> Result<Self> {
+        if !value.is_object() {
+            return Err(SteeringError::invalid(
+                "invalid steering vector: expected JSON object",
+            ));
+        }
         let vector: Self = serde_json::from_value(value.clone())
             .map_err(|err| SteeringError::invalid(format!("invalid steering vector: {err}")))?;
         vector.validate()?;
@@ -229,6 +234,16 @@ impl H18Steering {
 
     /// Parse and strictly validate an `H18Steering` from a JSON value.
     pub fn from_json_value(value: &Value) -> Result<Self> {
+        let Some(obj) = value.as_object() else {
+            return Err(SteeringError::invalid(
+                "invalid H18Steering: expected JSON object",
+            ));
+        };
+        if obj.get("vector").is_some_and(|v| !v.is_object()) {
+            return Err(SteeringError::invalid(
+                "invalid H18Steering: vector must be a JSON object",
+            ));
+        }
         let steering: Self = serde_json::from_value(value.clone())
             .map_err(|err| SteeringError::invalid(format!("invalid H18Steering: {err}")))?;
         steering.validate()?;
@@ -295,6 +310,11 @@ pub fn decode_rows(artifact: &VectorArtifact) -> Result<Vec<Vec<f64>>> {
 
 /// Parse a JSON vector artifact or worker tensor and decode its rows.
 pub fn decode_rows_value(value: &Value) -> Result<Vec<Vec<f64>>> {
+    if !value.is_object() {
+        return Err(SteeringError::invalid(
+            "invalid vector artifact: expected JSON object",
+        ));
+    }
     let artifact: VectorArtifact = serde_json::from_value(value.clone())
         .map_err(|err| SteeringError::invalid(format!("invalid vector artifact: {err}")))?;
     decode_rows(&artifact)

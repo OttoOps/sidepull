@@ -251,7 +251,9 @@ impl Store {
             let dir = item.path();
             let file = dir.join("manifest.json");
             check(!file.is_symlink())?;
-            let r: Record = serde_json::from_value(read(&file)?).map_err(|_| internal())?;
+            let raw = read(&file)?;
+            check(raw.is_object())?;
+            let r: Record = serde_json::from_value(raw).map_err(|_| internal())?;
             let messages = r
                 .messages
                 .as_array()
@@ -460,7 +462,14 @@ impl Store {
             check(saved["snapshot_id"] == r.snapshot_id)?;
             r.files = saved["files"].clone();
             verify_files(&tmp, &r.files).await?;
-            let file = io(File::create_new(tmp.join("manifest.json")))?;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let file = io(opts.open(tmp.join("manifest.json")))?;
             serde_json::to_writer(&file, &r).map_err(|_| internal())?;
             io(file.sync_all())?;
             io(io(File::open(&tmp))?.sync_all())?;
@@ -478,6 +487,7 @@ impl Store {
         let mut pins = HashSet::new();
         let mut size = 0u64;
         for r in &rows {
+            check(valid_id(&r.snapshot_id) && !self.records.contains_key(&r.snapshot_id))?;
             pins.extend(r.refs().cloned());
             size = size.checked_add(r.charge).ok_or_else(internal)?;
         }
@@ -540,6 +550,7 @@ impl Store {
             let entry = self.records.get_mut(id).unwrap();
             entry.resident = true;
             entry.charge = charge;
+            return Ok(entry.clone());
         }
         Ok(r)
     }
@@ -550,4 +561,350 @@ async fn drop_native(w: &mut Worker, id: &str) -> Result<u64> {
     strict(&r, "type id snapshot_id freed_bytes")?;
     check(r["snapshot_id"] == id)?;
     r["freed_bytes"].as_u64().ok_or_else(internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::hash;
+    use tempfile::tempdir;
+
+    fn split_profile() -> Value {
+        json!({
+            "profile": SPLIT,
+            "model_sha256": "a".repeat(64),
+            "runtime_sha256": "b".repeat(64),
+            "n_layer": 30,
+            "n_embd": 2816,
+            "split_block": 18,
+            "context_size": 2048,
+        })
+    }
+
+    fn full_profile() -> Value {
+        json!({
+            "profile": "full-v1",
+            "model_sha256": "a".repeat(64),
+            "runtime_sha256": "b".repeat(64),
+            "n_layer": 42,
+            "n_embd": 2560,
+            "split_block": Value::Null,
+            "context_size": 2048,
+        })
+    }
+
+    fn row_json(id: &str, depth: u64, parent: Option<&str>, kind: &str) -> Value {
+        let bytes = if depth == 18 {
+            json!({"lower_kv": 10, "upper_kv": 0, "h18": 10, "h30": 0})
+        } else {
+            json!({"lower_kv": 0, "upper_kv": 10, "h18": 0, "h30": 10})
+        };
+        json!({
+            "snapshot_id": id,
+            "completed_blocks": depth,
+            "parent": parent,
+            "tokens": 10,
+            "bytes": bytes,
+            "kind": kind,
+            "prompt_sha256": "c".repeat(64),
+        })
+    }
+
+    fn write_disk_record(
+        root: &Path,
+        p: &Value,
+        id: &str,
+        depth: u64,
+        parent: Option<String>,
+        promoted: bool,
+        ttl: u64,
+    ) -> Record {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let blob = format!("{id}-kv");
+        let blob_path = dir.join("lower_kv.bin");
+        fs::write(&blob_path, blob.as_bytes()).unwrap();
+        let mut rec = Record::from_row(
+            p,
+            &row_json(id, depth, parent.as_deref(), "context"),
+            id,
+            depth,
+            Origin {
+                messages: json!([{"role": "user", "content": "state"}]),
+                answer: String::new(),
+                boundary: "context".into(),
+                parent,
+                context: None,
+                promoted,
+                persistence: "disk".into(),
+                ttl,
+            },
+        )
+        .unwrap();
+        rec.files = json!({
+            "lower_kv.bin": {
+                "bytes": blob.len(),
+                "sha256": hash(blob.as_bytes()),
+            }
+        });
+        fs::write(dir.join("manifest.json"), serde_json::to_vec(&rec).unwrap()).unwrap();
+        rec
+    }
+
+    #[test]
+    fn valid_id_rejects_unsafe_snapshot_ids() {
+        assert!(valid_id(&new_id()));
+        assert!(valid_id(&format!("snap_{}", "0123456789abcdef".repeat(2))));
+        for bad in [
+            "",
+            "../escape",
+            "snap_../escape",
+            "snap_0123",
+            "other_0123456789abcdef0123456789abcdef",
+            "snap_0123456789ABCDEF0123456789abcdef",
+            "snap_0123456789abcdef0123456789abcdeg",
+            "snap_0123456789abcdef0123456789abcdef/x",
+        ] {
+            assert!(!valid_id(bad), "unsafe snapshot id {bad:?} must fail");
+        }
+    }
+
+    #[test]
+    fn checked_files_rejects_unsafe_names_symlinks_and_corrupted_blobs() {
+        let dir = tempdir().unwrap();
+        let payload = b"kv-bytes";
+        let blob = dir.path().join("lower_kv.bin");
+        fs::write(&blob, payload).unwrap();
+        let digest_hex = hash(payload);
+
+        let good = json!({
+            "lower_kv.bin": {"bytes": payload.len(), "sha256": digest_hex}
+        });
+        let (sums, bytes) = checked_files(dir.path(), &good, true).unwrap();
+        assert_eq!(bytes, payload.len() as u64);
+        assert_eq!(sums["lower_kv.bin"], digest_hex);
+
+        for bad_name in [
+            "../escape",
+            "sub/file.bin",
+            "a\\b.bin",
+            ".",
+            "..",
+            "manifest.json",
+            "/etc/passwd",
+            "",
+        ] {
+            let bad = json!({
+                bad_name: {"bytes": payload.len(), "sha256": digest_hex}
+            });
+            assert!(
+                checked_files(dir.path(), &bad, true).is_err(),
+                "unsafe file name {bad_name:?} must be rejected"
+            );
+        }
+
+        // Corrupted blob rejected on verify=true
+        fs::write(&blob, b"tampered").unwrap();
+        assert!(checked_files(dir.path(), &good, true).is_err());
+
+        // Symlink entry rejected
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.bin");
+            std::os::unix::fs::symlink(&blob, &link).unwrap();
+            let sym = json!({
+                "link.bin": {"bytes": 8, "sha256": hash(b"tampered")}
+            });
+            assert!(checked_files(dir.path(), &sym, true).is_err());
+        }
+    }
+
+    #[test]
+    fn record_from_row_and_branch_enforce_coverage_and_formatting() {
+        let p = split_profile();
+        let id18 = new_id();
+        // Block-18 row cannot hold upper_kv or h30
+        let mut bad_row = row_json(&id18, 18, None, "context");
+        bad_row["bytes"]["upper_kv"] = json!(5);
+        assert!(
+            Record::from_row(
+                &p,
+                &bad_row,
+                &id18,
+                18,
+                Origin {
+                    messages: json!([{"role": "user", "content": "state"}]),
+                    answer: String::new(),
+                    boundary: "context".into(),
+                    parent: None,
+                    context: None,
+                    promoted: false,
+                    persistence: "memory".into(),
+                    ttl: 60,
+                },
+            )
+            .is_err()
+        );
+
+        // Context branch appends verbatim to first user message
+        let ctx = Record::from_row(
+            &p,
+            &row_json(&id18, 18, None, "context"),
+            &id18,
+            18,
+            Origin {
+                messages: json!([{"role": "user", "content": "PREFIX:\n"}]),
+                answer: String::new(),
+                boundary: "context".into(),
+                parent: None,
+                context: None,
+                promoted: false,
+                persistence: "memory".into(),
+                ttl: 60,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ctx.public(false)["capabilities"],
+            json!(["continue", "promote", "inspect"])
+        );
+        let ctx_branch = ctx.branch("QUESTION:\nx").unwrap();
+        assert_eq!(
+            ctx_branch,
+            json!([{"role": "user", "content": "PREFIX:\nQUESTION:\nx"}])
+        );
+
+        // Readout branch closes stub without repeating state
+        let id30 = new_id();
+        let ro = Record::from_row(
+            &p,
+            &row_json(&id30, 30, None, "readout"),
+            &id30,
+            30,
+            Origin {
+                messages: json!([{"role": "user", "content": "STATE:\ns\n\nQUESTION:\nq1"}]),
+                answer: "Answer:\n".into(),
+                boundary: "readout".into(),
+                parent: None,
+                context: None,
+                promoted: false,
+                persistence: "memory".into(),
+                ttl: 60,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ro.public(false)["capabilities"],
+            json!(["continue", "inspect"])
+        );
+        let ro_branch = ro.branch("QUESTION:\nq2").unwrap();
+        assert_eq!(
+            ro_branch,
+            json!([
+                {"role": "user", "content": "STATE:\ns\n\nQUESTION:\nq1"},
+                {"role": "assistant", "content": "Answer:"},
+                {"role": "user", "content": "QUESTION:\nq2"},
+            ])
+        );
+    }
+
+    #[test]
+    fn store_open_rebuilds_only_marked_promotions_and_rejects_bad_manifests() {
+        let dir = tempdir().unwrap();
+        let p = split_profile();
+        let root = dir.path().join("snaps");
+        fs::create_dir_all(&root).unwrap();
+
+        let id18 = new_id();
+        let paired30 = new_id();
+        write_disk_record(&root, &p, &id18, 18, None, false, 3600);
+        write_disk_record(&root, &p, &paired30, 30, Some(id18.clone()), false, 3600);
+
+        let cfg = SnapshotConfig {
+            store: root.clone(),
+            host_bytes: 1000,
+            ..SnapshotConfig::default()
+        };
+        let store = Store::open(&cfg, &p).unwrap();
+        assert!(store.promotion(&id18).is_none());
+        assert!(store.referenced(&id18));
+
+        let promoted30 = new_id();
+        write_disk_record(&root, &p, &promoted30, 30, Some(id18.clone()), true, 3600);
+        let store2 = Store::open(&cfg, &p).unwrap();
+        assert_eq!(
+            store2.promotion(&id18).as_deref(),
+            Some(promoted30.as_str())
+        );
+
+        // Incompatible profile (full-v1 opening split18-30-v1 disk store) fails
+        assert!(Store::open(&cfg, &full_profile()).is_err());
+
+        // Missing parent fails
+        let orphan_dir = tempdir().unwrap();
+        let orphan_root = orphan_dir.path().join("snaps");
+        let orphan_id = new_id();
+        write_disk_record(
+            &orphan_root,
+            &p,
+            &orphan_id,
+            30,
+            Some(new_id()),
+            false,
+            3600,
+        );
+        let orphan_cfg = SnapshotConfig {
+            store: orphan_root,
+            host_bytes: 1000,
+            ..SnapshotConfig::default()
+        };
+        assert!(Store::open(&orphan_cfg, &p).is_err());
+
+        // Non-object JSON array manifest.json is rejected (serde positional array guard)
+        let arr_dir = tempdir().unwrap();
+        let arr_root = arr_dir.path().join("snaps");
+        let arr_id = new_id();
+        let rec = write_disk_record(&arr_root, &p, &arr_id, 18, None, false, 3600);
+        let rec_obj = serde_json::to_value(&rec).unwrap();
+        let positional_arr: Vec<Value> = [
+            "schema_version",
+            "owner",
+            "snapshot_id",
+            "completed_blocks",
+            "boundary",
+            "parent",
+            "context_parent",
+            "promotion_of",
+            "messages",
+            "answer_prefix",
+            "tokens",
+            "persistence",
+            "prompt_sha256",
+            "model_sha256",
+            "runtime_sha256",
+            "profile",
+            "n_embd",
+            "created_at",
+            "expires_at",
+            "host_bytes",
+            "layer_map",
+            "dtype",
+            "prompt_version",
+            "files",
+        ]
+        .iter()
+        .map(|k| rec_obj[*k].clone())
+        .collect();
+        fs::write(
+            arr_root.join(&arr_id).join("manifest.json"),
+            serde_json::to_vec(&positional_arr).unwrap(),
+        )
+        .unwrap();
+        let arr_cfg = SnapshotConfig {
+            store: arr_root,
+            host_bytes: 1000,
+            ..SnapshotConfig::default()
+        };
+        assert!(Store::open(&arr_cfg, &p).is_err());
+    }
 }
