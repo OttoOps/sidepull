@@ -52,49 +52,48 @@ attestation cannot be verified; see [worker verification](#worker-verification)
 for integrity checks.
 
 ```bash
-git clone https://github.com/OttoOps/sidepull.git
-cd sidepull
-cargo build --locked --release --features server,cli --bin sidepull
-target/release/sidepull worker fetch --version 0.7.0 --output build/api-worker
+(
+  set -eu
+  git clone https://github.com/OttoOps/sidepull.git
+  cd sidepull
+  cargo build --locked --release --features server,cli --bin sidepull
+  target/release/sidepull worker fetch --version 0.7.0 --output build/api-worker
 
-file=Muse-Glimmer-1.5-30B-NVFP4.gguf
-sha=
-case "$file" in
-  Muse-Glimmer-1.5-30B-NVFP4.gguf)
-    sha=5d663ba8062efe86452504283ce17ade96e9696582b7a2e82a712dfb21308a24 ;;
-  Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf)
-    sha=638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa ;;
-  *) echo "Unknown Glimmer file: $file" >&2; false ;;
-esac
-check_sha() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    printf '%s  %s\n' "$1" "$2" | sha256sum -c -
-  else
-    printf '%s  %s\n' "$1" "$2" | shasum -a 256 -c -
+  file=Muse-Glimmer-1.5-30B-NVFP4.gguf
+  case "$file" in
+    Muse-Glimmer-1.5-30B-NVFP4.gguf)
+      sha=5d663ba8062efe86452504283ce17ade96e9696582b7a2e82a712dfb21308a24 ;;
+    Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf)
+      sha=638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa ;;
+    *) echo "Unknown Glimmer file: $file" >&2; exit 1 ;;
+  esac
+  check_sha() {
+    if command -v sha256sum >/dev/null 2>&1; then
+      printf '%s  %s\n' "$1" "$2" | sha256sum -c -
+    else
+      printf '%s  %s\n' "$1" "$2" | shasum -a 256 -c -
+    fi
+  }
+  mkdir -p models
+  if ! { [ -f "models/$file" ] && check_sha "$sha" "models/$file"; }; then
+    url="https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/2dd5a0f81302c37277e463196ef0f0fe71d331ee/$file"
+    if curl -fL -o "models/$file.part" "$url" && check_sha "$sha" "models/$file.part"; then
+      mv -f "models/$file.part" "models/$file"
+    else
+      rm -f "models/$file.part"
+      echo "Download or SHA-256 verification failed for $file" >&2
+      exit 1
+    fi
   fi
-}
-mkdir -p models
-if [ -z "$sha" ]; then
-  false
-elif ! { [ -f "models/$file" ] && check_sha "$sha" "models/$file"; }; then
-  url="https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/2dd5a0f81302c37277e463196ef0f0fe71d331ee/$file"
-  if curl -fL -o "models/$file.part" "$url" && check_sha "$sha" "models/$file.part"; then
-    mv -f "models/$file.part" "models/$file"
-  else
-    rm -f "models/$file.part"
-    echo "Download or SHA-256 verification failed for $file" >&2
-    false
-  fi
-fi
 
-target/release/sidepull serve --model-path "models/$file" --gpu
+  target/release/sidepull serve --model-path "models/$file" --model-sha256 "$sha" --gpu
+)
 ```
 
 The worker must support Glimmer's `inkling2` tokenizer. If an older worker
 rejects the GGUF, [update the worker](#build-details). Passing
-`--model-path` selects the weights (add `--model-sha256 "$sha"` to also
-enforce the digest at server startup). The default path still points to
-Gemma 4 26B-A4B for existing installations.
+`--model-path` and `--model-sha256` selects and pins the weights. The default
+path still points to Gemma 4 26B-A4B for existing installations.
 
 <details>
 <summary>Python rollback (legacy <code>uv</code> and <code>huggingface_hub</code> workflow)</summary>
