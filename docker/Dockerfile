@@ -1,10 +1,9 @@
 # Sidepull, CUDA 13 flavor: the Rust CLI/server plus a prebuilt worker bundle.
 #
-# The builder stage compiles the full Rust `sidepull` binary (which replaces
-# `sidepull-api` via `sidepull serve ...` and also includes `gateway`, `run`,
-# `worker`, and `bundle`) plus `sidepull-server` on Ubuntu 24.04 (glibc 2.39,
-# matching the CUDA 13 runtime stage). Model weights are never baked in: mount
-# the directory holding your GGUF at /models.
+# The builder stage compiles the full Rust `sidepull` binary (`serve`,
+# `gateway`, `run`, `worker`, and `bundle`) plus `sidepull-server` on Ubuntu
+# 24.04 (glibc 2.39, matching the CUDA 13 runtime stage). Model weights are
+# never baked in: mount the directory holding your GGUF at /models.
 #
 #   docker build -f docker/Dockerfile \
 #     --build-arg BUNDLE=dist/unridden-worker-<version>-linux-x64-cuda13.tar.gz .
@@ -73,7 +72,6 @@ ENV UNRIDDEN_MODEL=/models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
 EXPOSE 8090
 # One request at a time and no auth: put this behind something (see the
 # README's Limitations) before exposing it beyond a trusted network.
-# `sidepull serve` replaces the legacy `sidepull-api serve` entrypoint.
 ENTRYPOINT ["/bin/sh", "-c", \
   "exec sidepull serve --gpu --host 0.0.0.0 --port 8090 \
    --model-path \"${SIDEPULL_MODEL:-$UNRIDDEN_MODEL}\" \"$@\"", "sidepull"]
