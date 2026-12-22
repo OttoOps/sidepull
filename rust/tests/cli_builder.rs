@@ -32,7 +32,7 @@ use sidepull::{
     snapshots::{SnapshotConfig, Snapshots},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -2306,19 +2306,18 @@ fn semif_rejects_positional_array_options_and_release_workflow_pins_cuda_archs()
     assert!(import_semif_row(&bad_row).is_err());
 
     // Mirrors `test_native_build.py::test_release_workflow_sets_cuda_architectures`
-    let workflow_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml");
-    let workflow = fs::read_to_string(&workflow_path).expect("read release.yml");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow_name = ".github/workflows/worker-bundles.yml";
+    let workflow_path = root.join(workflow_name);
+    let workflow = fs::read_to_string(&workflow_path).expect("read worker-bundles.yml");
     let setting = format!("  CUDA_ARCHITECTURES: \"{RELEASE_CUDA_ARCHITECTURES}\"");
     assert!(
         workflow.lines().any(|l| l == setting),
-        "release.yml missing {setting}"
+        "worker-bundles.yml missing {setting}"
     );
-    let (_, after_bundle) = workflow
+    let (triggers, bundle) = workflow
         .split_once("\n  bundle:\n")
-        .expect("bundle job in release.yml");
-    let (bundle, _) = after_bundle
-        .split_once("\n  metal:\n")
-        .expect("metal job in release.yml");
+        .expect("bundle job in worker-bundles.yml");
     let (_, after_include) = bundle
         .split_once("      matrix:\n        include:\n")
         .expect("matrix.include in bundle job");
@@ -2342,7 +2341,7 @@ fn semif_rejects_positional_array_options_and_release_workflow_pins_cuda_archs()
         });
         assert!(
             matched,
-            "release.yml bundle matrix missing entry kind={kind} flavor={flavor} cuda={cuda}"
+            "worker-bundles.yml bundle matrix missing entry kind={kind} flavor={flavor} cuda={cuda}"
         );
     }
     let (_, after_cuda_if) = bundle
@@ -2353,8 +2352,41 @@ fn semif_rejects_positional_array_options_and_release_workflow_pins_cuda_archs()
         .expect("closing fi for CUDA condition");
     assert!(
         cuda_branch.contains("args+=(--cuda --cuda-architectures \"${CUDA_ARCHITECTURES}\")"),
-        "release.yml bundle job must forward CUDA_ARCHITECTURES inside CUDA condition"
+        "worker-bundles.yml bundle job must forward CUDA_ARCHITECTURES inside CUDA condition"
     );
+
+    // main must refill the compiler cache whenever a file in its key changes,
+    // or the next tag compiles everything.
+    let (_, after_paths) = triggers
+        .split_once("    paths:\n")
+        .expect("push paths in worker-bundles.yml");
+    let paths: BTreeSet<&str> = after_paths
+        .lines()
+        .map_while(|line| line.strip_prefix("      - "))
+        .collect();
+    let (_, after_sum) = bundle
+        .split_once("sha256sum rust/")
+        .expect("keyed files in worker-bundles.yml");
+    let (keyed_text, _) = after_sum
+        .split_once("\n          }")
+        .expect("end of keyed files");
+    let keyed_text = format!("rust/{keyed_text}");
+    let mut keyed: BTreeSet<&str> = keyed_text
+        .split_whitespace()
+        .filter(|word| *word != "\\")
+        .collect();
+    for name in &keyed {
+        assert!(root.join(name).is_file(), "keyed file {name} is missing");
+    }
+    for required in [
+        "rust/src/build_base.rs",
+        "rust/src/build_worker.rs",
+        "unridden/api/native/patches/gemma4-layer-range.patch",
+    ] {
+        assert!(keyed.contains(required), "{required} is not in the key");
+    }
+    keyed.insert(workflow_name);
+    assert_eq!(paths, keyed);
 }
 
 #[cfg(unix)]
