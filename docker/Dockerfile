@@ -18,12 +18,14 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH="/usr/local/cargo/bin:${PATH}"
 
+COPY .github/scripts/retry.sh /usr/local/bin/retry
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        build-essential ca-certificates cmake curl \
     && rm -rf /var/lib/apt/lists/* \
-    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-       | sh -s -- -y --profile minimal --default-toolchain 1.95.0
+    && retry bash -o pipefail -c \
+       "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+         | sh -s -- -y --profile minimal --default-toolchain 1.95.0"
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

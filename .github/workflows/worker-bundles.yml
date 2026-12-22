@@ -122,8 +122,9 @@ jobs:
       - name: Install Rust and build sidepull CLI
         shell: bash
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.95.0
+          .github/scripts/retry.sh bash -o pipefail -c \
+            "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain 1.95.0"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           "$HOME/.cargo/bin/cargo" +1.95.0 build --locked --release --features cli --bin sidepull
 

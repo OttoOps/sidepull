@@ -24,7 +24,7 @@ runs:
       shell: bash
       run: |
         if ! rustup run 1.95.0 rustc --version >/dev/null 2>&1; then
-          rustup toolchain install 1.95.0 --profile minimal
+          .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
         fi
         cargo +1.95.0 build --locked --features cli --bin sidepull
         echo "bin=$PWD/target/debug/sidepull" >> "$GITHUB_OUTPUT"

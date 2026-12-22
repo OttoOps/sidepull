@@ -21,6 +21,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/actions/macos-cross/**
+      - .github/scripts/retry.sh
       - .github/scripts/verify-server-archive.sh
       - Cargo.toml
       - Cargo.lock
@@ -89,7 +90,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
+          .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
           cargo +1.95.0 build --locked --features cli --bin sidepull
           ./target/debug/sidepull changelog-notes CHANGELOG.md "$VERSION" > /dev/null
 
@@ -122,7 +123,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
+      - run: .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
       - if: matrix.target != 'aarch64-apple-darwin'
         run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server,cli --bin sidepull --bin sidepull-server
       - if: matrix.target == 'aarch64-apple-darwin'
@@ -134,7 +135,7 @@ jobs:
       - name: Check what Linux compiled for macOS
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
-          rustup component add llvm-tools --toolchain 1.95.0
+          .github/scripts/retry.sh rustup component add llvm-tools --toolchain 1.95.0
           .github/actions/macos-cross/check.sh "target/$TARGET/dist" sidepull sidepull-server
       - name: The binaries run and report the version
         if: matrix.target != 'aarch64-apple-darwin'
@@ -638,7 +639,7 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             exit 0
           fi
-          rustup toolchain install 1.95.0 --profile minimal
+          .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
           cargo +1.95.0 build --locked --features cli --bin sidepull
           version="${tag#v}"
           if ! ./target/debug/sidepull changelog-notes CHANGELOG.md "$version" > notes.md; then

@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - run: cargo +1.95.0 fmt --check
       - run: cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
       - name: Check lean CLI feature boundary
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Build sidepull CLI
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
+          .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
           cargo +1.95.0 build --locked --features cli --bin sidepull
       - name: Apply the Gemma layer patch and link the worker
         run: |
@@ -211,7 +211,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal
+        run: .github/scripts/retry.sh rustup toolchain install 1.95.0 --profile minimal
       - name: Bundle and builder tests on macOS
         run: cargo +1.95.0 test --locked --features cli --test bundle_fetch --test cli_builder
       - name: Build and run worker-utils test
