@@ -145,6 +145,9 @@ tempfile = "3"
 [profile.dev.package.sha2]
 opt-level = 3
 
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 [profile.dist]
 inherits = "release"
 strip = true
