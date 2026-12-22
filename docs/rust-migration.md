@@ -29,7 +29,8 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Benchmark drivers, Tetris simulator & competitor adapters (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, `competitor-kev`, `competitor-laya-import`, `competitor-so1-import`) | Rust (merged via PR #101 (`ec201e5`) + SO1 follow-up PR #103 (`fec9cb8`); offline `bench`, `competitors`, & `tetris` in default crate, HTTP `bench harness`, `bench competitor-kev` live HTTP, & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; only external third-party Python inference runtimes remain outside Rust) | `rust/src/bench.rs`, `rust/src/competitors.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs`, `rust/tests/competitors.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c+5d, closed) |
 | Contract and regression test suites (Python-free Rust suite + full Python coverage audit) | Rust (Phase 6a merged via PR #105 (`536e9a2`); Phase 6b merged via PR #107 (`bffb942`); Phase 6c merged via PR #108 (`2b486a6`), closing `#85` with `/v2` snapshots suite, 422 field-precision fixes, store/serde guards, and full 509-case coverage map; 22 ADR 0020 `test_ai_review.py` tests stay in Python) | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/parity_server.rs`, `rust/tests/api_contracts.rs`, `rust/tests/snapshots_contracts.rs`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a+6b+6c, closed) |
 | Phase 7a prerequisites (Rust builder provenance off `build.py`, `sidepull changelog-notes`, zero-`.py` Rust suite) | Rust (`build_worker.rs` compile-time provenance, `changelog` in default crate, `sidepull changelog-notes` behind `cli`; all 283+ Rust tests require zero `.py` files on disk) | `rust/src/build_worker.rs`, `rust/src/changelog.rs`, `rust/src/cli.rs`, `rust/tests/cli_builder.rs`, `rust/tests/changelog.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7a) |
-| Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (Phase 7b reversible cutover + Phase 7c retirement; blocked on [Inspan #1499](https://github.com/OttoOps/inspan/issues/1499)) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/`, `.github/actions/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7b/7c) |
+| Reversible Docker, CI & release cutover | Rust (Phase 7b complete: `docker/Dockerfile`, `.dockerignore`, `.github/actions/metal-bundle`, `.github/workflows/release.yml`, and non-Python jobs in `.github/workflows/ci.yml` switched to Rust; Python package, Python CI matrix, and Python parity step preserved until Phase 7c) | `docker/Dockerfile`, `.dockerignore`, `.github/workflows/`, `.github/actions/`, `rust/src/cli.rs`, `rust/src/server.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7b) |
+| Final Python package & script retirement | Pending Phase 7c (gated on [Inspan #1499](https://github.com/OttoOps/inspan/issues/1499) + explicit cutover approval; ADR 0020 AI-review gate stays in Python) | `pyproject.toml`, `uv.lock`, `sidepull/`, `unridden/`, `scripts/unridden/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7c) |
 
 ### Cargo feature gating
 
@@ -39,7 +40,7 @@ Embedded library consumers using `sidepull` with default features do not pull
 - default: core `Engine`, `Snapshots` (including research submodules `snapshots::lens`, `snapshots::deliberation`, and `snapshots::steering`), `semif` interchange, `gate` calibration/escalation library, `changelog` release-notes extractor, offline `compare` comparators, offline `research` drivers (`train_tuned_lens`, `qualify_snapshots`, `run_usecase_suites`), offline `bench` stats/snapshot/micro-deliberation drivers, offline `competitors` adapters (Kev mapping/replay, Laya import/scoring/calibration, SO1 separate+packed import/scoring/calibration), and the deterministic `tetris` game engine and ADR 0010 boundary only.
 - `server`: Axum 0.8 routers, shared `sidepull::server` bootstrap (`ServerArgs`, `run_server`), standalone HTTP/UDS upstream gateway (`sidepull::harness`, `harness_router`, `run_gateway`), validation and parity drivers (`sidepull::validate`), HTTP-backed `research::run_steer_guardrail` / `run_steer_guardrail_client`, HTTP/UDS `bench::run_bench_harness` / `measure_harness_case`, HTTP `competitors::run_competitor_kev_http` / `run_competitor_kev_client`, HTTP `tetris::SidepullTetrisClient` / `play_tetris`, and standalone `sidepull-server` / `unridden-server` binaries (direct flags unchanged).
 - `fetch`: `sidepull::bundle`, `sidepull::fetch`, `sidepull::build_worker`, `sidepull::build_base`, and `sidepull::cache` library modules (pure-Rust `flate2`/`tar`/`ureq`+`rustls` and safe `rustix` atomic no-replace rename and `posix_fadvise`).
-- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `compare fallback|observations|competitor-outcomes`, `research train-tuned-lens|qualify-snapshots|run-usecase-suites`, `bench snapshots|micro-deliberation|competitor-kev|competitor-laya-import|competitor-so1-import`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify`, `evict-cache`, `changelog-notes`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
+- `cli`: enables `fetch` + `clap` and builds the lean `sidepull` CLI binary (`run`, `semif`, `fit-calibration`, `evaluate-gate`, `compare fallback|observations|competitor-outcomes`, `research train-tuned-lens|qualify-snapshots|run-usecase-suites`, `bench snapshots|micro-deliberation|competitor-kev|competitor-laya-import|competitor-so1-import`, `worker fetch|build|build-snapshot|build-base`, `bundle pack|unpack|verify|info`, `evict-cache`, `changelog-notes`) without pulling `axum`, `hyper`, or `tokio/rt-multi-thread`.
 - `server,cli`: builds the full `sidepull` binary including `sidepull serve`, `sidepull gateway`, `sidepull validate`, `sidepull research steer-guardrail`, `sidepull bench harness`, live HTTP `sidepull bench competitor-kev`, and `sidepull play-tetris` alongside `sidepull-server` and `unridden-server`.
 
 ## Phase 1 CLI: `sidepull worker fetch` and `sidepull bundle`
@@ -822,58 +823,78 @@ sidepull changelog-notes CHANGELOG.md 0.8.0
 sidepull changelog-notes CHANGELOG.md v0.8.0
 ```
 
-### Phase 7b: Reversible workflow and Docker cutover checklist
+### Phase 7b: Reversible workflow and Docker cutover (complete)
 
-Phase 7b switches container builds and GitHub workflows onto Rust while keeping
-the Python source tree intact so every change remains one-commit reversible:
+Phase 7b switches container builds, the composite Metal action, the release
+workflow, and the non-Python CI jobs onto Rust while keeping the Python source
+tree, `pyproject.toml`, `uv.lock`, Python CI jobs (`python (3.12)`,
+`python (3.13)`), Python parity checks, and ADR 0020 AI-review workflows intact
+so every change remains reversible until Phase 7c:
 
-- **`docker/Dockerfile` and CI Docker smoke test**:
-  - Cut `docker/Dockerfile` over to a Rust-only runtime image shipping the
-    compiled `sidepull-server` / `sidepull` binary alongside the unpacked
-    CUDA 13 worker bundle (`build/api-worker/`).
-  - Keep `libgomp1` in the runtime image for `ggml`'s CPU OpenMP backend, and
-    drop `python3`, `python3-venv`, `/opt/sidepull`, `pyproject.toml`,
-    `sidepull/`, and `unridden/` from the container layers.
-  - Update the `docker` job in `.github/workflows/ci.yml` to verify
-    `sidepull-server --version` / `--help` and `build/api-worker/build.json`
-    without invoking `python` / `importlib.metadata`.
-- **`.github/workflows/release.yml` and `.github/workflows/worker-bundles.yml`**:
-  - Replace `python3 .github/scripts/changelog_notes.py CHANGELOG.md "$VERSION"`
-    in both the `version` and `publish` jobs with
+- **Minimal CLI and server helpers (`rust/src/cli.rs`, `rust/src/server.rs`)**:
+  - Added `sidepull bundle info [--version VER] [--flavor FLAVOR] [--kind KIND]`
+    under `--features cli` (zero new crates; lean `--features cli` stays free
+    of `axum` and `hyper`) to emit compiled bundle constants (`crate_version`,
+    `macos_minimum`, `upstream_llama_revision`, `upstream_llama_tag`,
+    `tested_llama_revision`, `tested_llama_tag`) and optional release asset
+    metadata (`asset_name`, `platform`, `backend`) as JSON for workflow scripts.
+  - Enabled last-value-wins overrides (`overrides_with`) on `ServerArgs`
+    entrypoint flags (`--gpu`, `--host`, `--port`, `--model-path`) so container
+    callers can pass `--model-path /models/other.gguf` (or `--host`/`--port`)
+    after the Docker `ENTRYPOINT` defaults.
+- **`docker/Dockerfile`, `.dockerignore`, and CI Docker smoke test**:
+  - Switched `docker/Dockerfile` to a multi-stage Rust-only image: Ubuntu 24.04
+    builder with Rust `1.95.0` (matching the CUDA 13 runtime glibc 2.39) compiles
+    `sidepull` (`--profile dist --locked --features server,cli`) and
+    `sidepull-server` (with `unridden-server` symlink). The runtime stage
+    (`nvidia/cuda:13.4.1-runtime-ubuntu24.04`) installs only `libgomp1` and
+    `ca-certificates` (zero `python3`, `python3-venv`, or `pip`), replaces
+    `sidepull-api serve` with `sidepull serve`, and keeps `ARG BUNDLE`,
+    `ADD ${BUNDLE} build/api-worker/`, `VOLUME ["/models"]`,
+    `ENV UNRIDDEN_MODEL=...`, and `EXPOSE 8090`.
+  - Added `.dockerignore` excluding Python sources, caches, `pyproject.toml`,
+    `uv.lock`, and `**/*.py` so every Docker build proves it needs zero `.py`
+    files.
+  - Updated `.github/workflows/ci.yml`'s `docker` job to extract the version
+    from `Cargo.toml` with `awk` (no `python3`), verify `--help`,
+    `--model-path` command-line override, `build/api-worker/build.json`,
+    `sidepull --version`, `sidepull-server --version`, `sidepull gateway --help`,
+    and `! command -v python3` / `! command -v python`.
+- **`.github/actions/metal-bundle/action.yml` and `.github/workflows/ci.yml`**:
+  - Switched `.github/actions/metal-bundle/action.yml` to build and run the
+    Rust `sidepull` CLI (`--locked --release --features cli`) for
+    `worker build-base --metal --no-native`, `worker build --check-glimmer`,
+    `bundle pack|unpack|verify`, and `bundle info` + `jq` manifest /
+    `MACOS_MINIMUM` checks (keeping all `otool` and dry worker Metal checks
+    intact).
+  - Switched `.github/workflows/ci.yml`'s `snapshot` job to build and run
+    `sidepull worker build-base`, `sidepull worker build-snapshot`, and
+    `sidepull bundle verify` (keeping the `ldd` relocation check intact), and
+    added a lean `--features cli` build + zero-`axum`/`hyper` dependency check
+    in `Rust library and Python parity`.
+  - Preserved `python (3.12)`, `python (3.13)`, `native helper test`, the
+    Python parity step inside `Rust library and Python parity`, and the macOS
+    Python bundle `pytest` step inside `macos-metal` until Phase 7c.
+- **`.github/workflows/release.yml`**:
+  - Replaced `python3` `tomllib` in `version` with `awk`, and replaced both
+    `.github/scripts/changelog_notes.py` calls (`version` and `publish`) with
     `sidepull changelog-notes CHANGELOG.md "$VERSION"`.
-  - Replace the two `python3` JSON field reads in `sign-macos` notarization
-    (lines 237-238 reading `.id` and `.status` from `$RUNNER_TEMP/notarize.json`)
-    with `jq` (e.g. `jq -r '.id // ""'` and `jq -r '.status // ""'`).
-  - Replace the `python3` `tomllib` Cargo.toml version extraction in the
-    `version` job with a non-Python reader (such as `cargo metadata --no-deps
-    --format-version 1 | jq -r '.packages[0].version'` or `awk`).
-  - Switch the Linux `bundle` job from `uv`/`python` (`build_base_runtime.py`,
-    `unridden.api.native.build`, `unridden.api.native.snapshots.build`,
-    `unridden.api.native.bundle pack`) to `sidepull worker build-base`,
-    `sidepull worker build`, `sidepull worker build-snapshot`, and
-    `sidepull bundle pack`.
-  - Coordinate `.github/workflows/worker-bundles.yml` (the ccache bundle
-    workflow): update both `on.push.paths` and the `Name the compiler cache`
-    `sha256sum` inputs to hash the Rust builder files
-    (`rust/src/build_base.rs`, `rust/src/build_worker.rs`,
-    `unridden/api/native/patches/gemma4-layer-range.patch`) instead of
-    `scripts/unridden/build_base_runtime.py` and `unridden/api/native/build.py`,
-    and switch its base-build, worker-build, and pack steps to `sidepull`.
-- **`.github/workflows/ci.yml` and `.github/actions/metal-bundle/action.yml`**:
-  - Switch the `snapshot` job in `.github/workflows/ci.yml` and the composite
-    `.github/actions/metal-bundle/action.yml` builders from Python/uv to
-    `sidepull worker build-base`, `sidepull worker build` / `build-snapshot`,
-    and `sidepull bundle pack|unpack|verify`, replacing inline Python manifest
-    and version checks with `jq` / `sidepull`.
-  - Switch the `macos-metal` bundle test step in `.github/workflows/ci.yml`
-    from `pytest unridden/tests/test_native_*.py` to
-    `cargo +1.95.0 test --locked --features cli --test bundle_fetch --test cli_builder`.
+  - Replaced both `python3` notarization JSON reads in `sign-macos` with `jq`
+    (`jq -r '.id // empty'` and `jq -r '.status // empty'`).
+  - Switched the Linux `bundle` matrix (CPU, CUDA 12, CUDA 13 `worker` and
+    `snapshot-worker`) from `uv`/Python to Rust `1.95.0` `sidepull worker
+    build-base`, `sidepull worker build` / `build-snapshot`, and
+    `sidepull bundle pack` while preserving `CUDA_ARCHITECTURES` and all matrix
+    entries intact.
+  - Dropped `setup-uv` and `uv sync --dev` from the `metal` release job (now
+    self-contained via Rust `./.github/actions/metal-bundle`). Note: this
+    repository has no separate `.github/workflows/worker-bundles.yml` file.
 
 ### Phase 7c: Final Python retirement prerequisites and preserved boundaries
 
 Do not delete the Python distribution or scripts until Phase 7b has been
-verified green through CI and release packaging AND the downstream blocker
-below is closed:
+verified green through CI and release packaging, the downstream blocker
+below is closed, and explicit user cutover approval is given:
 
 - **Downstream blocker - [OttoOps/inspan#1499](https://github.com/OttoOps/inspan/issues/1499)**:
   Inspan `main` (`3859479`) still provisions `uv` and gates linked startup on
@@ -900,12 +921,15 @@ below is closed:
   and the native `unridden/api/native/so1_probe.cpp` probe binary. All
   Sidepull-owned import, mapping, scoring, and calibration stay in Rust
   (`sidepull bench competitor-*`).
-- **Final retirement scope (only after Phase 7b green + Inspan #1499 closed)**:
+- **Final retirement scope (only after Phase 7b green + Inspan #1499 closed + explicit user approval)**:
   Retire `pyproject.toml`, `uv.lock`, `sidepull/`, the Python modules under
   `unridden/` (preserving `unridden/api/native/` C++/CMake/patches,
   `unridden/examples/`, and `unridden/tests/test_ai_review.py` or its relocated
   home), `scripts/unridden/*.py`, `rust/tests/worker.py`,
-  `rust/tests/test_parity.py`, and `.github/scripts/changelog_notes.py`, and
+  `rust/tests/test_parity.py`, and `.github/scripts/changelog_notes.py`; switch
+  `macos-metal`'s remaining bundle test step to
+  `cargo +1.95.0 test --locked --features cli --test bundle_fetch --test cli_builder`;
+  retire the `python (3.12)`/`python (3.13)` matrix and Python parity step; and
   update `README.md` and `docs/` to point exclusively at the Rust binaries.
 
 ## Inspan transition path
