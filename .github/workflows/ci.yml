@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request replaces the run before it. Every push to main runs
+# to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   python:
     name: python (${{ matrix.python-version }})
@@ -171,8 +177,31 @@ jobs:
             ! command -v python3
             ! command -v python'
 
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      metal: ${{ steps.metal.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # A pull request runs on its merge commit, whose first parent is main.
+      - name: Can this change affect the Metal bundle?
+        id: metal
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          changed=$(.github/scripts/metal-inputs-changed.sh "$BASE" HEAD)
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
+
   macos-metal:
     name: macos-arm64 metal bundle
+    # All OttoOps repositories share about five macOS runners, so this skips a
+    # change that can't affect it (ADR 0024). It runs when "what changed" fails.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.metal != 'false' }}
     # The arm64 macOS runner is free on a public repository. It builds the
     # Metal base runtime and worker at the pinned llama.cpp release, then
     # proves the packed bundle is relocatable: it verifies after unpacking
