@@ -2425,3 +2425,36 @@ mod cli_tests {
         }
     }
 }
+
+#[test]
+fn noul_criteria_rejects_json_arrays_and_accepts_objects() {
+    use sidepull::gate::{GateQuestion, NoulCriteria};
+
+    assert!(serde_json::from_str::<NoulCriteria>("[]").is_err());
+    assert!(serde_json::from_str::<NoulCriteria>(r#"["yes","no"]"#).is_err());
+    assert!(serde_json::from_str::<NoulCriteria>("{}").is_ok());
+    assert!(
+        serde_json::from_str::<GateQuestion>(
+            r#"{"type":"noul","instructions":"ok?","criteria":[]}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<GateQuestion>(
+            r#"{"type":"noul","instructions":"ok?","criteria":["yes","no"]}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<GateQuestion>(
+            r#"{"type":"noul","instructions":"ok?","criteria":{"true":"yes","false":"no"}}"#
+        )
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_str::<GateQuestion>(
+            r#"{"type":"noul","instructions":"ok?","criteria":null}"#
+        )
+        .is_ok()
+    );
+}

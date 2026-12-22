@@ -27,7 +27,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (merged via PR #94 (`500f8ae`) in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
 | Snapshot steering, offline comparators, qualification & research CLIs (`snapshots::steering`, `compare_*`, `train_tuned_lens`, `steer_guardrail`, `qualify_snapshots`, `run_usecase_suites`) | Rust (merged via PR #98 (`8dfbb70`); `steering`, `compare`, and offline `research` in default crate, HTTP `steer-guardrail` behind `server`, CLIs behind `cli`/`server,cli`) | `rust/src/snapshots/steering.rs`, `rust/src/compare.rs`, `rust/src/research.rs`, `rust/src/cli.rs`, `rust/tests/research_tools.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5b) |
 | Benchmark drivers, Tetris simulator & competitor adapters (`bench_snapshots`, `bench_harness`, `benchmark_micro_deliberation`, `play_tetris`, `competitor-kev`, `competitor-laya-import`, `competitor-so1-import`) | Rust (merged via PR #101 (`ec201e5`) + SO1 follow-up PR #103 (`fec9cb8`); offline `bench`, `competitors`, & `tetris` in default crate, HTTP `bench harness`, `bench competitor-kev` live HTTP, & `play-tetris` behind `server`, CLIs behind `cli`/`server,cli`; only external third-party Python inference runtimes remain outside Rust) | `rust/src/bench.rs`, `rust/src/competitors.rs`, `rust/src/tetris.rs`, `rust/src/cli.rs`, `rust/tests/benchmarks.rs`, `rust/tests/competitors.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5c+5d, closed) |
-| Contract and regression test suites (Python-free Rust suite + remaining Python parity gaps) | Phase 6a merged via PR #105 (`536e9a2`, with HeyDeer High security fix verified & resolved); Phase 6b in Rust (`parity_server.rs`, `api_contracts.rs`, pure-Rust stateful snapshot & v1 contract fixture modes); Phase 6c (`/v2` snapshots suite + edge-case audit) pending | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/parity_server.rs`, `rust/tests/api_contracts.rs`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a merged, Phase 6b in progress, Phase 6c planned) |
+| Contract and regression test suites (Python-free Rust suite + full Python coverage audit) | Rust (Phase 6a merged via PR #105 (`536e9a2`); Phase 6b merged via PR #107 (`bffb942`); Phase 6c closing `#85` with `/v2` snapshots suite, 422 field-precision fixes, store/serde guards, and full 509-case coverage map; 22 ADR 0020 `test_ai_review.py` tests stay in Python) | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/parity_server.rs`, `rust/tests/api_contracts.rs`, `rust/tests/snapshots_contracts.rs`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a+6b merged, Phase 6c closing `#85`) |
 | Packaging, Docker, CI/release cutover, Python retirement | Python/hybrid (final phase) | `pyproject.toml`, `docker/Dockerfile`, `.github/workflows/` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7) |
 
 ### Cargo feature gating
@@ -683,11 +683,96 @@ suites to 100% Python-free Rust integration tests (zero new crates,
     explicitly require a JSON object before `serde_json::from_value`, preventing
     `serde`'s derived `#[serde(default)]` sequence visitor from silently
     accepting JSON arrays (`[]`) and launching a worker before schema refusal.
-- **Next under `#85` (Phase 6c)**:
-  - Port the `/v2` snapshots contract and store suites (`unridden/tests/test_snapshots_*.py`,
-    123+ cases across `app`, `backend`, `compiler`, `full_profile`,
-    `native_shapes`, `schema`, `store`) plus a final edge-case audit across the
-    remaining Python test modules before Phase 7 (`#86`) Python retirement.
+- **Phase 6b merged via PR #107 (`bffb942`)**, including the `BucketCalibration` non-object serde guard fix.
+
+## Phase 6c: `/v2` snapshots contracts, 422 field precision, serde guards, and coverage audit
+
+Closing slice of [#85](https://github.com/OttoOps/sidepull/issues/85) porting the
+`/v2` snapshots contract, backend, compiler, full-profile, schema, native-shape,
+durable-store, steering, and deliberation suites to 100% Python-free Rust (zero
+new crates, `Cargo.lock` untouched):
+
+- **Pure-Rust `/v2` snapshots contract suite (`rust/tests/snapshots_contracts.rs`, `required-features = ["server"]`) & unit tests (`rust/src/snapshots/store.rs`)**:
+  - Covers all 131 collected pytest cases across the 9 `unridden/tests/test_snapshots_*.py`
+    files (`app`, `backend`, `compiler`, `full_profile`, `native_shapes`,
+    `schema`, `store`, plus HTTP/service-level cases from `deliberation` and
+    `steering`), reusing `rust/tests/support/mod.rs` and backward-compatible
+    optional extensions to `sidepull-fixture-worker` `"parity"` mode.
+  - Verifies durable store invariants both at unit level and end-to-end against
+    a real worker: `0o700` snapshot directory and `0o600` `manifest.json`
+    permissions, unsafe snapshot ID and native filename rejection (`../escape`
+    leaving zero leftover staging files), relative `store_root` canonicalization,
+    LRU eviction, refcount protection (`409 snapshot_in_use`), `507 snapshot_store_full`,
+    restored child lower-cache accounting, disk parent spilling after shared
+    child spill, TTL expiry for memory and disk snapshots, restart persistence
+    and durable promotion memoization, and tampered manifest / corrupted blob
+    restore rejection.
+- **Contract, permission, and 422 field-precision fixes**:
+  - **`/v2` 422 field precision (`rust/src/snapshots/mod.rs`, `rust/src/snapshots/state.rs`)**:
+    element-level invalid checkpoints report `body.checkpoints.0` /
+    `body.checkpoints.1`, unsupported state-eval exports report
+    `body.readout.export.0` / `.1`, and steering vector field errors report
+    `body.steering.vector.dtype` / `.byte_order` / `.shape` / `.base64` while
+    preserving aggregate field names (`body.checkpoints`, `body.readout.export`,
+    `body.readout`, `body.steering.vector`) for aggregate/cross-field violations.
+  - **Preserved stronger control-token refusals**: Rust continues to reject chat
+    control tokens (`<|turn>`, `<|thought>`, `<|channel>`, `<turn|>`) in `/v2`
+    context state, prompt input, state-evaluation prompts, and rider prompts
+    with `422 unsupported_content` on both `split18-30-v1` and `full-v1`.
+  - **Durable store hardening (`rust/src/snapshots/store.rs`)**:
+    `manifest.json` is created with `0o600` permissions on Unix
+    (`OpenOptionsExt::mode(0o600)`), `Store::register` enforces safe unique
+    snapshot IDs, `Store::restore` returns the updated resident `Record`, and
+    `Snapshots::worker_pid()` exposes the owned child PID for reaping tests.
+  - **Serde object-vs-array shape guards**: closed remaining JSON-array
+    acceptance holes across `Store::open` (`manifest.json`), `SteeringVector` /
+    `H18Steering` / `VectorArtifact` (`snapshots/steering.rs`),
+    `TunedLensGateConfig` / `LensQualityThresholds` / `TunedLensArtifact`
+    (`snapshots/lens.rs`), `DeliberationConfig` / `DeliberationResult`
+    (`snapshots/deliberation.rs`), `NoulCriteria` (`gate.rs`), `Engine::pass`
+    worker question rows (`lib.rs`), `SemIfOption` (`semif.rs`), and
+    `So1Decision` / `So1Call` (`competitors.rs`).
+- **Non-snapshot coverage gap audit**: added regression coverage for
+  `.github/workflows/release.yml` CUDA architectures (`cli_builder.rs`),
+  automatic gateway profile-identity scope rebuild (`harness.rs`), and
+  use-case suite pre-worker validation + wrong-answer failure reporting
+  (`research_tools.rs`).
+
+### Phase 6c Python-to-Rust test coverage map (509 collected pytest cases)
+
+| Python test file | Pytest cases | Rust test location | Status / notes |
+| --- | ---: | --- | --- |
+| `rust/tests/test_parity.py` | 21 | `rust/tests/parity_server.rs` | Ported (plus `unridden-server` alias) |
+| `unridden/tests/test_api_app.py` | 20 | `rust/tests/api_contracts.rs` | Ported |
+| `unridden/tests/test_api_contract.py` | 19 | `rust/tests/api_contracts.rs` | Ported |
+| `unridden/tests/test_api_native_backend.py` | 24 | `rust/tests/api_contracts.rs` | Ported |
+| `unridden/tests/test_worker_logging.py` | 5 | `rust/tests/api_contracts.rs` | Ported |
+| `unridden/tests/test_sidepull.py` | 3 | `rust/tests/api_contracts.rs` | Ported |
+| `unridden/tests/test_api_cli_semif.py` | 5 | `rust/tests/cli_builder.rs` | Ported |
+| `unridden/tests/test_calibration.py` | 12 | `rust/tests/gate.rs`, `rust/tests/api_contracts.rs` | Ported |
+| `unridden/tests/test_gate.py` | 14 | `rust/tests/gate.rs` | Ported |
+| `unridden/tests/test_harness.py` | 36 | `rust/tests/harness.rs` | Ported |
+| `unridden/tests/test_harness_automatic.py` | 10 | `rust/tests/harness.rs` | Ported |
+| `unridden/tests/test_harness_orchestration.py` | 13 | `rust/tests/harness.rs` | Ported |
+| `unridden/tests/test_native_build.py` | 23 | `rust/tests/cli_builder.rs` | Ported (incl. release workflow CUDA arch check) |
+| `unridden/tests/test_native_bundle.py` | 29 | `rust/tests/bundle_fetch.rs` | Ported |
+| `unridden/tests/test_native_fetch.py` | 49 | `rust/tests/bundle_fetch.rs` | Ported |
+| `unridden/tests/test_play_tetris.py` | 20 | `rust/tests/benchmarks.rs` | Ported |
+| `unridden/tests/test_play_tetris_gateway.py` | 6 | `rust/tests/benchmarks.rs` | Ported |
+| `unridden/tests/test_tetris_information.py` | 20 | `rust/tests/benchmarks.rs` | Ported |
+| `unridden/tests/test_tuned_lens.py` | 10 | `rust/tests/snapshots_research.rs`, `rust/tests/research_tools.rs` | Ported (served `/v2` intentionally refuses block-18 early readout per AGENTS.md) |
+| `unridden/tests/test_usecase_runner.py` | 17 | `rust/tests/research_tools.rs` | Ported |
+| `unridden/tests/test_snapshots_app.py` | 24 | `rust/tests/snapshots_contracts.rs` | Ported |
+| `unridden/tests/test_snapshots_backend.py` | 11 | `rust/tests/snapshots_contracts.rs` | Ported |
+| `unridden/tests/test_snapshots_compiler.py` | 9 | `rust/tests/snapshots_contracts.rs` | Ported |
+| `unridden/tests/test_snapshots_deliberation.py` | 8 | `rust/tests/snapshots_research.rs`, `rust/tests/snapshots_contracts.rs` | Ported (incl. live `FollowupUnsupported` fallback) |
+| `unridden/tests/test_snapshots_full_profile.py` | 13 | `rust/tests/snapshots_contracts.rs` | Ported |
+| `unridden/tests/test_snapshots_native_shapes.py` | 9 | `rust/tests/snapshots_contracts.rs` | Ported |
+| `unridden/tests/test_snapshots_schema.py` | 12 | `rust/tests/snapshots_contracts.rs` | Ported |
+| `unridden/tests/test_snapshots_steering.py` | 27 | `rust/tests/research_tools.rs`, `rust/tests/snapshots_contracts.rs` | Ported |
+| `unridden/tests/test_snapshots_store.py` | 18 | `rust/src/snapshots/store.rs`, `rust/tests/snapshots_contracts.rs` | Ported (unit + worker-backed) |
+| `unridden/tests/test_ai_review.py` | 22 | Stays in Python (ADR 0020) | CI PR AI-review gate helper tests; out of Rust migration scope |
+| **Total** | **509** | **487 ported to Rust + 22 ADR 0020 Python** | **100% accounted for** |
 
 ## Inspan transition path
 

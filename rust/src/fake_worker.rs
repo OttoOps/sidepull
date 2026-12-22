@@ -610,6 +610,24 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
             "wrong-qid" => {
                 q_rows[0]["id"] = json!("wrong");
             }
+            "array-question-row" => {
+                let row = q_rows[0].clone();
+                q_rows[0] = json!([
+                    row["id"],
+                    row["label_logits"],
+                    row["label_token_ids"],
+                    row["allowed_label_mass"],
+                    row["full_vocabulary_argmax"],
+                    row["prompt_sha256"],
+                    row["prompt_tokens"],
+                    row["processed_tokens"],
+                    row["reused_tokens"],
+                    row["cache_cleared"],
+                    row["evaluation_mode"],
+                    row["batch_sequences"],
+                    row["timing_ms"],
+                ]);
+            }
             "empty-questions" => {
                 q_rows.clear();
             }

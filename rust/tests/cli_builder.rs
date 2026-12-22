@@ -2238,3 +2238,44 @@ fn sidepull_cli_help_smoke_all_subcommands() {
         }
     }
 }
+
+#[test]
+fn semif_rejects_positional_array_options_and_release_workflow_pins_cuda_archs() {
+    // SemIf options must be JSON objects, never positional arrays
+    let bad_row = json!({
+        "id": "q",
+        "state": "x",
+        "question": "pick",
+        "options": [["a", "first"], ["b", "second"]],
+    });
+    assert!(import_semif_row(&bad_row).is_err());
+
+    // Mirrors `test_native_build.py::test_release_workflow_sets_cuda_architectures`
+    let workflow_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml");
+    let workflow = fs::read_to_string(&workflow_path).expect("read release.yml");
+    let setting = format!("  CUDA_ARCHITECTURES: \"{RELEASE_CUDA_ARCHITECTURES}\"");
+    assert!(
+        workflow.lines().any(|l| l == setting),
+        "release.yml missing {setting}"
+    );
+    let (_, after_bundle) = workflow
+        .split_once("\n  bundle:\n")
+        .expect("bundle job in release.yml");
+    let (bundle, _) = after_bundle
+        .split_once("\n  metal:\n")
+        .expect("metal job in release.yml");
+    for kind in ["worker", "snapshot-worker"] {
+        for flavor in ["cuda12", "cuda13"] {
+            let needle = format!("- kind: {kind}\n");
+            assert!(bundle.contains(&needle), "missing {kind} in bundle matrix");
+            assert!(
+                bundle.contains(&format!("flavor: {flavor}")),
+                "missing {flavor} in bundle matrix"
+            );
+        }
+    }
+    assert!(
+        bundle.contains("args+=(--cuda --cuda-architectures \"${CUDA_ARCHITECTURES}\")"),
+        "release.yml bundle job must forward CUDA_ARCHITECTURES"
+    );
+}

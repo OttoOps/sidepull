@@ -2828,3 +2828,88 @@ async fn served_snapshots_refuses_early_readout_and_supports_deliberation_trait(
 
     snapshots.close().await;
 }
+
+#[test]
+fn serde_object_guards_reject_json_arrays_in_lens_and_deliberation() {
+    use sidepull::snapshots::lens::LensQualityThresholds;
+
+    // All-default structs must reject `[]` and positional arrays
+    assert!(serde_json::from_str::<TunedLensGateConfig>("[]").is_err());
+    assert!(serde_json::from_str::<TunedLensGateConfig>("[0.5, 0.2]").is_err());
+    assert!(serde_json::from_str::<LensQualityThresholds>("[]").is_err());
+    assert!(serde_json::from_str::<LensQualityThresholds>("[0.8, 0.2, 0.9, 0.3]").is_err());
+    assert!(serde_json::from_str::<TunedLensGateConfig>("{}").is_ok());
+    assert!(serde_json::from_str::<LensQualityThresholds>("{}").is_ok());
+
+    // Build a valid TunedLensArtifact JSON object, then corrupt nested fields into arrays
+    let data = analytic_lens_dataset(24, 6, 3);
+    let mut cfg = FitTunedLensConfig::new("a".repeat(64), vec![10, 11, 12]);
+    cfg.output_norm_weight = Some(&data.true_norm);
+    cfg.unembed_weight = Some(&data.true_unembed);
+    cfg.ridge_alpha = 0.5;
+    let artifact = fit_tuned_lens(
+        &data.h18[..18],
+        &data.h30[..18],
+        &data.h18[18..],
+        &data.h30[18..],
+        &data.logits[18..],
+        &cfg,
+    )
+    .unwrap();
+    let valid_json: Value = serde_json::from_str(&artifact.to_json_pretty().unwrap()).unwrap();
+    assert!(TunedLensArtifact::from_json_str(&valid_json.to_string()).is_ok());
+    assert!(TunedLensArtifact::from_json_str("[]").is_err());
+
+    let mut bad_gate = valid_json.clone();
+    bad_gate["gate"] = json!([]);
+    assert!(TunedLensArtifact::from_json_str(&bad_gate.to_string()).is_err());
+
+    let mut bad_w = valid_json.clone();
+    bad_w["w"] = json!([
+        "f32",
+        "little",
+        valid_json["w"]["shape"],
+        valid_json["w"]["base64"]
+    ]);
+    assert!(TunedLensArtifact::from_json_str(&bad_w.to_string()).is_err());
+
+    let mut bad_rg = valid_json.clone();
+    bad_rg["release_gates"] = json!([6, 1.0, 0.0, 1.0, 1.0, 1.0, true]);
+    assert!(TunedLensArtifact::from_json_str(&bad_rg.to_string()).is_err());
+
+    // DeliberationConfig & DeliberationResult reject positional arrays
+    assert!(DeliberationConfig::from_json_str("[]").is_err());
+    assert!(DeliberationConfig::from_json_str(r#"["snap_a", 30]"#).is_err());
+    assert!(
+        DeliberationConfig::from_json_str(
+            r#"{"context_snapshot_id":"snap_a","readout_blocks":30}"#
+        )
+        .is_ok()
+    );
+    assert!(DeliberationResult::from_json_str("[]").is_err());
+    assert!(
+        DeliberationResult::from_json_str(
+            &json!({
+                "response": {
+                    "model": GEMMA,
+                    "answers": {},
+                    "usage": [10, 0],
+                    "snapshot_usage": {
+                        "requested_parent": "s",
+                        "effective_parent": "s",
+                        "promotion": "none",
+                        "profile": "split18-30-v1",
+                        "suffix_tokens": {"q": 1},
+                        "block_tokens": {"lower": 1, "upper": 1},
+                        "reused_prefix_tokens": 1,
+                        "restored_bytes": 0,
+                        "timing": {"restore_ms": 0.0, "promotion_ms": 0.0, "inference_ms": 1.0}
+                    }
+                },
+                "deliberation": ["single_pass", null, false, []]
+            })
+            .to_string()
+        )
+        .is_err()
+    );
+}

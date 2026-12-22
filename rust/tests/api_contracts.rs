@@ -2357,3 +2357,18 @@ async fn http_calibration_custom_gate_thresholds_and_gate_without_table_refusal(
 
     engine.close().await;
 }
+
+#[tokio::test]
+async fn contract_serde_rejects_positional_array_worker_question_row() {
+    let mut model = deterministic_model(GEMMA);
+    model["fail_mode"] = json!("array-question-row");
+    let fx = build_v1_fixture(model, TESTED_LLAMA_REVISION, 2, false);
+    let engine = Engine::start(fx.config).await.unwrap();
+    let err = engine
+        .decide(sample_request(), Options::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 500);
+    assert_eq!(err.code, "internal_error");
+    engine.close().await;
+}
