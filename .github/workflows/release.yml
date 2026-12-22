@@ -124,20 +124,41 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.95.0 --profile minimal --target "$TARGET"
-      - run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server --bin sidepull-server
-      - name: The binary runs and reports the version
-        run: test "$("target/$TARGET/dist/sidepull-server" --version)" = "sidepull-server $VERSION"
+      - run: cargo +1.95.0 build --profile dist --locked --target "$TARGET" --features server,cli --bin sidepull --bin sidepull-server
+      - name: The binaries run and report the version
+        run: |
+          test "$("target/$TARGET/dist/sidepull-server" --version)" = "sidepull-server $VERSION"
+          test "$("target/$TARGET/dist/sidepull" --version)" = "sidepull $VERSION"
+          "target/$TARGET/dist/sidepull" gateway --help >/dev/null
+          "target/$TARGET/dist/sidepull" serve --help >/dev/null
+          "target/$TARGET/dist/sidepull" bundle info --version "$VERSION" >/dev/null
       - name: macOS signing happens on tags
         if: runner.os == 'macOS' && github.event_name == 'pull_request'
-        run: echo "::notice title=macOS signing skipped::$ARCHIVE holds an unsigned binary. The sign-macos job signs and notarizes it on v* tags only, in the release environment."
+        run: echo "::notice title=macOS signing skipped::$ARCHIVE holds unsigned binaries. The sign-macos job signs and notarizes them on v* tags only, in the release environment."
       - name: Package
         env:
           COPYFILE_DISABLE: "1"
         run: |
           mkdir -p "dist/$ARCHIVE"
-          cp "target/$TARGET/dist/sidepull-server" README.md LICENSE NOTICE CHANGELOG.md "dist/$ARCHIVE/"
+          cp "target/$TARGET/dist/sidepull" "target/$TARGET/dist/sidepull-server" README.md LICENSE NOTICE CHANGELOG.md "dist/$ARCHIVE/"
           ln -s sidepull-server "dist/$ARCHIVE/unridden-server"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
+      - name: Verify the extracted archive
+        run: |
+          verify_dir="$RUNNER_TEMP/verify-$ARCHIVE"
+          rm -rf "$verify_dir"
+          mkdir -p "$verify_dir"
+          tar -C "$verify_dir" -xzf "dist/$ARCHIVE.tar.gz"
+          extracted="$verify_dir/$ARCHIVE"
+          test -L "$extracted/unridden-server"
+          test "$(readlink "$extracted/unridden-server")" = "sidepull-server"
+          test "$("$extracted/sidepull-server" --version)" = "sidepull-server $VERSION"
+          test "$("$extracted/unridden-server" --version)" = "sidepull-server $VERSION"
+          test "$("$extracted/sidepull" --version)" = "sidepull $VERSION"
+          "$extracted/sidepull" gateway --help >/dev/null
+          "$extracted/sidepull" serve --help >/dev/null
+          "$extracted/sidepull" bundle info --version "$VERSION" >/dev/null
+          rm -rf "$verify_dir"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ (runner.os == 'macOS' && github.event_name != 'pull_request') && 'unsigned-' || '' }}server-${{ matrix.target }}
@@ -169,7 +190,7 @@ jobs:
         run: |
           tar -xzf "$ARCHIVE.tar.gz"
           rm "$ARCHIVE.tar.gz"
-          echo "BIN=$PWD/$ARCHIVE/sidepull-server" >> "$GITHUB_ENV"
+          echo "ARCHIVE_DIR=$PWD/$ARCHIVE" >> "$GITHUB_ENV"
           echo "KEYCHAIN=$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
       - name: Check for the macOS signing secrets
         env:
@@ -225,15 +246,18 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          codesign --force --timestamp --options runtime \
-            --identifier com.ottoops.sidepull-server \
-            --keychain "$KEYCHAIN" --sign "$IDENTITY" "$BIN"
-          codesign --verify --strict --verbose=2 "$BIN"
-          details=$(codesign --display --verbose=2 "$BIN" 2>&1)
-          echo "$details"
-          grep -q '^Authority=Developer ID Application: ' <<< "$details"
-          grep -qx "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details"
-          grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(runtime\)' <<< "$details"
+          for name in sidepull-server sidepull; do
+            bin="$ARCHIVE_DIR/$name"
+            codesign --force --timestamp --options runtime \
+              --identifier "com.ottoops.$name" \
+              --keychain "$KEYCHAIN" --sign "$IDENTITY" "$bin"
+            codesign --verify --strict --verbose=2 "$bin"
+            details=$(codesign --display --verbose=2 "$bin" 2>&1)
+            echo "$details"
+            grep -q '^Authority=Developer ID Application: ' <<< "$details"
+            grep -qx "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details"
+            grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(runtime\)' <<< "$details"
+          done
       - name: Notarize
         env:
           APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
@@ -241,50 +265,71 @@ jobs:
           APPSTORE_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
         run: |
           key="$RUNNER_TEMP/AuthKey_$APPSTORE_KEY_ID.p8"
-          zip="$RUNNER_TEMP/$ARCHIVE-notarize.zip"
           (umask 077 && printf '%s\n' "$APPSTORE_PRIVATE_KEY" > "$key")
-          ditto -c -k --keepParent "$BIN" "$zip"
-          set +e
-          xcrun notarytool submit "$zip" --key "$key" --key-id "$APPSTORE_KEY_ID" \
-            --issuer "$APPSTORE_ISSUER_ID" --wait --timeout 30m --output-format json \
-            > "$RUNNER_TEMP/notarize.json"
-          rc=$?
-          set -e
-          cat "$RUNNER_TEMP/notarize.json"
-          id=$(jq -r '.id // empty' "$RUNNER_TEMP/notarize.json" 2>/dev/null || true)
-          status=$(jq -r '.status // empty' "$RUNNER_TEMP/notarize.json" 2>/dev/null || true)
-          if [ -n "$id" ]; then
-            xcrun notarytool log "$id" --key "$key" --key-id "$APPSTORE_KEY_ID" \
-              --issuer "$APPSTORE_ISSUER_ID" || true
-          fi
-          rm -f "$key" "$zip"
-          if [ "$rc" -ne 0 ] || [ "$status" != Accepted ]; then
-            echo "::error::notarization of $BIN ended with status '${status:-unknown}' (notarytool exit $rc)"
-            exit 1
-          fi
-          echo "Notarization $id: Accepted"
-      - name: Gatekeeper accepts the notarized binary
-        run: |
-          for attempt in $(seq 10); do
-            if spctl --assess --type open --context context:primary-signature --ignore-cache --no-cache \
-                --verbose=2 "$BIN" 2> "$RUNNER_TEMP/spctl.txt" \
-              && grep -q 'source=Notarized Developer ID' "$RUNNER_TEMP/spctl.txt"; then
-              cat "$RUNNER_TEMP/spctl.txt"
-              exit 0
+          for name in sidepull-server sidepull; do
+            bin="$ARCHIVE_DIR/$name"
+            zip="$RUNNER_TEMP/$ARCHIVE-$name-notarize.zip"
+            notarize_json="$RUNNER_TEMP/notarize-$name.json"
+            ditto -c -k --keepParent "$bin" "$zip"
+            set +e
+            xcrun notarytool submit "$zip" --key "$key" --key-id "$APPSTORE_KEY_ID" \
+              --issuer "$APPSTORE_ISSUER_ID" --wait --timeout 30m --output-format json \
+              > "$notarize_json"
+            rc=$?
+            set -e
+            cat "$notarize_json"
+            id=$(jq -r '.id // empty' "$notarize_json" 2>/dev/null || true)
+            status=$(jq -r '.status // empty' "$notarize_json" 2>/dev/null || true)
+            if [ -n "$id" ]; then
+              xcrun notarytool log "$id" --key "$key" --key-id "$APPSTORE_KEY_ID" \
+                --issuer "$APPSTORE_ISSUER_ID" || true
             fi
-            cat "$RUNNER_TEMP/spctl.txt"
-            echo "attempt $attempt: the notarization ticket is not visible to Gatekeeper yet"
-            sleep 15
+            rm -f "$zip"
+            if [ "$rc" -ne 0 ] || [ "$status" != Accepted ]; then
+              rm -f "$key"
+              echo "::error::notarization of $bin ended with status '${status:-unknown}' (notarytool exit $rc)"
+              exit 1
+            fi
+            echo "Notarization $name $id: Accepted"
           done
-          exit 1
-      - name: A quarantined copy runs
+          rm -f "$key"
+      - name: Gatekeeper accepts the notarized binaries
         run: |
-          copy="$RUNNER_TEMP/quarantined/sidepull-server"
-          mkdir -p "$(dirname "$copy")"
-          cp "$BIN" "$copy"
-          xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$copy"
-          got=$(perl -e 'alarm 60; exec @ARGV' "$copy" --version)
-          test "$got" = "sidepull-server $VERSION"
+          for name in sidepull-server sidepull; do
+            bin="$ARCHIVE_DIR/$name"
+            accepted=0
+            for attempt in $(seq 10); do
+              if spctl --assess --type open --context context:primary-signature --ignore-cache --no-cache \
+                  --verbose=2 "$bin" 2> "$RUNNER_TEMP/spctl-$name.txt" \
+                && grep -q 'source=Notarized Developer ID' "$RUNNER_TEMP/spctl-$name.txt"; then
+                cat "$RUNNER_TEMP/spctl-$name.txt"
+                accepted=1
+                break
+              fi
+              cat "$RUNNER_TEMP/spctl-$name.txt"
+              echo "attempt $attempt: the notarization ticket for $name is not visible to Gatekeeper yet"
+              sleep 15
+            done
+            if [ "$accepted" -ne 1 ]; then
+              exit 1
+            fi
+          done
+      - name: Quarantined copies run
+        run: |
+          stamp=$(printf %x "$(date +%s)")
+          qdir="$RUNNER_TEMP/quarantined"
+          rm -rf "$qdir"
+          mkdir -p "$qdir"
+          for name in sidepull-server sidepull; do
+            copy="$qdir/$name"
+            cp "$ARCHIVE_DIR/$name" "$copy"
+            xattr -w com.apple.quarantine "0081;$stamp;Safari;" "$copy"
+            got=$(perl -e 'alarm 60; exec @ARGV' "$copy" --version)
+            test "$got" = "$name $VERSION"
+          done
+          perl -e 'alarm 60; exec @ARGV' "$qdir/sidepull" gateway --help >/dev/null
+          perl -e 'alarm 60; exec @ARGV' "$qdir/sidepull" serve --help >/dev/null
+          perl -e 'alarm 60; exec @ARGV' "$qdir/sidepull" bundle info --version "$VERSION" >/dev/null
       - name: Delete the temporary keychain
         if: always()
         run: |
@@ -292,11 +337,27 @@ jobs:
           if [ -e "$KEYCHAIN" ]; then
             security delete-keychain "$KEYCHAIN"
           fi
-      - name: Repackage the signed binary
+      - name: Repackage the signed binaries
         working-directory: dist
         env:
           COPYFILE_DISABLE: "1"
         run: tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
+      - name: Verify the extracted signed archive
+        run: |
+          verify_dir="$RUNNER_TEMP/verify-signed-$ARCHIVE"
+          rm -rf "$verify_dir"
+          mkdir -p "$verify_dir"
+          tar -C "$verify_dir" -xzf "dist/$ARCHIVE.tar.gz"
+          extracted="$verify_dir/$ARCHIVE"
+          test -L "$extracted/unridden-server"
+          test "$(readlink "$extracted/unridden-server")" = "sidepull-server"
+          test "$("$extracted/sidepull-server" --version)" = "sidepull-server $VERSION"
+          test "$("$extracted/unridden-server" --version)" = "sidepull-server $VERSION"
+          test "$("$extracted/sidepull" --version)" = "sidepull $VERSION"
+          "$extracted/sidepull" gateway --help >/dev/null
+          "$extracted/sidepull" serve --help >/dev/null
+          "$extracted/sidepull" bundle info --version "$VERSION" >/dev/null
+          rm -rf "$verify_dir"
       - uses: actions/upload-artifact@v7
         with:
           name: server-${{ matrix.target }}
