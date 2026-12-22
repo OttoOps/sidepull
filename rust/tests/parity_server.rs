@@ -944,11 +944,24 @@ async fn parity_gateway_full_lifecycle() {
 // 9-10. test_steering_and_bounds (split18-30-v1 & full-v1)
 // ---------------------------------------------------------------------------
 
-async fn run_steering_and_bounds(profile: &str, depth: u64, width: usize) {
+async fn run_steering_and_bounds(profile: &str, depth: u64, width: usize, perturb_steering: bool) {
     let dir = tempdir().unwrap();
+    let model_cfg = if perturb_steering {
+        Some(
+            json!({
+                "mode": "parity",
+                "profile": profile,
+                "perturb_steering": true,
+            })
+            .to_string(),
+        )
+    } else {
+        None
+    };
     let (_guard, sock) = start_server(
         dir.path(),
         ServerOpts {
+            model: model_cfg.as_deref().unwrap_or(GEMMA),
             profile: Some(profile),
             ..Default::default()
         },
@@ -1025,11 +1038,19 @@ async fn run_steering_and_bounds(profile: &str, depth: u64, width: usize) {
     let a2 = r2.json()["answers"].clone();
     assert_eq!(a0, a2, "parent snapshot must stay unmutated after steering");
     if depth == 30 {
-        assert_ne!(
-            r1.json()["answers"],
-            a0,
-            "steered branch should reflect applied alpha"
-        );
+        if perturb_steering {
+            assert_ne!(
+                r1.json()["answers"],
+                a0,
+                "opt-in perturbed steering branch should reflect applied alpha"
+            );
+        } else {
+            assert_eq!(
+                r1.json()["answers"],
+                a0,
+                "default parity fixture records steering without altering logits"
+            );
+        }
         assert_eq!(r3.json()["error"]["code"], "budget_error");
     } else {
         assert_eq!(r1.json()["error"]["code"], "capability_unavailable");
@@ -1039,12 +1060,17 @@ async fn run_steering_and_bounds(profile: &str, depth: u64, width: usize) {
 
 #[tokio::test]
 async fn parity_steering_and_bounds_split18_30() {
-    run_steering_and_bounds("split18-30-v1", 30, 2816).await;
+    run_steering_and_bounds("split18-30-v1", 30, 2816, false).await;
+}
+
+#[tokio::test]
+async fn parity_steering_and_bounds_split18_30_perturbed() {
+    run_steering_and_bounds("split18-30-v1", 30, 2816, true).await;
 }
 
 #[tokio::test]
 async fn parity_steering_and_bounds_full_v1() {
-    run_steering_and_bounds("full-v1", 42, 2560).await;
+    run_steering_and_bounds("full-v1", 42, 2560, false).await;
 }
 
 // ---------------------------------------------------------------------------

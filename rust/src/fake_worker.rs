@@ -284,7 +284,6 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
 
-    write_json_line(&mut out, &Value::Object(hello)).map_err(|err| err.to_string())?;
     if let Some(ref msg) = cfg.stderr_hello {
         let _ = writeln!(io::stderr(), "{msg}");
         let _ = io::stderr().flush();
@@ -302,6 +301,7 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
             }),
         )?;
     }
+    write_json_line(&mut out, &Value::Object(hello)).map_err(|err| err.to_string())?;
 
     let mut resident: Option<(Option<String>, Vec<u8>)> = None;
     let mut line = String::new();
