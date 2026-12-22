@@ -19,64 +19,95 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Build sidepull CLI
+      id: cli
+      shell: bash
+      run: |
+        if ! rustup run 1.95.0 rustc --version >/dev/null 2>&1; then
+          rustup toolchain install 1.95.0 --profile minimal
+        fi
+        cargo +1.95.0 build --locked --release --features cli --bin sidepull
+        echo "bin=$PWD/target/release/sidepull" >> "$GITHUB_OUTPUT"
+
     - name: Build the llama.cpp base runtime with Metal
       shell: bash
+      env:
+        SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
       run: >-
-        uv run --no-sync python scripts/unridden/build_base_runtime.py
+        "$SIDEPULL_BIN" worker build-base
         --out build/llama-base --metal --no-native
 
     # The worker build runs ctest, which is the worker-utils test again, this
     # time through the CMake project linked against the Metal base.
     - name: Build the worker bundle
       shell: bash
+      env:
+        SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
       run: >-
-        uv run --no-sync python -m unridden.api.native.build
+        "$SIDEPULL_BIN" worker build
         --base build/llama-base --output build/api-worker --check-glimmer
 
     - name: Pack the bundle
       id: pack
       shell: bash
       env:
+        SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
         VERSION: ${{ inputs.version }}
       run: |
-        name="$(uv run --no-sync python -c 'import os; from unridden.api.native.bundle import asset_name; print(asset_name(os.environ["VERSION"], "metal"))')"
-        uv run --no-sync python -m unridden.api.native.bundle pack \
+        name="$("$SIDEPULL_BIN" bundle info --version "$VERSION" --flavor metal | jq -r '.asset_name')"
+        test -n "${name}"
+        "$SIDEPULL_BIN" bundle pack \
           --directory build/api-worker --output "dist/${name}"
         echo "name=${name}" >> "$GITHUB_OUTPUT"
 
     - name: Unpack elsewhere and verify
       id: relocate
       shell: bash
+      env:
+        SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
+        PACK_NAME: ${{ steps.pack.outputs.name }}
       run: |
         relocated="${RUNNER_TEMP}/relocated/api-worker"
-        uv run --no-sync python -m unridden.api.native.bundle unpack \
-          --archive "dist/${{ steps.pack.outputs.name }}" --output "${relocated}"
+        "$SIDEPULL_BIN" bundle unpack \
+          --archive "dist/${PACK_NAME}" --output "${relocated}"
         # Nothing the libraries' stale build-tree run paths point at survives.
         rm -rf build
-        uv run --no-sync python -m unridden.api.native.bundle verify \
+        "$SIDEPULL_BIN" bundle verify \
           --directory "${relocated}"
-        uv run --no-sync python - "${relocated}/build.json" <<'PY'
-        import json, sys
-        from unridden.api.native.build import UPSTREAM_LLAMA_REVISION
-        from unridden.api.native.bundle import MACOS_MINIMUM
-        manifest = json.load(open(sys.argv[1]))
-        assert manifest["platform"] == "macos-arm64", manifest["platform"]
-        assert manifest["backend"] == "metal", manifest["backend"]
-        assert manifest["macos_deployment_target"] == MACOS_MINIMUM, manifest
-        assert manifest["llama_revision"] == UPSTREAM_LLAMA_REVISION
-        assert manifest["tested_revision"] is False
-        names = manifest["runtime_sha256"]
-        assert any(n.startswith("libggml-metal.") for n in names), names
-        assert all(n.endswith(".dylib") for n in names), names
-        PY
+        info="$("$SIDEPULL_BIN" bundle info)"
+        want_macos="$(jq -r '.macos_minimum' <<< "${info}")"
+        want_rev="$(jq -r '.upstream_llama_revision' <<< "${info}")"
+        test -n "${want_macos}"
+        test -n "${want_rev}"
+        if ! jq -e \
+          --arg macos "${want_macos}" \
+          --arg rev "${want_rev}" \
+          '
+            .platform == "macos-arm64"
+            and .backend == "metal"
+            and .macos_deployment_target == $macos
+            and .llama_revision == $rev
+            and .tested_revision == false
+            and (.runtime_sha256 | type == "object")
+            and (.runtime_sha256 | keys | length > 0)
+            and (.runtime_sha256 | keys | any(.[]; startswith("libggml-metal.")))
+            and (.runtime_sha256 | keys | all(.[]; endswith(".dylib")))
+          ' "${relocated}/build.json" >/dev/null; then
+          echo "::error::relocated manifest failed verification assertions"
+          cat "${relocated}/build.json"
+          exit 1
+        fi
         echo "dir=${relocated}" >> "$GITHUB_OUTPUT"
 
     # The runner may be newer than the oldest macOS the bundle promises, so the
     # promise is read from each binary's LC_BUILD_VERSION, not the runner.
     - name: Check the load commands
       shell: bash
+      env:
+        SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
+        RELOCATED_DIR: ${{ steps.relocate.outputs.dir }}
       run: |
-        dir="${{ steps.relocate.outputs.dir }}"
+        dir="${RELOCATED_DIR}"
         otool -l "${dir}/build/unridden-worker" | grep -A2 LC_RPATH \
           | grep '@loader_path/../runtime' >/dev/null
         outside="$(otool -L "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib \
@@ -86,7 +117,8 @@ runs:
           echo "::error::libraries outside the bundle: ${outside}"
           exit 1
         fi
-        want="$(uv run --no-sync python -c 'from unridden.api.native.bundle import MACOS_MINIMUM; print(MACOS_MINIMUM)')"
+        want="$("$SIDEPULL_BIN" bundle info | jq -r '.macos_minimum')"
+        test -n "${want}"
         for binary in "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib; do
           minos="$(otool -l "${binary}" | awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { seen = 1 } seen && $1 == "minos" && !found { print $2; found = 1 }')"
           if [ "${minos}" != "${want}" ]; then
