@@ -46,9 +46,9 @@ pub struct ServerArgs {
     pub snapshot_profile: String,
     #[arg(long)]
     pub snapshot_reference: bool,
-    #[arg(long, default_value = "127.0.0.1")]
+    #[arg(long, default_value = "127.0.0.1", overrides_with = "host")]
     pub host: String,
-    #[arg(long, default_value_t = 8090)]
+    #[arg(long, default_value_t = 8090, overrides_with = "port")]
     pub port: u16,
     #[cfg(unix)]
     #[arg(long)]
@@ -59,14 +59,18 @@ pub struct ServerArgs {
     pub manifest: PathBuf,
     #[arg(long)]
     pub worker: Option<PathBuf>,
-    #[arg(long, default_value = "models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")]
+    #[arg(
+        long,
+        default_value = "models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+        overrides_with = "model_path"
+    )]
     pub model_path: PathBuf,
     /// Expected model SHA-256 hash; pass an empty string to skip the pin.
     #[arg(long)]
     pub model_sha256: Option<String>,
     #[arg(long)]
     pub shard: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, overrides_with = "gpu")]
     pub gpu: bool,
     #[arg(long, default_value_t = 2048)]
     pub context: usize,
@@ -182,4 +186,45 @@ pub async fn run_server(a: ServerArgs) -> Result<(), Box<dyn std::error::Error>>
         .await?;
     close.await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        server: ServerArgs,
+    }
+
+    #[test]
+    fn entrypoint_flags_allow_last_value_override() {
+        let parsed = TestCli::try_parse_from([
+            "sidepull-server",
+            "--gpu",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8090",
+            "--model-path",
+            "/models/default.gguf",
+            "--gpu",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "9090",
+            "--model-path",
+            "/models/custom.gguf",
+        ])
+        .unwrap();
+        assert!(parsed.server.gpu);
+        assert_eq!(parsed.server.host, "127.0.0.1");
+        assert_eq!(parsed.server.port, 9090);
+        assert_eq!(
+            parsed.server.model_path,
+            PathBuf::from("/models/custom.gguf")
+        );
+    }
 }

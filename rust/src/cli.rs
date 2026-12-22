@@ -10,7 +10,7 @@ use sidepull::{
         DEFAULT_SNAPSHOT_REPEATS,
     },
     build_base::{self, BaseBuildOptions, MAX_JOBS, UPSTREAM_REPOSITORY},
-    build_worker::{self, SystemCommandRunner, UPSTREAM_LLAMA_REVISION},
+    build_worker::{self, SystemCommandRunner, UPSTREAM_LLAMA_REVISION, UPSTREAM_LLAMA_TAG},
     bundle, cache, changelog, compare,
     competitors::{
         self, CompetitorError, CompetitorKevOptions, CompetitorLayaImportOptions,
@@ -374,6 +374,18 @@ enum BundleCommand {
     Verify {
         #[arg(long)]
         directory: PathBuf,
+    },
+    /// Print compiled bundle defaults and optional release asset metadata as JSON.
+    Info {
+        /// Version string embedded in asset_name (defaults to crate version).
+        #[arg(long)]
+        version: Option<String>,
+        /// Optional worker flavor to include asset_name, platform, and backend.
+        #[arg(long, value_enum)]
+        flavor: Option<Flavor>,
+        /// Bundle kind when --flavor is provided.
+        #[arg(long, value_enum, default_value_t = BundleKind::Worker)]
+        kind: BundleKind,
     },
 }
 
@@ -1333,6 +1345,65 @@ fn run_bundle(command: BundleCommand) -> Result<(), String> {
                     .unwrap_or(Value::Null),
             });
             let rendered = serde_json::to_string_pretty(&summary)
+                .map_err(|err| format!("JSON error: {err}"))?;
+            println!("{rendered}");
+        }
+        BundleCommand::Info {
+            version,
+            flavor,
+            kind,
+        } => {
+            let mut info = serde_json::Map::new();
+            info.insert(
+                "crate_version".to_owned(),
+                Value::String(env!("CARGO_PKG_VERSION").to_owned()),
+            );
+            info.insert(
+                "macos_minimum".to_owned(),
+                Value::String(bundle::MACOS_MINIMUM.to_owned()),
+            );
+            info.insert(
+                "upstream_llama_revision".to_owned(),
+                Value::String(UPSTREAM_LLAMA_REVISION.to_owned()),
+            );
+            info.insert(
+                "upstream_llama_tag".to_owned(),
+                Value::String(UPSTREAM_LLAMA_TAG.to_owned()),
+            );
+            info.insert(
+                "tested_llama_revision".to_owned(),
+                Value::String(TESTED_LLAMA_REVISION.to_owned()),
+            );
+            info.insert(
+                "tested_llama_tag".to_owned(),
+                Value::String(TESTED_LLAMA_TAG.to_owned()),
+            );
+            if let Some(flavor) = flavor {
+                let ver = match version {
+                    Some(v) if !v.trim().is_empty() => v,
+                    Some(_) => return Err("--version must not be empty".to_owned()),
+                    None => env!("CARGO_PKG_VERSION").to_owned(),
+                };
+                let flavor_str = flavor.as_str();
+                let kind_str = kind.as_str();
+                let name = bundle::asset_name(&ver, flavor_str, kind_str)
+                    .map_err(|err| err.to_string())?;
+                let platform =
+                    bundle::flavor_platform(flavor_str).map_err(|err| err.to_string())?;
+                let backend = bundle::flavor_backend(flavor_str).map_err(|err| err.to_string())?;
+                info.insert("version".to_owned(), Value::String(ver));
+                info.insert("kind".to_owned(), Value::String(kind_str.to_owned()));
+                info.insert("flavor".to_owned(), Value::String(flavor_str.to_owned()));
+                info.insert("platform".to_owned(), Value::String(platform.to_owned()));
+                info.insert("backend".to_owned(), Value::String(backend.to_owned()));
+                info.insert("asset_name".to_owned(), Value::String(name));
+            } else if let Some(v) = version {
+                if v.trim().is_empty() {
+                    return Err("--version must not be empty".to_owned());
+                }
+                info.insert("version".to_owned(), Value::String(v));
+            }
+            let rendered = serde_json::to_string_pretty(&Value::Object(info))
                 .map_err(|err| format!("JSON error: {err}"))?;
             println!("{rendered}");
         }

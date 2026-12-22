@@ -1567,6 +1567,7 @@ fn cli_help_bundle_roundtrip_and_exit_codes() {
         &["bundle", "pack", "--help"][..],
         &["bundle", "unpack", "--help"][..],
         &["bundle", "verify", "--help"][..],
+        &["bundle", "info", "--help"][..],
     ] {
         let out = Command::new(bin).args(args).output().unwrap();
         assert!(
@@ -1647,4 +1648,95 @@ fn cli_help_bundle_roundtrip_and_exit_codes() {
 
     // Ensure `bundle::bundle_executable` and `verify` agree on standard layout.
     assert!(bundle::verify(&source).is_ok());
+
+    // `sidepull bundle info` exposes compiled constants and optional release asset names.
+    let info_out = Command::new(bin).args(["bundle", "info"]).output().unwrap();
+    assert!(
+        info_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&info_out.stderr)
+    );
+    let info: Value = serde_json::from_slice(&info_out.stdout).unwrap();
+    assert_eq!(info["crate_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["macos_minimum"], bundle::MACOS_MINIMUM);
+    assert_eq!(
+        info["upstream_llama_revision"],
+        sidepull::build_worker::UPSTREAM_LLAMA_REVISION
+    );
+    assert_eq!(
+        info["upstream_llama_tag"],
+        sidepull::build_worker::UPSTREAM_LLAMA_TAG
+    );
+    assert_eq!(info["tested_llama_revision"], fetch::TESTED_LLAMA_REVISION);
+    assert_eq!(info["tested_llama_tag"], fetch::TESTED_LLAMA_TAG);
+    assert!(info.get("asset_name").is_none());
+
+    let metal_out = Command::new(bin)
+        .args([
+            "bundle",
+            "info",
+            "--version",
+            "0.0.0-ci",
+            "--flavor",
+            "metal",
+        ])
+        .output()
+        .unwrap();
+    assert!(metal_out.status.success());
+    let metal: Value = serde_json::from_slice(&metal_out.stdout).unwrap();
+    assert_eq!(metal["platform"], "macos-arm64");
+    assert_eq!(metal["backend"], "metal");
+    assert_eq!(metal["kind"], "worker");
+    assert_eq!(
+        metal["asset_name"],
+        "unridden-worker-0.0.0-ci-macos-arm64-metal.tar.gz"
+    );
+
+    let snap_out = Command::new(bin)
+        .args([
+            "bundle",
+            "info",
+            "--version",
+            "0.8.0",
+            "--flavor",
+            "cuda13",
+            "--kind",
+            "snapshot-worker",
+        ])
+        .output()
+        .unwrap();
+    assert!(snap_out.status.success());
+    let snap: Value = serde_json::from_slice(&snap_out.stdout).unwrap();
+    assert_eq!(snap["platform"], "linux-x64");
+    assert_eq!(snap["backend"], "cuda");
+    assert_eq!(snap["kind"], "snapshot-worker");
+    assert_eq!(
+        snap["asset_name"],
+        "unridden-snapshot-worker-0.8.0-linux-x64-cuda13.tar.gz"
+    );
+
+    // Invalid flavor/kind combination and empty version fail with exit code 2.
+    let bad_combo = Command::new(bin)
+        .args([
+            "bundle",
+            "info",
+            "--flavor",
+            "metal",
+            "--kind",
+            "snapshot-worker",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_combo.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad_combo.stderr)
+            .contains("snapshot-worker bundles are not built")
+    );
+
+    let empty_ver = Command::new(bin)
+        .args(["bundle", "info", "--version", "   ", "--flavor", "cpu"])
+        .output()
+        .unwrap();
+    assert_eq!(empty_ver.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&empty_ver.stderr).contains("--version must not be empty"));
 }
