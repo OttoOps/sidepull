@@ -1,0 +1,26 @@
+name: macOS cross-build
+description: >-
+  Set up a Linux runner to compile for aarch64-apple-darwin with cargo-zigbuild
+  (ADR 0023). Set MACOSX_DEPLOYMENT_TARGET in the job.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Zig and cargo-zigbuild
+      shell: bash
+      run: |
+        venv="$RUNNER_TEMP/macos-cross"
+        python3 -m venv "$venv"
+        "$venv/bin/pip" install --quiet --disable-pip-version-check --only-binary :all: \
+          --require-hashes --requirement "$GITHUB_ACTION_PATH/requirements.txt"
+        mkdir "$venv/path"
+        ln -s ../bin/cargo-zigbuild "$venv/path/cargo-zigbuild"
+        echo "$venv/path" >> "$GITHUB_PATH"
+        zig=$("$venv/bin/python" -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')
+        "$zig" version
+        {
+          echo "CARGO_ZIGBUILD_ZIG_PATH=$zig"
+          echo "AWS_LC_SYS_NO_JITTER_ENTROPY=0"
+          echo "CFLAGS_aarch64_apple_darwin=-UNDEBUG -fstack-protector-strong -Xclang -fstack-clash-protection -isystem $GITHUB_ACTION_PATH/include"
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-dead_strip_dylibs"
+        } >> "$GITHUB_ENV"
