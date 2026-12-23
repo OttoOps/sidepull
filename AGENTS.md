@@ -1,55 +1,137 @@
-# Unridden Agent Rules & Project Invariants
+# Sidepull project rules
 
-Unridden is a local, non-generative structured decision API backed by owned `llama.cpp` native workers (`unridden-api-worker` and `unridden-snapshot-worker`). Follow these architectural, wire, and operational invariants whenever modifying or evaluating this repository.
+Sidepull is a local structured decision API. The Rust library, server, gateway
+and CLI live under `rust/`. They supervise native `llama.cpp` workers. Use
+`sidepull`, `sidepull-server`, `sidepull-worker`, `sidepull-snapshot-worker`
+and `sidepull-so1-probe` in new builds, commands and operator messages.
 
-## 1. Non-Generative Decision Contract (`/v1` and `/v2`)
+## Before running a real benchmark
 
-- **Zero Generated Tokens:** Standard decision routes (`/v1/decisions`, `/v1/systemone`, `/v2/decisions`, `/v2/state-evaluations`, and gateway `/v1/decisions`) must never sample, append, or decode autoregressive tokens (`output_tokens == 0`, `generated_tokens == 0`, `callbacks_enabled == False`). The only route permitted to generate tokens is the explicit `/v2/rider` diagnostic route when `rider_mode` is enabled on the snapshot worker.
-- **Three Question Types Only:**
-  - `choice`: 2 to 255 options at the wire boundary, bounded to the backend's validated single-token label capacity (`A..Z`, up to 26 options). Returns the argmax option key, full option probability map, and `confidence`.
-  - `score`: 2 to 10 ordered rubric criteria. Returns the literal zero-based expected value `sum(i * p_i)` (never rescaled to `0..100`), a `legend` mapping `"0"..str(k-1)` to criteria, `probabilities`, and `confidence`.
-  - `noul`: Binary `true`/`false` proposition (`A: true`, `B: false`). Returns `noul: P(true)` only. Do not add a `confidence` field to `NoulAnswer`.
-- **Strict Wire Validation:** All Pydantic request, response, and native worker models in `unridden/api/schema.py`, `unridden/api/snapshots/schema.py`, and `unridden/harness/schema.py` must inherit from `StrictModel` (`ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)`) and reject `NaN`/`Inf` values and chat-template control tokens (`<|turn>`, `<turn|>`, `<|channel>`, `<channel|>`, `<|thought>`, `<thought|>`).
-- **Sibling Isolation:** Question IDs are caller correlation metadata and must never appear in compiled prompts. In sequential mode, sibling questions share only the byte-identical state prefix (`shared_prefix_bytes`) and must produce bit-identical logits whether evaluated alone, reordered, or alongside siblings (ADR 0002). Batched mode (`--batched`, ADR 0004) must explicitly report `evaluation.mode` and any `batched_fallback` reason.
+Use deterministic fixtures for normal development. Unit and contract tests
+must never initialize CUDA, load model weights or start a real worker.
 
-## 2. Intermediate State Snapshots (`/v2`) & Gateway (`unridden/harness`)
+**Get the user's explicit approval before starting or scheduling a real-model
+benchmark, comparison, validation sweep or repeat run on any device.** Give
+the user a plan first, in the conversation where they requested the work.
 
-- **Snapshot Profiles:**
-  - `split18-30-v1`: Supported on the 30-block Gemma 4 26B-A4B layout (`n_layer == 30`, `split_block == 18`, uniform KV across layers, no `inp_per_layer`). Checkpoints `[18]` (lower KV + `H18` residual) and `[30]` (upper KV + `H30` residual).
-  - `full-v1` (ADR 0009): Whole-model context profile whose sole checkpoint is `n_layer` (e.g., `42` on Gemma 4 E4B, which uses shared KV layers and `per_layer_tok_embd`). Never hardcode `30` as the readout depth in `/v2` or gateway code; discover `final_block` from the worker handshake (`WorkerHello.final_block`).
-- **No Unvalidated Early Readout:** Do not expose a block-18 decision readout unless a calibrated projection / Tuned Lens head passes frozen release gates. Block-18 snapshots have capabilities `["continue", "promote", "inspect"]` and must be promoted to `final_block` before readout.
-- **Immutable Parent Snapshots:** Branch evaluations (`/v2/decisions`, `/v2/state-evaluations`, `/v2/rider`) must restore from the parent snapshot without mutating it, preserving exact `A, B, A` branch isolation.
-- **H18 Steering (ADR 0011):** Optional per-request `steering` (`alpha`, `scope: all|last`, f32 direction of width `n_embd`) on `/v2/decisions` and `/v2/state-evaluations` adds `alpha * v` host-side to the branch's suffix H18 rows (worker `promote` accepts the same spec over a copy of the full `H18[P]`). Split profile plus worker `steering_mode` only - never send a spec to a worker that did not advertise it, and `full-v1` refuses with `capability_unavailable`. Steering copies, never mutates, the parent's H18; a saved child stores the steered rows it was computed from. Service promotion is always unsteered so the memoized promotion stays canonical; `create` and `/v2/rider` are never steered. Unsteered requests stay bit-identical.
-- **Gateway Surface (`unridden/harness`):** The front gateway exposes only `/health`, `/v1/models`, `/v1/contexts`, `/v1/contexts/{id}`, and `/v1/decisions` (with optional inline `context` orchestration, ADR 0008). Never proxy raw `/v2/snapshots`, `/v2/rider`, or `/v2/state-evaluations` through the gateway.
+- Name the benchmark, model, releases, host and processes the user will see.
+  Flag any historical executable name before using it.
+- State the CPU thread limit, expected peak RAM and VRAM, number of runs,
+  estimated duration and stop procedure. Include any helper processes.
+  Say when an estimate is unknown.
+- Identify any service that would be interrupted and how you will verify
+  its recovery. Plan around resident services. Get explicit permission
+  before stopping one. Keep desktop applications open.
+- An issue assignment, split plan, code review, command-line flag or free
+  hardware does not grant permission to run a benchmark. If the budget,
+  device or service impact changes, stop and ask again. Never silently
+  switch to the CPU when a GPU is unavailable.
 
-## 3. Uncertainty, Calibration, and Escalation Gate (`unridden/api/gate.py`)
+After approval, apply the agreed resource limits to the complete process
+tree. Use the host's job controls and GPU policy. Start with at most two
+CPU inference threads unless the user approved more. Check actual resource
+use and the command lines of the worker and any subprocesses. Some old
+binaries set their own thread count. Refuse the run if their limits cannot
+be enforced. Keep the job identifiable, cancellable and time bounded.
 
-- **Preserve `confidence_formula`:** `ChoiceAnswer.confidence` and `ScoreAnswer.confidence` are pinned on the wire as `max_probability_v1` (`max(probabilities)`). Additive uncertainty signals (`logit_margin`, `probability_margin`, `normalized_entropy`) belong on `QuestionDiagnostics` and in `unridden/api/gate.py`. The served calibration (`QuestionDiagnostics.calibration` and `.gate`, ADR 0012) is diagnostics-only, present only when `--calibration-table` is loaded, and bound at startup to `model_sha256`, `runtime_sha256` and the compiler `PROMPT_VERSION`; a mismatched or provenance-less table must refuse to start. `?probe=true` may re-ask a question with reversed options but must never replace the primary answer, and its tokens count in `usage.input_tokens` with `output_tokens` still 0.
-- **Temperature Calibration Discipline:**
-  - Fit temperatures per `(question_type, option_count)` bucket (`fit_temperature_table`), never as a single global scalar across incompatible option cardinalities.
-  - Clamp fitted temperatures into `[1.0, 5.0]` by default (with warning on clamped or sparse `< 10` sample buckets) and bind tables to `model_sha256`, `runtime_sha256`, and `prompt_version`.
-  - Evaluate calibration (ECE, equal-mass ECE, Brier, gold NLL, AURC) and escalation curves using leave-one-suite-out cross-fitting (`cross_fit_calibrated_uncertainties`) so held-out claims are never circular.
-- **Permutation Consistency Gate:** When probing borderline-margin `choice` or `score` questions (`permute_question`), always verify that the semantic option set and descriptions are unchanged before realigning probabilities (`realign_probabilities`) to the canonical option order.
-- **Lookahead / Simulator Integrity:** Any benchmark or game controller (such as `scripts/unridden/play_tetris.py`) must only pass information to candidate-scoring prompts that is legally visible at the decision timestamp (ADR 0010).
+Report when the run starts, stops or fails. On cancellation, stop the
+identified job and its children, cancel queued repeats and preserve partial
+records separately from completed results. Verify the process tree is gone.
+After any approved interruption, check the actual service and worker health.
+An accepted start request alone cannot establish recovery.
 
-## 4. GPU, Native Worker, and Systemd Safety
+Keep native diagnostics in the configured worker log. Keep persistent
+artifacts outside temporary directories. For published records follow
+[the upgrade comparison guide](docs/upgrade-comparison.md).
 
-- **No Implicit GPU Allocation on Import or in Unit Tests:** Importing `unridden.*` or running `pytest` must never initialize CUDA or spawn a real model worker. All unit tests under `unridden/tests/` must run on CPU using deterministic fake backends.
-- **Explicit `--allow-gpu` / `--gpu` Guard:** Benchmark and validation scripts under `scripts/unridden/` require explicit confirmation and `--allow-gpu` (or `--gpu`). Check running `unridden-*.service` user systemd units and GPU memory (`nvidia-smi`) before starting a worker process; E4B (~5.1 GiB) and 26B-A4B (~18+ GiB) share the local 32 GiB GPU and must not be launched blindly in parallel.
-- **Native Worker Logs:** `llama.cpp` worker stderr is routed to `/tmp/llama-server.log` (or the configured `native-worker.log`). Do not write project code or persistent artifacts to `/tmp`.
+## Decision contracts
 
-## 5. Verification Commands
+- Standard `/v1/decisions`, `/v1/systemone`, `/v2/decisions`,
+  `/v2/state-evaluations` and gateway decisions produce zero output and
+  generated tokens with callbacks disabled. Never sample, append or decode
+  autoregressive tokens on those routes. Only `/v2/rider` may generate,
+  with explicit `rider_mode` on the snapshot worker.
+- Keep exactly three question types. A `choice` has 2 to 255 options on the
+  wire, bounded by the worker's validated single-token labels (A through Z,
+  at most 26). Return the argmax key, all option probabilities and confidence.
+  A `score` has 2 to 10 ordered criteria. Return the zero-based expectation
+  `sum(i * p_i)`, the string-keyed legend, probabilities and confidence.
+  Never rescale the score to 100. For `noul`, A means true and B means false.
+  Return only the probability of true, without confidence.
+- Keep strict request, response and native protocol validation. Reject
+  unknown fields, non-finite values and chat-template control tokens
+  (`<|turn>`, `<turn|>`, `<|channel>`, `<channel|>`, `<|thought>`, `<thought|>`).
+  See `rust/src/compiler.rs`, `rust/src/lib.rs` and `rust/src/snapshots/`.
+- Question IDs are correlation metadata. Keep them out of prompts.
+  Sequential siblings may share only the byte-identical state prefix
+  (`shared_prefix_bytes`). Logits must be bit-identical alone, reordered or
+  alongside siblings (ADR 0002). With `--batched`, report `evaluation.mode`
+  and any `batched_fallback` reason (ADR 0004).
+- Use Sidepull for product names. Preserve identifiers used by clients,
+  calibration tables, snapshots, signed release artifacts and historical
+  measurements. Do not rewrite existing model IDs, prompt versions,
+  manifests or digests as part of a rename. See [migration](docs/migration.md).
 
-Run all checks from the repository root using `.venv` (or `uv run`) before completing any code change:
+## Snapshots and gateway
 
-```bash
-# 1. Unit and contract tests (CPU-only, fast)
-.venv/bin/python -m pytest -q
+- `split18-30-v1` requires the 30-block Gemma 4 26B-A4B layout, split at
+  block 18, uniform KV across layers and no `inp_per_layer`. Checkpoint 18
+  holds lower KV and H18. Checkpoint 30 holds upper KV and H30.
+- `full-v1` has one checkpoint at `n_layer` (42 on Gemma 4 E4B with shared
+  KV layers and `per_layer_tok_embd`). Discover `final_block` from the
+  handshake in both the snapshot service and gateway (ADR 0009).
+- Block 18 supports only continue, promote and inspect. Promote to the final
+  block before readout unless a calibrated projection or Tuned Lens head
+  passes the frozen release gates.
+- Preserve immutable parents and exact A, B, A isolation for decisions,
+  state evaluations and Rider. Steering (ADR 0011) requires the split
+  profile and advertised `steering_mode`. Refuse `full-v1` with
+  `capability_unavailable`. Apply `alpha * v` on the host to a copy of
+  suffix H18 rows, with `scope` all or last and an f32 direction of width
+  `n_embd`. A worker promotion uses a copy of full H18. Store a child's
+  actual steered rows. Keep service promotion, create and Rider unsteered.
+  Unsteered results stay bit-identical.
+- The gateway in `rust/src/gateway.rs` exposes only `/health`, `/v1/models`,
+  `/v1/contexts`, `/v1/contexts/{id}` and `/v1/decisions`. Keep inline
+  context orchestration (ADR 0010). Never proxy raw v2 routes.
 
-# 2. Ruff lint and format checks (line-length = 88, py312)
-.venv/bin/ruff check unridden scripts/unridden
-.venv/bin/ruff format --check unridden scripts/unridden
+## Uncertainty and calibration
 
-# 3. Strict static type checking
-.venv/bin/python -m mypy unridden scripts/unridden
+- Preserve `max_probability_v1` for choice and score confidence. Keep
+  logit margin, probability margin, normalized entropy, calibration and
+  escalation diagnostics separate from primary answers.
+- Bind a calibration table to `model_sha256`, `runtime_sha256` and the
+  ordinary prompt identity. Reject missing or mismatched provenance at
+  startup. A loaded table disables prepared questions. See
+  [refitting calibration](docs/rust.md#refit-calibration-for-a-new-prompt-identity).
+- Fit per question type and option count. Default to temperatures in
+  `[1.0, 5.0]` and warn on clamping or fewer than 10 samples. Use
+  leave-one-suite-out cross-fitting for held-out ECE, equal-mass ECE,
+  Brier score, gold NLL, AURC and escalation curves. See `rust/src/gate.rs`
+  and `rust/src/calibration.rs`.
+- A probe may reverse choice or score options. Verify the same options and
+  descriptions, realign probabilities, retain the primary answer and count
+  probe input tokens with zero output tokens. Simulators may use only
+  information available at the decision timestamp.
+
+## Verification
+
+Run from the repository root through the host's configured build runner.
+These checks need no model, benchmark or GPU.
+
+```sh
+cargo +1.95.0 fmt --check
+cargo +1.95.0 clippy --locked --all-targets --all-features -- -D warnings
+cargo +1.95.0 check --locked --features cli
+cargo +1.95.0 test --locked
+cargo +1.95.0 test --locked --all-features
+cargo +1.95.0 build --locked --features server --bins --examples
+cargo +1.95.0 build --locked --features server,cli --bin sidepull --bin sidepull-fixture-worker
+PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py
 ```
+
+Use the [CI workflow](.github/workflows/ci.yml) and
+[contribution guide](.github/CONTRIBUTING.md) for fixture parity, native
+helper checks and release packaging. Keep builds and their test executables
+in the same environment. Python is used for the standalone review gate.
+The application moved to Rust in [ADR 0021](docs/adr/0021-retire-application-python.md).
