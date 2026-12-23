@@ -18,7 +18,11 @@ use sha2::{Digest, Sha256};
 use sidepull::{
     CAPABILITY, Engine, GEMMA, GLIMMER, NativeConfig, Options, PREPARED_VERSION, PROMPT_VERSION,
     QWEN4,
-    gate::{calibrated_probabilities, stable_softmax},
+    gate::{
+        DEFAULT_BUDGETS, calibrated_probabilities, evaluate_paired_runs, fit_from_observations,
+        stable_softmax,
+    },
+    research::{UseCaseSuitesOptions, run_usecase_suites_with_config},
     router,
     server::LogLevel,
     snapshot_router,
@@ -2355,6 +2359,135 @@ async fn http_calibration_custom_gate_thresholds_and_gate_without_table_refusal(
         json!({"input_tokens": 33, "output_tokens": 0})
     );
 
+    engine.close().await;
+}
+
+const GLIMMER_IDENTITY: &str = "sidepull-glimmer-choice-2026-12-21-v1";
+const LEGACY_IDENTITY: &str = "unridden-gemma-choice-v1";
+const PREPARED_IDENTITY: &str = "unridden-rubric-first-v1";
+
+fn build_glimmer_fixture(prompt_version: Option<&str>) -> V1Fixture {
+    let mut model = json!({"model_id": GLIMMER});
+    if let Some(version) = prompt_version {
+        model["prompt_version"] = json!(version);
+    }
+    let mut fx = build_v1_fixture(model, TESTED_LLAMA_REVISION, 2, false);
+    fx.manifest_json["prepared_capability"] = json!(CAPABILITY);
+    fs::write(&fx.config.manifest, fx.manifest_json.to_string()).unwrap();
+    fx
+}
+
+#[tokio::test]
+async fn http_calibration_glimmer_refuses_tables_from_another_prompt_identity() {
+    let mismatch = |table: &str, backend: &str| {
+        format!(
+            "fitted on a different configuration: prompt_version (table {table:?}, backend {backend:?})"
+        )
+    };
+    let lacks = || "lacks provenance: prompt_version".to_owned();
+    let current = Some(GLIMMER_IDENTITY);
+    for (worker, table_identity, reason) in [
+        (
+            current,
+            json!({"prompt_version": LEGACY_IDENTITY}),
+            mismatch(LEGACY_IDENTITY, GLIMMER_IDENTITY),
+        ),
+        (
+            current,
+            json!({"prompt_version": PREPARED_IDENTITY}),
+            mismatch(PREPARED_IDENTITY, GLIMMER_IDENTITY),
+        ),
+        (current, json!({}), lacks()),
+        (current, json!({"prompt_version": null}), lacks()),
+        (
+            None,
+            json!({"prompt_version": GLIMMER_IDENTITY}),
+            mismatch(GLIMMER_IDENTITY, LEGACY_IDENTITY),
+        ),
+    ] {
+        let mut fx = build_glimmer_fixture(worker);
+        let mut table = table_identity.clone();
+        table["model_sha256"] = json!(fx.model_sha);
+        table["runtime_sha256"] = json!(fx.runtime_sha);
+        table["type_fallbacks"] = json!({"choice": 2.0});
+        let path = fx.dir.path().join("table.json");
+        fs::write(&path, table.to_string()).unwrap();
+        fx.config.calibration_table = Some(path);
+
+        let err = Engine::start(fx.config)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("worker {worker:?} loaded table {table_identity}"));
+        assert!(
+            err.message.ends_with(&reason),
+            "worker {worker:?} table {table_identity}: {}",
+            err.message
+        );
+    }
+}
+
+#[tokio::test]
+async fn http_calibration_glimmer_refit_loads_and_disables_prepared_questions() {
+    let mut fx = build_glimmer_fixture(Some(GLIMMER_IDENTITY));
+    let question = json!({
+        "type": "choice",
+        "instructions": "pick",
+        "criteria": {"a": null, "b": null, "c": null},
+    });
+
+    let uncalibrated = Engine::start(fx.config.clone()).await.unwrap();
+    assert_eq!(uncalibrated.prepared_capability(), Some(CAPABILITY));
+    assert!(uncalibrated.prepare("owner", question.clone()).is_ok());
+    uncalibrated.close().await;
+
+    let suites = repo_root().join("unridden/examples/usecases");
+    let options = UseCaseSuitesOptions {
+        suites: vec![
+            suites.join("claim-support-verification.json"),
+            suites.join("tool-and-argument-selection.json"),
+        ],
+        out: fx.dir.path().join("run"),
+        ..UseCaseSuitesOptions::default()
+    };
+    run_usecase_suites_with_config(&options, fx.config.clone())
+        .await
+        .unwrap();
+    let observations = options.out.join("observations.jsonl");
+    let table = fit_from_observations(&observations, 10).unwrap();
+    assert_eq!(table.prompt_version.as_deref(), Some(GLIMMER_IDENTITY));
+    let (report, _) =
+        evaluate_paired_runs(&observations, &observations, DEFAULT_BUDGETS, 10).unwrap();
+    assert_eq!(report.calibration_held_out_leave_one_suite_out.folds, 2);
+
+    let path = fx.dir.path().join("table.json");
+    fs::write(&path, serde_json::to_string(&table).unwrap()).unwrap();
+    fx.config.calibration_table = Some(path);
+    let (engine, _srv, mut client) = start_http_v1(fx.config).await;
+    let models = client.get("/v1/models").await.json();
+    assert_eq!(
+        models["models"][0]["calibration"]["prompt_version"],
+        GLIMMER_IDENTITY
+    );
+
+    assert_eq!(engine.profile()["prepared_capability"], CAPABILITY);
+    assert_eq!(engine.prepared_capability(), None);
+    let refused = engine.prepare("owner", question.clone()).err().unwrap();
+    assert_eq!(refused.code, "capability_unavailable");
+
+    let answer = client
+        .post_json(
+            "/v1/decisions?diagnostics=true",
+            &json!({"state": "note", "questions": {"q": question}}),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let diag = &answer.json()["diagnostics"]["q"];
+    assert_eq!(diag["prompt_version"], GLIMMER_IDENTITY);
+    assert_eq!(diag["calibration"]["temperature_source"], "bucket");
+    assert_eq!(
+        diag["calibration"]["temperature"],
+        table.buckets.get("choice:3").unwrap().temperature
+    );
     engine.close().await;
 }
 
