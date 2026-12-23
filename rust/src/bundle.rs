@@ -2,13 +2,15 @@
 //!
 //! A worker install is one self-contained directory:
 //! - `<dir>/build.json`: the build manifest
-//! - `<dir>/build/unridden-worker` (or `build/unridden-snapshot-worker`): the executable
+//! - `<dir>/build/sidepull-worker` (or `build/sidepull-snapshot-worker`): the executable
 //! - `<dir>/runtime/`: shared libraries it links and dlopens (`*.so*` on Linux, `*.dylib` on macOS)
 //!
 //! Schema 2 manifests record `executable` and `runtime_dir` relative to the manifest so the same
 //! bytes verify wherever they are unpacked. Schema 1 manifests record absolute paths and remain
 //! readable for pre-0.2.0 installs, but are not relocatable.
 
+pub use crate::worker_names::{KINDS, SNAPSHOT_WORKER_RELATIVE, WORKER_RELATIVE};
+use crate::worker_names::{LEGACY_KINDS, manifest_kind};
 use crc32fast::Hasher as Crc32Hasher;
 use flate2::{Compress, Compression, FlushCompress, Status, read::GzDecoder};
 use serde_json::Value;
@@ -29,14 +31,7 @@ pub const MANIFEST_SCHEMA_VERSION: u64 = 2;
 pub const SUPPORTED_SCHEMA_VERSIONS: [u64; 2] = [1, 2];
 
 pub const MANIFEST_NAME: &str = "build.json";
-pub const WORKER_RELATIVE: &str = "build/unridden-worker";
-pub const SNAPSHOT_WORKER_RELATIVE: &str = "build/unridden-snapshot-worker";
 pub const RUNTIME_RELATIVE: &str = "runtime";
-
-pub const KINDS: &[(&str, &str)] = &[
-    ("worker", WORKER_RELATIVE),
-    ("snapshot-worker", SNAPSHOT_WORKER_RELATIVE),
-];
 
 pub const BUNDLE_MEMBERS: [&str; 3] = [MANIFEST_NAME, "build", RUNTIME_RELATIVE];
 
@@ -155,11 +150,24 @@ pub fn kind_platforms(kind: &str) -> Result<&'static [&'static str]> {
     Err(BundleError::invalid(format!("unknown bundle kind {kind}")))
 }
 
-/// The release asset filename for one version, flavor, and bundle kind.
-///
-/// Preserves the `unridden-{kind}-{version}-{platform}-{flavor}.tar.gz` naming
-/// scheme per ADR 0019.
+/// The filename used when publishing a new bundle (ADR 0028).
 pub fn asset_name(version: &str, flavor: &str, kind: &str) -> Result<String> {
+    asset_filename("sidepull", version, flavor, kind)
+}
+
+/// The filename in releases published before the worker rename.
+pub fn legacy_asset_name(version: &str, flavor: &str, kind: &str) -> Result<String> {
+    asset_filename("unridden", version, flavor, kind)
+}
+
+fn asset_filename(product: &str, version: &str, flavor: &str, kind: &str) -> Result<String> {
+    if version.is_empty()
+        || !version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+    {
+        return Err(BundleError::invalid("invalid bundle version"));
+    }
     let platform = flavor_platform(flavor)?;
     let platforms = kind_platforms(kind)?;
     if !platforms.contains(&platform) {
@@ -168,7 +176,7 @@ pub fn asset_name(version: &str, flavor: &str, kind: &str) -> Result<String> {
         )));
     }
     Ok(format!(
-        "unridden-{kind}-{version}-{platform}-{flavor}.tar.gz"
+        "{product}-{kind}-{version}-{platform}-{flavor}.tar.gz"
     ))
 }
 
@@ -197,8 +205,8 @@ pub fn runtime_environment(
 }
 
 pub fn bundle_executable(directory: &Path, executable: &Path) -> Result<&'static str> {
-    for &(_, relative) in KINDS {
-        if executable == directory.join(relative) {
+    for &(_, relative) in KINDS.iter().chain(LEGACY_KINDS) {
+        if executable.as_os_str() == directory.join(relative).as_os_str() {
             return Ok(relative);
         }
     }
@@ -210,6 +218,27 @@ pub fn bundle_executable(directory: &Path, executable: &Path) -> Result<&'static
     Err(BundleError::invalid(format!(
         "bundle executable is not {allowed}"
     )))
+}
+
+fn bundle_layout(directory: &Path, manifest: &Value) -> Result<(&'static str, PathBuf)> {
+    let (executable, runtime) = resolve_manifest_paths(manifest, &directory.join(MANIFEST_NAME))?;
+    let relative = bundle_executable(directory, &executable)?;
+    if manifest["executable"] != relative {
+        return Err(BundleError::invalid(
+            "bundle executable must name its exact path without redirects",
+        ));
+    }
+    if manifest_kind(manifest).is_none() {
+        return Err(BundleError::invalid(
+            "bundle executable conflicts with the manifest protocol or execution mode",
+        ));
+    }
+    if manifest["runtime_dir"] != RUNTIME_RELATIVE || runtime != directory.join(RUNTIME_RELATIVE) {
+        return Err(BundleError::invalid(format!(
+            "bundle runtime_dir is not {RUNTIME_RELATIVE}"
+        )));
+    }
+    Ok((relative, runtime))
 }
 
 pub fn manifest_schema_version(manifest: &Value) -> Result<u64> {
@@ -384,8 +413,8 @@ pub fn verify(directory: &Path) -> Result<Value> {
             "only a relocatable manifest can be verified",
         ));
     }
-    let (executable, runtime_dir) = resolve_manifest_paths(&manifest, &manifest_path)?;
-    let relative = bundle_executable(&directory, &executable)?;
+    let (relative, runtime_dir) = bundle_layout(&directory, &manifest)?;
+    let executable = directory.join(relative);
     if !executable.is_file() {
         return Err(BundleError::invalid(format!(
             "bundle is missing {relative}"
@@ -680,11 +709,10 @@ pub fn pack(directory: &Path, archive: &Path) -> Result<PathBuf> {
             "only a relocatable manifest can be packed",
         ));
     }
-    let (executable, runtime_dir) = resolve_manifest_paths(&manifest, &manifest_path)?;
-    bundle_executable(&directory, &executable)?;
-    if runtime_dir != directory.join(RUNTIME_RELATIVE) {
+    let (relative, _) = bundle_layout(&directory, &manifest)?;
+    if !directory.join(relative).is_file() {
         return Err(BundleError::invalid(format!(
-            "bundle runtime_dir is not {RUNTIME_RELATIVE}"
+            "bundle is missing {relative}"
         )));
     }
     if fs::symlink_metadata(archive).is_ok() {
@@ -1014,8 +1042,12 @@ fn unpack_into(archive: &Path, directory: &Path) -> Result<()> {
         )));
     }
     let manifest = read_manifest(&manifest_path)?;
-    let (executable, _) = resolve_manifest_paths(&manifest, &manifest_path)?;
-    let relative = bundle_executable(&root, &executable)?;
+    if manifest_schema_version(&manifest)? != MANIFEST_SCHEMA_VERSION {
+        return Err(BundleError::invalid(
+            "only a relocatable manifest can be unpacked",
+        ));
+    }
+    let (relative, _) = bundle_layout(&root, &manifest)?;
     let exec_path = directory.join(relative);
     if !exec_path.is_file() {
         return Err(BundleError::invalid(format!("archive has no {relative}")));

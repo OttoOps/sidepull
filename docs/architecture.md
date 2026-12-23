@@ -13,7 +13,7 @@ HTTP client  ->  Axum server (rust/src/http.rs, `sidepull serve` / `sidepull-ser
                    Engine (rust/src/lib.rs): single-flight guard, timeouts
                      compiler.rs  -> one prompt per question
                      native.rs    -> JSONL over stdio
-                       unridden/api/native/worker.cpp (one owned child, llama.cpp linked)
+                       sidepull-worker (one owned child, llama.cpp linked)
                      mapping.rs   -> typed answers and diagnostics
 ```
 
@@ -236,6 +236,10 @@ recorded in the base manifest. It then compiles, and runs the CPU unit test for
 the worker helpers, which loads no model and does no GPU work. Historical
 manifests built by the retired Python builder (`build.py`, archived at tag
 `v0.9.0`) remain accepted alongside manifests recording `build_worker.rs`.
+
+New bundles name `build/sidepull-worker` or `build/sidepull-snapshot-worker`.
+An older bundle runs its original executable in place. See
+[ADR 0028](adr/0028-sidepull-worker-names.md) for the filename and download rules.
 
 The resulting `build.json` records:
 

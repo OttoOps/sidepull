@@ -169,9 +169,9 @@ self-contained and needs no llama.cpp:
 ```sh
 mkdir -p build
 c++ -std=c++17 -Wall -Wextra -Werror -O2 \
-  -o build/unridden-worker-utils-test \
+  -o build/sidepull-worker-utils-test \
   unridden/api/native/worker-utils-test.cpp
-./build/unridden-worker-utils-test
+./build/sidepull-worker-utils-test
 ```
 
 CI builds and runs it exactly that way. Running it through CMake and `ctest`

@@ -6,7 +6,7 @@
 # never baked in: mount the directory holding your GGUF at /models.
 #
 #   docker build -f docker/Dockerfile \
-#     --build-arg BUNDLE=dist/unridden-worker-<version>-linux-x64-cuda13.tar.gz .
+#     --build-arg BUNDLE=dist/sidepull-worker-<version>-linux-x64-cuda13.tar.gz .
 #   docker run --gpus all -p 8090:8090 -v /path/to/models:/models:ro <image>
 #
 # The runtime base carries the CUDA runtime, and the bundle carries its own
@@ -84,19 +84,17 @@ COPY unridden/examples/usecases/guardrail-policy-gates.json \
 RUN chmod 0755 unridden unridden/examples unridden/examples/usecases \
     && chmod 0644 unridden/examples/*.json unridden/examples/usecases/*.json
 
-# `build/api-worker/build/unridden-worker` and `build/api-worker/build.json`
-# are Sidepull's defaults, so `sidepull serve` needs no worker flags.
+# build.json names build/sidepull-worker or the legacy executable in older bundles.
 COPY --from=bundle /bundle/build/ build/api-worker/build/
 COPY --from=bundle /bundle/build.json build/api-worker/build.json
 
 # One GGUF, mounted read-only. Override it with SIDEPULL_MODEL, UNRIDDEN_MODEL,
 # or --model-path on the command line if yours is named differently.
 VOLUME ["/models"]
-ENV UNRIDDEN_MODEL=/models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
 
 EXPOSE 8090
 # One request at a time and no auth: put this behind something (see the
 # README's Limitations) before exposing it beyond a trusted network.
 ENTRYPOINT ["/bin/sh", "-c", \
   "exec sidepull serve --gpu --host 0.0.0.0 --port 8090 \
-   --model-path \"${SIDEPULL_MODEL:-$UNRIDDEN_MODEL}\" \"$@\"", "sidepull"]
+   --model-path \"${SIDEPULL_MODEL:-${UNRIDDEN_MODEL:-/models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf}}\" \"$@\"", "sidepull"]

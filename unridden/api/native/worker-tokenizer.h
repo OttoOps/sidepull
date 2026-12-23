@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace unridden {
+namespace sidepull {
 
 inline constexpr const char * GLIMMER_TEMPLATE_DATE = "2026-12-21";
 

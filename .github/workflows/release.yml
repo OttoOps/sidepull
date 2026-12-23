@@ -599,10 +599,12 @@ jobs:
       # is experimental (docs/results/state-snapshots-qualification.md).
       - name: Require the v1 worker bundles
         shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           missing=0
           for target in linux-x64-cuda13 linux-x64-cuda12 linux-x64-cpu macos-arm64-metal; do
-            if ! ls dist/unridden-worker-*-${target}.tar.gz >/dev/null 2>&1; then
+            if [ ! -s "dist/sidepull-worker-$VERSION-$target.tar.gz" ]; then
               echo "::error::missing the v1 ${target} worker bundle"
               missing=1
             fi
@@ -614,7 +616,7 @@ jobs:
             fi
           done
           for flavor in cuda13 cuda12; do
-            if ! ls dist/unridden-snapshot-worker-*-linux-x64-${flavor}.tar.gz >/dev/null 2>&1; then
+            if [ ! -s "dist/sidepull-snapshot-worker-$VERSION-linux-x64-$flavor.tar.gz" ]; then
               echo "::warning::no snapshot-worker ${flavor} bundle; publishing without it"
             fi
           done
@@ -735,7 +737,7 @@ jobs:
           build-args: |
             BINARY_STAGE=prebuilt
             PREBUILT_BIN_DIR=dist/prebuilt-bin
-            BUNDLE=dist/unridden-worker-${{ steps.version.outputs.version }}-linux-x64-cuda13.tar.gz
+            BUNDLE=dist/sidepull-worker-${{ steps.version.outputs.version }}-linux-x64-cuda13.tar.gz
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.version }}-cuda13
             ${{ steps.image.outputs.name }}:latest-cuda13

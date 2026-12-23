@@ -137,47 +137,54 @@ fn write_raw_tar_gz(archive: &Path, raw_name: &str, typeflag: u8) {
     gz.finish().unwrap();
 }
 
-fn create_release_assets(root: &Path, corrupt_cuda13: bool, revision: &str) -> PathBuf {
-    let source = root.join("built");
-    let worker = source.join(WORKER_RELATIVE);
+fn release_bundle(source: &Path, executable: &str, revision: &str, flavor: &str) {
+    let worker = source.join(executable);
     fs::create_dir_all(worker.parent().unwrap()).unwrap();
-    fs::write(&worker, b"#!/bin/false\n").unwrap();
+    fs::write(&worker, b"worker").unwrap();
     let runtime = source.join(RUNTIME_RELATIVE);
     fs::create_dir_all(&runtime).unwrap();
-    fs::write(runtime.join("libggml-base.so.0.24.0"), b"base").unwrap();
+    let mut manifest = json!({
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "llama_revision": revision,
+        "executable": executable,
+        "executable_sha256": digest(&worker).unwrap(),
+        "runtime_dir": RUNTIME_RELATIVE,
+        "execution_mode": "full",
+    });
+    if executable.ends_with("-snapshot-worker") {
+        manifest["protocol"] = json!("unridden-snapshot-v1");
+        manifest["execution_mode"] = json!("split18-30");
+    }
+    let mut libraries = BTreeMap::new();
+    let library = match flavor {
+        "metal" => {
+            manifest["platform"] = json!("macos-arm64");
+            manifest["backend"] = json!("metal");
+            "libggml-metal.dylib"
+        }
+        "cuda13" => "libcudart.so.13",
+        "cuda12" => "libcudart.so.12",
+        "cpu" => "libggml-cpu.so",
+        _ => panic!("unknown fixture flavor {flavor}"),
+    };
+    if flavor.starts_with("cuda") {
+        manifest["cuda"] = json!(true);
+    }
+    fs::write(runtime.join(library), b"runtime").unwrap();
+    libraries.insert(library.to_owned(), sha256_bytes(b"runtime"));
+    manifest["runtime_bundle_sha256"] = json!(bundle_digest(&libraries));
+    manifest["runtime_sha256"] = json!(libraries);
+    fs::write(source.join(MANIFEST_NAME), manifest.to_string()).unwrap();
+}
 
+fn create_release_assets(root: &Path, corrupt_cuda13: bool, revision: &str) -> PathBuf {
     let assets = root.join("assets");
     fs::create_dir_all(&assets).unwrap();
 
-    // Linux manifests match the legacy pre-macOS shape (no platform or backend keys).
-    let flavors: [(&str, Value); 4] = [
-        (
-            "cuda13",
-            json!({"cuda": true, "runtime_sha256": {"libcudart.so.13": "0".repeat(64)}}),
-        ),
-        (
-            "cuda12",
-            json!({"cuda": true, "runtime_sha256": {"libcudart.so.12": "0".repeat(64)}}),
-        ),
-        ("cpu", json!({})),
-        (
-            "metal",
-            json!({"platform": "macos-arm64", "backend": "metal", "cuda": false}),
-        ),
-    ];
-
     let mut lines = Vec::new();
-    for (flavor, fields) in flavors {
-        let mut manifest = json!({
-            "schema_version": MANIFEST_SCHEMA_VERSION,
-            "llama_revision": revision,
-            "executable": WORKER_RELATIVE,
-            "runtime_dir": RUNTIME_RELATIVE,
-        });
-        for (k, v) in fields.as_object().unwrap() {
-            manifest[k] = v.clone();
-        }
-        fs::write(source.join(MANIFEST_NAME), manifest.to_string()).unwrap();
+    for flavor in ["cuda13", "cuda12", "cpu", "metal"] {
+        let source = root.join(format!("built-{flavor}"));
+        release_bundle(&source, WORKER_RELATIVE, revision, flavor);
         let name = asset_name(VERSION, flavor, "worker").unwrap();
         let archive = assets.join(&name);
         pack(&source, &archive).unwrap();
@@ -337,8 +344,8 @@ fn relative_members_resolve_against_the_manifest() {
 #[test]
 fn relocatable_manifest_may_not_point_outside_itself() {
     let cases = [
-        ("/somewhere/unridden-worker", "relative"),
-        ("../outside/unridden-worker", "escapes"),
+        ("/somewhere/sidepull-worker", "relative"),
+        ("../outside/sidepull-worker", "escapes"),
         ("", "does not name"),
     ];
     for (value, expected_msg) in cases {
@@ -478,7 +485,7 @@ fn packing_refuses_bad_layout_schema1_existing_archive_and_missing_member() {
     create_bundle(
         &bad_exec,
         WORKER_RELATIVE,
-        json!({"executable": "somewhere-else/unridden-worker"}),
+        json!({"executable": "somewhere-else/sidepull-worker"}),
     );
     let err = pack(&bad_exec, &dir.path().join("a.tar.gz")).unwrap_err();
     assert!(err.to_string().contains("executable"), "got {err}");
@@ -681,28 +688,32 @@ fn snapshot_bundle_packs_unpacks_and_checks_manifest_executable() {
     }
     let err = unpack(&broken, &dir.path().join("broken-out")).unwrap_err();
     assert!(
-        err.to_string().contains("unridden-snapshot-worker"),
+        err.to_string().contains("sidepull-snapshot-worker"),
         "got {err}"
     );
 }
 
 #[test]
 fn asset_names_platform_flavor_and_runtime_environment_helpers() {
+    for version in ["", "../x", "1/2", "1 2", "1?other", "1#other"] {
+        assert!(asset_name(version, "cpu", "worker").is_err());
+        assert!(bundle::legacy_asset_name(version, "cpu", "worker").is_err());
+    }
     assert_eq!(
         asset_name("0.2.0", "cuda13", "worker").unwrap(),
-        "unridden-worker-0.2.0-linux-x64-cuda13.tar.gz"
+        "sidepull-worker-0.2.0-linux-x64-cuda13.tar.gz"
     );
     assert!(asset_name("0.2.0", "cuda11", "worker").is_err());
 
     assert_eq!(
         asset_name("0.4.0", "cuda13", "snapshot-worker").unwrap(),
-        "unridden-snapshot-worker-0.4.0-linux-x64-cuda13.tar.gz"
+        "sidepull-snapshot-worker-0.4.0-linux-x64-cuda13.tar.gz"
     );
     assert!(asset_name("0.4.0", "cuda13", "server").is_err());
 
     assert_eq!(
         asset_name("0.5.0", "metal", "worker").unwrap(),
-        "unridden-worker-0.5.0-macos-arm64-metal.tar.gz"
+        "sidepull-worker-0.5.0-macos-arm64-metal.tar.gz"
     );
     assert_eq!(flavor_platform("metal").unwrap(), "macos-arm64");
     assert_eq!(flavor_platform("cpu").unwrap(), "linux-x64");
@@ -745,6 +756,102 @@ fn asset_names_platform_flavor_and_runtime_environment_helpers() {
         );
         assert!(!prepended.contains_key(other));
     }
+}
+
+#[test]
+fn bundle_layout_rejects_lookalikes_and_path_redirects() {
+    for invalid in [
+        "build/other-worker",
+        "build/sidepull-so1-probe",
+        "build/unridden-so1-probe",
+        "build/sidepull-worker.bak",
+        "build/./sidepull-worker",
+        "build//sidepull-worker",
+        "build/../build/unridden-worker",
+        "./build/sidepull-snapshot-worker",
+        "extra/build/unridden-snapshot-worker",
+    ] {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source");
+        release_bundle(&source, WORKER_RELATIVE, TESTED_LLAMA_REVISION, "cpu");
+        let path = source.join(MANIFEST_NAME);
+        let mut manifest = read_manifest(&path).unwrap();
+        manifest["executable"] = json!(invalid);
+        fs::write(&path, manifest.to_string()).unwrap();
+        let archive = dir.path().join("bad.tar.gz");
+        assert!(pack(&source, &archive).is_err(), "{invalid}");
+        assert!(!archive.exists());
+        assert!(verify(&source).is_err(), "{invalid}");
+        for kind in ["worker", "snapshot-worker"] {
+            assert!(
+                fetch::check_bundle(&manifest, "test", kind, "cpu").is_err(),
+                "{invalid}"
+            );
+        }
+    }
+}
+
+#[test]
+fn renamed_executables_must_match_the_worker_metadata() {
+    for product in ["sidepull", "unridden"] {
+        for (kind, other) in [("worker", "snapshot-worker"), ("snapshot-worker", "worker")] {
+            let dir = tempdir().unwrap();
+            let source = dir.path().join("source");
+            let original = format!("build/{product}-{other}");
+            let renamed = format!("build/{product}-{kind}");
+            release_bundle(&source, &original, TESTED_LLAMA_REVISION, "cpu");
+            fs::rename(source.join(original), source.join(&renamed)).unwrap();
+            let path = source.join(MANIFEST_NAME);
+            let mut manifest = read_manifest(&path).unwrap();
+            manifest["executable"] = json!(renamed);
+            fs::write(&path, manifest.to_string()).unwrap();
+            assert!(fetch::check_bundle(&manifest, "test", kind, "cpu").is_err());
+            assert!(verify(&source).is_err());
+            assert!(pack(&source, &dir.path().join("mixed.tar.gz")).is_err());
+        }
+        let mut full = json!({
+            "executable": format!("build/{product}-snapshot-worker"),
+            "protocol": "unridden-snapshot-v1",
+            "execution_mode": "full",
+            "profile": "full-v1",
+        });
+        fetch::check_bundle(&full, "test", "snapshot-worker", "cpu").unwrap();
+        full["platform"] = json!("macos-arm64");
+        full["backend"] = json!("metal");
+        assert!(fetch::check_bundle(&full, "test", "snapshot-worker", "metal").is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worker_symlink_cannot_redirect_to_a_different_bundle_executable() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("source");
+    release_bundle(
+        &source,
+        "build/unridden-snapshot-worker",
+        TESTED_LLAMA_REVISION,
+        "cpu",
+    );
+    std::os::unix::fs::symlink("unridden-snapshot-worker", source.join(WORKER_RELATIVE)).unwrap();
+    let path = source.join(MANIFEST_NAME);
+    let mut manifest = read_manifest(&path).unwrap();
+    manifest["executable"] = json!(WORKER_RELATIVE);
+    fs::write(path, manifest.to_string()).unwrap();
+    let archive = dir.path().join("redirect.tar.gz");
+    assert!(verify(&source).is_err());
+    assert!(pack(&source, &archive).is_err());
+    let mut tar = Builder::new(GzEncoder::new(
+        File::create(&archive).unwrap(),
+        Compression::default(),
+    ));
+    tar.follow_symlinks(false);
+    tar.append_dir_all(".", &source).unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    let output = dir.path().join("installed");
+    let error = fetch::install(&archive, &output, "test", "worker", "cpu").unwrap_err();
+    assert!(error.to_string().contains("executable"), "{error}");
+    assert!(!output.exists());
 }
 
 #[test]
@@ -1038,29 +1145,19 @@ fn offline_fetch_happy_paths_and_tested_revision() {
     assert_eq!(mac_res.flavor, "metal");
     assert_eq!(
         mac_res.asset,
-        format!("unridden-worker-{VERSION}-macos-arm64-metal.tar.gz")
+        format!("sidepull-worker-{VERSION}-macos-arm64-metal.tar.gz")
     );
     assert!(mac_out.join(WORKER_RELATIVE).is_file());
     assert_eq!(mac_env.detected_flavors.lock().unwrap()[0].0, "metal");
 
     // Snapshot worker.
     let snap_src = dir.path().join("snapshot-built");
-    fs::create_dir_all(snap_src.join(SNAPSHOT_WORKER_RELATIVE).parent().unwrap()).unwrap();
-    fs::write(snap_src.join(SNAPSHOT_WORKER_RELATIVE), b"#!/bin/false\n").unwrap();
-    fs::create_dir_all(snap_src.join(RUNTIME_RELATIVE)).unwrap();
-    fs::write(
-        snap_src.join(MANIFEST_NAME),
-        json!({
-            "schema_version": MANIFEST_SCHEMA_VERSION,
-            "llama_revision": TESTED_LLAMA_REVISION,
-            "executable": SNAPSHOT_WORKER_RELATIVE,
-            "runtime_dir": RUNTIME_RELATIVE,
-            "cuda": true,
-            "runtime_sha256": {"libcudart.so.13": "0".repeat(64)},
-        })
-        .to_string(),
-    )
-    .unwrap();
+    release_bundle(
+        &snap_src,
+        SNAPSHOT_WORKER_RELATIVE,
+        TESTED_LLAMA_REVISION,
+        "cuda13",
+    );
     let snap_name = asset_name(VERSION, "cuda13", "snapshot-worker").unwrap();
     let snap_archive = assets.join(&snap_name);
     pack(&snap_src, &snap_archive).unwrap();
@@ -1102,6 +1199,163 @@ fn offline_fetch_happy_paths_and_tested_revision() {
     .unwrap();
     assert_eq!(alt_res.llama_revision, alt_rev);
     assert!(!alt_res.tested_revision);
+}
+
+#[test]
+fn fetch_uses_the_listed_legacy_asset_and_preserves_its_manifest() {
+    for (tag, kind, flavor, platform, repository) in [
+        ("v0.6.1", "worker", "cpu", "linux-x64", "OttoOps/unridden"),
+        (
+            "v0.7.0",
+            "worker",
+            "metal",
+            "macos-arm64",
+            "OttoOps/unridden",
+        ),
+        (
+            "v0.11.0",
+            "snapshot-worker",
+            "cuda13",
+            "linux-x64",
+            RELEASE_REPOSITORY,
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source");
+        let executable = format!("build/unridden-{kind}");
+        release_bundle(&source, &executable, TESTED_LLAMA_REVISION, flavor);
+        let manifest_bytes = fs::read(source.join(MANIFEST_NAME)).unwrap();
+        let version = tag.strip_prefix('v').unwrap();
+        let name = format!("unridden-{kind}-{version}-{platform}-{flavor}.tar.gz");
+        let archive = pack(&source, &dir.path().join(&name)).unwrap();
+        let checksum = digest(&archive).unwrap();
+        fs::write(
+            dir.path().join(CHECKSUM_FILE),
+            format!("{checksum} *{name}\n"),
+        )
+        .unwrap();
+        let mut env = FakeEnv::linux(dir.path().to_owned());
+        env.host = platform.to_owned();
+        env.attest = AttestBehavior::Passing;
+        let output = dir.path().join("installed");
+        let options = FetchOptions {
+            output: output.clone(),
+            kind: kind.to_owned(),
+            flavor: Some(flavor.to_owned()),
+            requested_version: Some(tag.to_owned()),
+            require_attestation: true,
+            ..FetchOptions::default()
+        };
+        let result = fetch_with(&options, &env).unwrap();
+        assert_eq!(result.asset, name);
+        assert_eq!(result.sha256, checksum);
+        assert_eq!(result.tag, tag);
+        assert!(result.attested);
+        assert_eq!(*env.recorded_attest_repos.lock().unwrap(), [repository]);
+        assert_eq!(verify(&output).unwrap()["executable"], executable);
+        assert_eq!(
+            fs::read(output.join(MANIFEST_NAME)).unwrap(),
+            manifest_bytes
+        );
+        assert!(!output.join(bundle::kind_executable(kind).unwrap()).exists());
+        assert!(
+            fetch_with(&options, &env)
+                .unwrap_err()
+                .message()
+                .contains("exists")
+        );
+        assert_eq!(
+            fs::read(output.join(MANIFEST_NAME)).unwrap(),
+            manifest_bytes
+        );
+    }
+}
+
+#[test]
+fn prefer_sidepull_and_never_retry_a_failed_download_under_the_legacy_name() {
+    let dir = tempdir().unwrap();
+    let assets = dir.path();
+    let env = FakeEnv::linux(assets.to_owned());
+    let options = FetchOptions {
+        output: assets.join("installed"),
+        flavor: Some("cpu".to_owned()),
+        requested_version: Some("0.11.0".to_owned()),
+        ..FetchOptions::default()
+    };
+    let publish = |product: &str| {
+        let source = assets.join(product);
+        release_bundle(
+            &source,
+            &format!("build/{product}-worker"),
+            TESTED_LLAMA_REVISION,
+            "cpu",
+        );
+        let name = format!("{product}-worker-0.11.0-linux-x64-cpu.tar.gz");
+        let archive = pack(&source, &assets.join(&name)).unwrap();
+        (name, digest(&archive).unwrap())
+    };
+    let (legacy, old_hash) = publish("unridden");
+    let (canonical, new_hash) = publish("sidepull");
+    let sums = assets.join(CHECKSUM_FILE);
+    for (entry, expected) in [
+        (format!("{}  {canonical}", "0".repeat(64)), "hashes to"),
+        (format!("invalid  {canonical}"), "invalid SHA256SUMS"),
+        (canonical.clone(), "invalid SHA256SUMS"),
+        (
+            format!("{new_hash}  {canonical}\n{new_hash} *{canonical}"),
+            "duplicate SHA256SUMS",
+        ),
+    ] {
+        fs::write(&sums, format!("{old_hash}  {legacy}\n{entry}\n")).unwrap();
+        let err = fetch_with(&options, &env).unwrap_err();
+        assert!(err.message().contains(expected), "{err}");
+        assert!(!options.output.exists());
+    }
+    fs::write(
+        &sums,
+        format!("{old_hash}  {legacy}\n{new_hash}  {canonical}\n"),
+    )
+    .unwrap();
+    let result = fetch_with(&options, &env).unwrap();
+    assert_eq!(result.asset, canonical);
+    assert_eq!(result.sha256, new_hash);
+    assert_eq!(
+        verify(&options.output).unwrap()["executable"],
+        WORKER_RELATIVE
+    );
+    fs::remove_file(assets.join(&canonical)).unwrap();
+    let missing = FetchOptions {
+        output: assets.join("missing"),
+        ..options
+    };
+    let err = fetch_with(&missing, &env).unwrap_err();
+    assert!(
+        err.message().contains("404") && err.message().contains(&canonical),
+        "{err}"
+    );
+    assert!(!missing.output.exists());
+}
+
+#[test]
+fn neither_spelling_allows_cross_kind_or_tampered_installs() {
+    for product in ["sidepull", "unridden"] {
+        for (kind, wrong) in [("worker", "snapshot-worker"), ("snapshot-worker", "worker")] {
+            let dir = tempdir().unwrap();
+            let source = dir.path().join("source");
+            let executable = format!("build/{product}-{kind}");
+            release_bundle(&source, &executable, TESTED_LLAMA_REVISION, "cpu");
+            let archive = pack(&source, &dir.path().join("worker.tar.gz")).unwrap();
+            let output = dir.path().join("installed");
+            let err = fetch::install(&archive, &output, "test", wrong, "cpu").unwrap_err();
+            assert!(err.message().contains("executable"), "{err}");
+            assert!(!output.exists());
+            fs::write(source.join(&executable), b"changed").unwrap();
+            let altered = pack(&source, &dir.path().join("altered.tar.gz")).unwrap();
+            let err = fetch::install(&altered, &output, "test", kind, "cpu").unwrap_err();
+            assert!(err.message().contains("executable hash"), "{err}");
+            assert!(!output.exists());
+        }
+    }
 }
 
 #[test]
@@ -1616,6 +1870,7 @@ fn cli_help_bundle_roundtrip_and_exit_codes() {
     assert!(verify_out.status.success());
     let summary: Value = serde_json::from_slice(&verify_out.stdout).unwrap();
     assert_eq!(summary["directory"], unpacked.display().to_string());
+    assert_eq!(summary["executable"], WORKER_RELATIVE);
     assert_eq!(summary["backend"], "metal");
     assert_eq!(summary["platform"], "macos-arm64");
     assert_eq!(summary["llama_revision"], "0".repeat(40));
@@ -1687,9 +1942,10 @@ fn cli_help_bundle_roundtrip_and_exit_codes() {
     assert_eq!(metal["platform"], "macos-arm64");
     assert_eq!(metal["backend"], "metal");
     assert_eq!(metal["kind"], "worker");
+    assert_eq!(metal["executable"], WORKER_RELATIVE);
     assert_eq!(
         metal["asset_name"],
-        "unridden-worker-0.0.0-ci-macos-arm64-metal.tar.gz"
+        "sidepull-worker-0.0.0-ci-macos-arm64-metal.tar.gz"
     );
 
     let snap_out = Command::new(bin)
@@ -1710,9 +1966,10 @@ fn cli_help_bundle_roundtrip_and_exit_codes() {
     assert_eq!(snap["platform"], "linux-x64");
     assert_eq!(snap["backend"], "cuda");
     assert_eq!(snap["kind"], "snapshot-worker");
+    assert_eq!(snap["executable"], SNAPSHOT_WORKER_RELATIVE);
     assert_eq!(
         snap["asset_name"],
-        "unridden-snapshot-worker-0.8.0-linux-x64-cuda13.tar.gz"
+        "sidepull-snapshot-worker-0.8.0-linux-x64-cuda13.tar.gz"
     );
 
     // Invalid flavor/kind combination and empty version fail with exit code 2.

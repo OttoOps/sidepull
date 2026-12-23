@@ -293,7 +293,7 @@ struct WorkerBuildArgs {
     #[arg(long)]
     check_glimmer: bool,
 
-    /// Optional path to the native C++ worker sources (defaults to unridden/api/native).
+    /// Directory containing the Sidepull worker CMakeLists.txt (defaults to checkout sources).
     #[arg(long)]
     source: Option<PathBuf>,
 }
@@ -308,7 +308,7 @@ struct WorkerBuildSnapshotArgs {
     #[arg(long)]
     output: PathBuf,
 
-    /// Optional path to the native C++ worker sources (defaults to unridden/api/native).
+    /// Directory containing the Sidepull worker CMakeLists.txt (defaults to checkout sources).
     #[arg(long)]
     source: Option<PathBuf>,
 }
@@ -394,7 +394,7 @@ enum BundleCommand {
         /// Version string embedded in asset_name (defaults to crate version).
         #[arg(long)]
         version: Option<String>,
-        /// Optional worker flavor to include asset_name, platform, and backend.
+        /// Include the new release filename, executable, platform and backend for this flavor.
         #[arg(long, value_enum)]
         flavor: Option<Flavor>,
         /// Bundle kind when --flavor is provided.
@@ -1410,6 +1410,7 @@ fn run_bundle(command: BundleCommand) -> Result<(), String> {
             let manifest = bundle::verify(&directory).map_err(|err| err.to_string())?;
             let summary = json!({
                 "directory": directory.display().to_string(),
+                "executable": manifest["executable"],
                 "backend": manifest.get("backend").cloned().unwrap_or(Value::Null),
                 "platform": manifest.get("platform").cloned().unwrap_or(Value::Null),
                 "llama_revision": manifest.get("llama_revision").cloned().unwrap_or(Value::Null),
@@ -1467,6 +1468,10 @@ fn run_bundle(command: BundleCommand) -> Result<(), String> {
                 let backend = bundle::flavor_backend(flavor_str).map_err(|err| err.to_string())?;
                 info.insert("version".to_owned(), Value::String(ver));
                 info.insert("kind".to_owned(), Value::String(kind_str.to_owned()));
+                info.insert(
+                    "executable".to_owned(),
+                    json!(bundle::kind_executable(kind_str).map_err(|err| err.to_string())?),
+                );
                 info.insert("flavor".to_owned(), Value::String(flavor_str.to_owned()));
                 info.insert("platform".to_owned(), Value::String(platform.to_owned()));
                 info.insert("backend".to_owned(), Value::String(backend.to_owned()));

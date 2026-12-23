@@ -1,13 +1,13 @@
 //! Download, verify, attest, and atomically install a published native worker bundle.
 //!
-//! Mirrors `unridden/api/native/fetch.py` without invoking Python, preserving SHA-256 verification,
-//! historical `OttoOps/unridden` attestation identity for `v0.6.0`/`v0.6.1`/`v0.7.0` (ADR 0019),
-//! legacy pre-macOS manifest defaults, CUDA runtime major checks, and atomic no-replace install.
+//! The release checksum list selects the asset name (ADR 0028). Historical signing
+//! identities (ADR 0019) are independent of worker filenames.
 
 use crate::bundle::{
     self, BundleError, FLAVORS, LINUX_PLATFORM, MACOS_MINIMUM, MACOS_PLATFORM, MANIFEST_NAME,
     PLATFORM_FLAVORS,
 };
+use crate::worker_names::manifest_kind;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -389,21 +389,44 @@ pub fn download(url: &str, destination: &Path) -> Result<PathBuf> {
 
 /// Parse `sha256sum` output (`<64-hex>  [*]<filename>`), lowercasing digests.
 pub fn parse_checksums(text: &str) -> Result<BTreeMap<String, String>> {
+    parse_release_checksums(text, &[])
+}
+
+fn parse_release_checksums(text: &str, candidates: &[&str]) -> Result<BTreeMap<String, String>> {
     let mut checksums = BTreeMap::new();
     for line in text.lines() {
-        let trimmed = line.trim();
-        let mut parts = trimmed.split_whitespace();
-        let (Some(digest_hex), Some(raw_name), None) = (parts.next(), parts.next(), parts.next())
-        else {
+        let mut parts = line.split_whitespace();
+        let Some(digest_hex) = parts.next() else {
             continue;
         };
-        if digest_hex.len() != 64 || !digest_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
+        if candidates.contains(&digest_hex.trim_start_matches('*')) {
+            return Err(FetchError::new(format!(
+                "invalid {CHECKSUM_FILE} entry for {digest_hex}"
+            )));
         }
+        let Some(raw_name) = parts.next() else {
+            continue;
+        };
         let name = match raw_name.strip_prefix('*') {
             Some(rest) if !rest.is_empty() => rest,
             _ => raw_name,
         };
+        if parts.next().is_some()
+            || digest_hex.len() != 64
+            || !digest_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            if candidates.contains(&name) {
+                return Err(FetchError::new(format!(
+                    "invalid {CHECKSUM_FILE} entry for {name}"
+                )));
+            }
+            continue;
+        }
+        if candidates.contains(&name) && checksums.contains_key(name) {
+            return Err(FetchError::new(format!(
+                "duplicate {CHECKSUM_FILE} entry for {name}"
+            )));
+        }
         checksums.insert(name.to_owned(), digest_hex.to_ascii_lowercase());
     }
     if checksums.is_empty() {
@@ -498,6 +521,11 @@ pub fn check_bundle(manifest: &Value, name: &str, kind: &str, flavor: &str) -> R
     let expected_platform = bundle::flavor_platform(flavor)?;
     let expected_backend = bundle::flavor_backend(flavor)?;
     let expected_executable = bundle::kind_executable(kind)?;
+    if !bundle::kind_platforms(kind)?.contains(&expected_platform) {
+        return Err(FetchError::new(format!(
+            "{kind} bundles are unavailable for {expected_platform}"
+        )));
+    }
 
     let found_platform = match manifest.get("platform") {
         Some(val) => Some(val.clone()),
@@ -513,12 +541,9 @@ pub fn check_bundle(manifest: &Value, name: &str, kind: &str, flavor: &str) -> R
             Some(Value::String(if cuda { "cuda" } else { "cpu" }.to_owned()))
         }
     };
-    let found_executable = manifest.get("executable").cloned();
-
     let checks = [
         ("platform", found_platform, expected_platform),
         ("backend", found_backend, expected_backend),
-        ("executable", found_executable, expected_executable),
     ];
     for (field, found, expected) in checks {
         if found.as_ref().and_then(Value::as_str) != Some(expected) {
@@ -527,6 +552,14 @@ pub fn check_bundle(manifest: &Value, name: &str, kind: &str, flavor: &str) -> R
                 format_manifest_value(found.as_ref())
             )));
         }
+    }
+
+    let executable = manifest.get("executable");
+    if manifest_kind(manifest) != Some(kind) {
+        return Err(FetchError::new(format!(
+            "{name} has incompatible executable or metadata for {kind} (found {}, expected '{expected_executable}' or its legacy name)",
+            format_manifest_value(executable)
+        )));
     }
 
     if let Some(wanted) = flavor.strip_prefix("cuda") {
@@ -623,6 +656,7 @@ pub fn install_with(
     let staged = bundle::unpack(archive, &staging.path().join("bundle"))?;
     let manifest = bundle::read_manifest(&staged.join(MANIFEST_NAME))?;
     check_bundle(&manifest, name, kind, flavor)?;
+    bundle::verify(&staged)?;
     match env.rename_noreplace(&staged, output) {
         Ok(()) => Ok(()),
         Err(RenameError::AlreadyExists) => {
@@ -688,7 +722,8 @@ pub fn fetch_with(options: &FetchOptions, env: &dyn FetchEnv) -> Result<FetchRes
 
     let tag = release_tag(options.requested_version.as_deref());
     let version = tag.strip_prefix('v').unwrap_or(&tag);
-    let name = bundle::asset_name(version, &flavor, &options.kind)?;
+    let canonical = bundle::asset_name(version, &flavor, &options.kind)?;
+    let legacy = bundle::legacy_asset_name(version, &flavor, &options.kind)?;
     let base = format!(
         "https://github.com/{}/releases/download/{tag}",
         options.repository
@@ -700,14 +735,17 @@ pub fn fetch_with(options: &FetchOptions, env: &dyn FetchEnv) -> Result<FetchRes
     let sums_path = scratch.path().join(CHECKSUM_FILE);
     env.download(&format!("{base}/{CHECKSUM_FILE}"), &sums_path)?;
     let sums_text = fs::read_to_string(&sums_path)?;
-    let checksums = parse_checksums(&sums_text)?;
-    let expected = checksums.get(&name).ok_or_else(|| {
-        let published = checksums.keys().cloned().collect::<Vec<_>>().join(", ");
-        FetchError::new(format!(
-            "{CHECKSUM_FILE} for {tag} does not list {name}; the release publishes: {published}"
-        ))
-    })?;
-    let archive_path = scratch.path().join(&name);
+    let checksums = parse_release_checksums(&sums_text, &[&canonical, &legacy])?;
+    let (name, expected) = checksums
+        .get_key_value(&canonical)
+        .or_else(|| checksums.get_key_value(&legacy))
+        .ok_or_else(|| {
+            let published = checksums.keys().cloned().collect::<Vec<_>>().join(", ");
+            FetchError::new(format!(
+                "{CHECKSUM_FILE} for {tag} does not list {canonical} or {legacy}; the release publishes: {published}"
+            ))
+        })?;
+    let archive_path = scratch.path().join(name);
     env.download(&format!("{base}/{name}"), &archive_path)?;
     let actual = bundle::digest(&archive_path)?;
     if actual != *expected {
@@ -721,7 +759,7 @@ pub fn fetch_with(options: &FetchOptions, env: &dyn FetchEnv) -> Result<FetchRes
     install_with(
         &archive_path,
         &options.output,
-        &name,
+        name,
         &options.kind,
         &flavor,
         env,
@@ -740,7 +778,7 @@ pub fn fetch_with(options: &FetchOptions, env: &dyn FetchEnv) -> Result<FetchRes
         tag,
         kind: options.kind.clone(),
         flavor,
-        asset: name,
+        asset: name.clone(),
         sha256: actual,
         attested,
         llama_revision: revision,

@@ -115,8 +115,8 @@ runs:
         SIDEPULL_BIN: ${{ steps.cli.outputs.bin }}
         VERSION: ${{ inputs.version }}
       run: |
-        name="$("$SIDEPULL_BIN" bundle info --version "$VERSION" --flavor metal | jq -r '.asset_name')"
-        test -n "${name}"
+        name="$("$SIDEPULL_BIN" bundle info --version "$VERSION" --flavor metal | jq -er '.asset_name')"
+        test "$name" = "sidepull-worker-$VERSION-macos-arm64-metal.tar.gz"
         "$SIDEPULL_BIN" bundle pack \
           --directory build/api-worker --output "dist/${name}"
         echo "name=${name}" >> "$GITHUB_OUTPUT"
@@ -146,6 +146,7 @@ runs:
           '
             .platform == "macos-arm64"
             and .backend == "metal"
+            and .executable == "build/sidepull-worker"
             and .macos_deployment_target == $macos
             and .llama_revision == $rev
             and .tested_revision == false
@@ -169,9 +170,11 @@ runs:
         RELOCATED_DIR: ${{ steps.relocate.outputs.dir }}
       run: |
         dir="${RELOCATED_DIR}"
-        otool -l "${dir}/build/unridden-worker" | grep -A2 LC_RPATH \
+        test -x "${dir}/build/sidepull-worker"
+        test ! -L "${dir}/build/sidepull-worker"
+        otool -l "${dir}/build/sidepull-worker" | grep -A2 LC_RPATH \
           | grep '@loader_path/../runtime' >/dev/null
-        outside="$(otool -L "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib \
+        outside="$(otool -L "${dir}/build/sidepull-worker" "${dir}"/runtime/*.dylib \
           | grep -E '^\s' | awk '{print $1}' \
           | grep -vE '^(@rpath/|@loader_path/|/usr/lib/|/System/Library/)' || true)"
         if [ -n "${outside}" ]; then
@@ -180,7 +183,7 @@ runs:
         fi
         want="$("$SIDEPULL_BIN" bundle info | jq -r '.macos_minimum')"
         test -n "${want}"
-        for binary in "${dir}/build/unridden-worker" "${dir}"/runtime/*.dylib; do
+        for binary in "${dir}/build/sidepull-worker" "${dir}"/runtime/*.dylib; do
           minos="$(otool -l "${binary}" | awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { seen = 1 } seen && $1 == "minos" && !found { print $2; found = 1 }')"
           if [ "${minos}" != "${want}" ]; then
             echo "::error::${binary##*/} targets macOS '${minos}', not ${want}"
@@ -197,7 +200,7 @@ runs:
         dir="${{ steps.relocate.outputs.dir }}"
         set +e
         DYLD_LIBRARY_PATH="${dir}/runtime" DYLD_PRINT_LIBRARIES=1 \
-          "${dir}/build/unridden-worker" --gpu \
+          "${dir}/build/sidepull-worker" --gpu \
           --model "${RUNNER_TEMP}/no-model.gguf" --model-sha256 "$(printf '0%.0s' {1..64})" \
           --runtime-sha256 "$(printf '0%.0s' {1..64})" --runtime-dir "${dir}/runtime" \
           --context 2048 --batch 256 --ubatch 256 --threads 2 --max-questions 1 \

@@ -961,7 +961,7 @@ impl CommandRunner for FakeWorkerRunner {
                 .position(|a| a == "--target")
                 .and_then(|i| args.get(i + 1))
                 .map(String::as_str)
-                .unwrap_or("unridden-worker");
+                .unwrap_or("sidepull-worker");
             fs::write(scratch.join(target), format!("{target}-binary"))?;
         }
         if program == "ctest" && self.fail_on_ctest {
@@ -1193,12 +1193,17 @@ fn build_worker_validate_base_and_full_build_contracts() {
 
     let configured = runner.configured_args();
     assert!(configured.contains(&"-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0".to_owned()));
-    assert!(!configured.contains(&"-DUNRIDDEN_CHECK_GLIMMER=ON".to_owned()));
+    assert!(!configured.contains(&"-DSIDEPULL_CHECK_GLIMMER=ON".to_owned()));
     assert!(
         !output.join("cmake").exists(),
         "cmake scratch must be removed"
     );
-    assert!(output.join(WORKER_RELATIVE).is_file());
+    assert_eq!(WORKER_RELATIVE, "build/sidepull-worker");
+    assert_eq!(
+        fs::read(output.join(WORKER_RELATIVE)).unwrap(),
+        b"sidepull-worker-binary"
+    );
+    assert!(!output.join("build/unridden-worker").exists());
     assert!(
         fs::symlink_metadata(output.join(RUNTIME_RELATIVE).join("libggml-metal.dylib"))
             .unwrap()
@@ -1265,7 +1270,7 @@ fn build_worker_validate_base_and_full_build_contracts() {
     assert!(
         runner_glimmer
             .configured_args()
-            .contains(&"-DUNRIDDEN_CHECK_GLIMMER=ON".to_owned())
+            .contains(&"-DSIDEPULL_CHECK_GLIMMER=ON".to_owned())
     );
     assert!(manifest_glimmer["source_sha256"]["glimmer-vocab-test.cpp"].is_string());
 
@@ -1427,7 +1432,7 @@ fn build_worker_snapshot_from_source_contracts() {
     let output = dir.path().join("snapshot-worker");
     let manifest = build_snapshot_from_source(&base, &output, &native_dir, &runner).unwrap();
 
-    // Verify exact cmake invocations (configure + --target unridden-snapshot-worker -j 4, NO ctest)
+    // Verify exact cmake invocations (configure + --target sidepull-snapshot-worker -j 4, NO ctest)
     let calls = runner.calls();
     assert_eq!(calls.len(), 2, "calls={calls:?}");
     assert!(
@@ -1472,7 +1477,15 @@ fn build_worker_snapshot_from_source_contracts() {
         !output.join("cmake").exists(),
         "cmake scratch must be removed"
     );
-    assert!(output.join(SNAPSHOT_EXECUTABLE_RELATIVE).is_file());
+    assert_eq!(
+        SNAPSHOT_EXECUTABLE_RELATIVE,
+        "build/sidepull-snapshot-worker"
+    );
+    assert_eq!(
+        fs::read(output.join(SNAPSHOT_EXECUTABLE_RELATIVE)).unwrap(),
+        b"sidepull-snapshot-worker-binary"
+    );
+    assert!(!output.join("build/unridden-snapshot-worker").exists());
     assert!(
         fs::symlink_metadata(output.join(RUNTIME_RELATIVE).join("libggml-cuda.so"))
             .unwrap()
@@ -2445,7 +2458,7 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
     assert_eq!(bundle::verify(&v1_out).unwrap(), v1_manifest);
     fetch::check_bundle(
         &v1_manifest,
-        "unridden-worker-0.8.0-linux-x64-cpu.tar.gz",
+        "sidepull-worker-0.8.0-linux-x64-cpu.tar.gz",
         "worker",
         "cpu",
     )
@@ -2478,7 +2491,7 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
     assert_eq!(bundle::verify(&snap_out).unwrap(), snap_manifest);
     fetch::check_bundle(
         &snap_manifest,
-        "unridden-snapshot-worker-0.8.0-linux-x64-cpu.tar.gz",
+        "sidepull-snapshot-worker-0.8.0-linux-x64-cpu.tar.gz",
         "snapshot-worker",
         "cpu",
     )
@@ -2488,19 +2501,32 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
     //    new Rust-built manifests carrying `source_sha256["build_worker.rs"]` both verify,
     //    pack/unpack, pass fetch checks, and start `Engine` and `Snapshots` cleanly.
     let historical_sha = sha256_bytes(b"historical-python-build-py");
-    for (tag, source_key, source_val) in [
-        ("historical-build-py", "build.py", historical_sha.as_str()),
-        ("rust-build-worker-rs", BUILDER_SOURCE_KEY, ""),
+    for (tag, product, source_key, val) in [
+        (
+            "historical-build-py",
+            "unridden",
+            "build.py",
+            historical_sha,
+        ),
+        (
+            "legacy-rust",
+            "unridden",
+            BUILDER_SOURCE_KEY,
+            builder_source_sha256(),
+        ),
+        (
+            "rust-build-worker-rs",
+            "sidepull",
+            BUILDER_SOURCE_KEY,
+            builder_source_sha256(),
+        ),
     ] {
-        let val = if source_val.is_empty() {
-            builder_source_sha256()
-        } else {
-            source_val.to_owned()
-        };
+        let v1_path = format!("build/{product}-worker");
+        let snap_path = format!("build/{product}-snapshot-worker");
 
         // v1 worker manifest compatibility
         let v1_dir = dir.path().join(format!("v1-{tag}"));
-        let v1_worker = v1_dir.join(WORKER_RELATIVE);
+        let v1_worker = v1_dir.join(&v1_path);
         fs::create_dir_all(v1_worker.parent().unwrap()).unwrap();
         support::install_fixture_worker(&v1_worker);
         let v1_runtime = v1_dir.join(RUNTIME_RELATIVE);
@@ -2517,7 +2543,7 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
             "platform": "linux-x64",
             "backend": "cpu",
             "cuda": false,
-            "executable": WORKER_RELATIVE,
+            "executable": v1_path,
             "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": RUNTIME_RELATIVE,
             "runtime_sha256": checksums,
@@ -2540,7 +2566,7 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
         assert_eq!(bundle::verify(&unpacked).unwrap(), v1_m);
         fetch::check_bundle(
             &v1_m,
-            "unridden-worker-0.8.0-linux-x64-cpu.tar.gz",
+            &format!("{product}-worker-0.8.0-linux-x64-cpu.tar.gz"),
             "worker",
             "cpu",
         )
@@ -2557,11 +2583,17 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
         .await
         .unwrap();
         assert_eq!(engine.health().unwrap()["status"], "ok");
+        #[cfg(target_os = "linux")]
+        assert_process_executable(engine.worker_pid().await.unwrap(), &unpacked.join(&v1_path));
         engine.close().await;
+        assert_eq!(
+            fs::read(unpacked.join(MANIFEST_NAME)).unwrap(),
+            format!("{v1_m}\n").as_bytes()
+        );
 
         // Snapshot worker manifest compatibility
         let snap_dir = dir.path().join(format!("snap-{tag}"));
-        let snap_worker = snap_dir.join(SNAPSHOT_EXECUTABLE_RELATIVE);
+        let snap_worker = snap_dir.join(&snap_path);
         fs::create_dir_all(snap_worker.parent().unwrap()).unwrap();
         support::install_fixture_worker(&snap_worker);
         let snap_runtime = snap_dir.join(RUNTIME_RELATIVE);
@@ -2573,7 +2605,7 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
             "platform": "linux-x64",
             "backend": "cpu",
             "cuda": false,
-            "executable": SNAPSHOT_EXECUTABLE_RELATIVE,
+            "executable": snap_path,
             "executable_sha256": support::fixture_worker_sha256(),
             "runtime_dir": RUNTIME_RELATIVE,
             "runtime_sha256": checksums,
@@ -2601,7 +2633,7 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
         assert_eq!(bundle::verify(&snap_unpacked).unwrap(), snap_m);
         fetch::check_bundle(
             &snap_m,
-            "unridden-snapshot-worker-0.8.0-linux-x64-cpu.tar.gz",
+            &format!("{product}-snapshot-worker-0.8.0-linux-x64-cpu.tar.gz"),
             "snapshot-worker",
             "cpu",
         )
@@ -2633,6 +2665,26 @@ async fn build_worker_zero_python_sources_and_historical_build_py_manifest_compa
         .await
         .unwrap();
         assert_eq!(snapshots.health().await.unwrap()["status"], "ok");
+        #[cfg(target_os = "linux")]
+        assert_process_executable(
+            snapshots.worker_pid().await.unwrap(),
+            &snap_unpacked.join(&snap_path),
+        );
         snapshots.close().await;
+        assert_eq!(
+            fs::read(snap_unpacked.join(MANIFEST_NAME)).unwrap(),
+            format!("{snap_m}\n").as_bytes()
+        );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn assert_process_executable(pid: u32, expected: &Path) {
+    assert_eq!(
+        fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
+        expected.canonicalize().unwrap()
+    );
+    let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap();
+    let filename = expected.file_name().unwrap().to_str().unwrap();
+    assert_eq!(comm.trim_end(), &filename[..filename.len().min(15)]);
 }

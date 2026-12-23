@@ -74,7 +74,9 @@ sidepull worker fetch \
   [--require-attestation]
 ```
 
-Defaults and behavior match the retired `sidepull-api worker fetch` CLI (tag `v0.9.0`):
+The installer looks for the Sidepull asset first in `SHA256SUMS`. It accepts
+the older name only when the new one is absent and checks the executable and
+runtime hashes before installing. See [ADR 0028](adr/0028-sidepull-worker-names.md).
 
 - `--output`: `build/api-worker` for `worker`, `build/api-snapshot-worker` for `snapshot-worker`. Must not already exist.
 - `--flavor`: `metal` on Apple Silicon macOS (requires macOS `14.0` or newer; Intel macOS is refused); on Linux, auto-detected from `nvidia-smi` (`>= 580.65` -> `cuda13`, `>= 525.60` -> `cuda12`, otherwise `cpu`).
@@ -92,9 +94,9 @@ sidepull bundle unpack --archive ARCHIVE --output DIR
 sidepull bundle verify --directory DIR
 ```
 
-- `pack`: requires a schema 2 manifest and standard layout (`build.json`, `build/unridden-worker` or `build/unridden-snapshot-worker`, `runtime/`), preserves shared-library symlinks, omits stray files, and refuses to overwrite an existing archive.
+- `pack` requires a schema 2 manifest and standard layout (`build.json`, `build/sidepull-worker` or `build/sidepull-snapshot-worker`, `runtime/`). It also accepts the [historical filenames](migration.md#worker-names-and-upgrades), preserves shared-library symlinks, omits stray files, and refuses to overwrite an existing archive.
 - `unpack`: refuses an existing target directory, rejects absolute paths, `..` traversal, escaping symlinks or hardlinks, and device/FIFO/special entries, verifies `build.json` and the kind-specific executable, and sets executable permissions (`0755` on Unix).
-- `verify`: re-hashes the executable, every runtime library in `runtime_sha256`, and the sorted compact JSON `runtime_bundle_sha256`, printing JSON with `directory`, `backend`, `platform`, `llama_revision`, and `runtime_bundle_sha256`.
+- `verify` re-hashes the executable, every runtime library in `runtime_sha256`, and the sorted compact JSON `runtime_bundle_sha256`. Its JSON output includes `directory`, `executable`, `backend`, `platform`, `llama_revision`, and `runtime_bundle_sha256`.
 - Exit codes: `0` on success, `2` on validation or I/O errors (`error: ...` on stderr).
 
 ## Phase 2 CLI: `run`, `serve`, `semif`, `worker build|build-snapshot|build-base`, and `evict-cache`
@@ -176,7 +178,7 @@ sidepull worker build-snapshot --base DIR --output DIR [--source DIR]
 
 - `worker build-base` enforces `--jobs` in `1..=4`, checks host/backend compatibility before fetching, exports committed headers through safe tar extraction, applies recorded patches in order, builds shared libraries, stages CUDA redistributables or validates macOS dylib install names, and writes `build.json`.
 - `worker build` validates base checksums, runs `cmake` configure/build (`-j 4`) and `ctest --output-on-failure`, stages runtime libraries preserving symlinks with post-copy re-hashing, removes `cmake/` scratch on success, and writes a relocatable schema 2 `build.json` with no machine-local base path.
-- `worker build-snapshot` verifies that `--base` carries only the exact `gemma4-layer-range.patch` digest, builds the `unridden-snapshot-worker` CMake target (`-j 4`, no `ctest`), stages runtime libraries preserving symlinks with post-copy re-hashing, removes `cmake/` scratch on success, and writes a relocatable schema 2 snapshot `build.json` (`protocol: "unridden-snapshot-v1"`, `profiles` covering `split18-30-v1` and `full-v1`) with no machine-local base path.
+- `worker build-snapshot` verifies that `--base` carries only the exact `gemma4-layer-range.patch` digest, builds the `sidepull-snapshot-worker` CMake target (`-j 4`, no `ctest`), stages runtime libraries preserving symlinks with post-copy re-hashing, removes `cmake/` scratch on success, and writes a relocatable schema 2 snapshot `build.json` (`protocol: "unridden-snapshot-v1"`, `profiles` covering `split18-30-v1` and `full-v1`) with no machine-local base path.
 
 ### `sidepull evict-cache`
 
@@ -601,7 +603,7 @@ sidepull bench competitor-so1-import \
     `laya.agent.Agent`, `laya.common` tokenizer truncation replay).
   - Python `so1` (`so1.decider.Decider`, `ChatFormat`, `PromptBuilder`),
     HuggingFace `transformers.AutoTokenizer` chat-template rendering, and the
-    native `unridden/api/native/so1_probe.cpp` probe binary.
+    native `sidepull-so1-probe` executable built from `so1_probe.cpp`.
 - **Offline tests (`rust/tests/competitors.rs`)**: CPU-only, zero-network,
   zero-vendor-runtime coverage verifying Kev mapping/renormalization/scoring/calibration,
   offline replay + `--dry-run`, mock Axum `/v1/systemone` HTTP retries/4xx/unreachable
@@ -838,7 +840,7 @@ so every change remains reversible until Phase 7c:
     of `axum` and `hyper`) to emit compiled bundle constants (`crate_version`,
     `macos_minimum`, `upstream_llama_revision`, `upstream_llama_tag`,
     `tested_llama_revision`, `tested_llama_tag`) and optional release asset
-    metadata (`asset_name`, `platform`, `backend`) as JSON for workflow scripts.
+    metadata (`asset_name`, `executable`, `platform`, `backend`) as JSON for workflow scripts.
   - Enabled last-value-wins overrides (`overrides_with`) on `ServerArgs`
     entrypoint flags (`--gpu`, `--host`, `--port`, `--model-path`) so container
     callers can pass `--model-path /models/other.gguf` (or `--host`/`--port`)
@@ -851,8 +853,8 @@ so every change remains reversible until Phase 7c:
     (`nvidia/cuda:13.4.1-runtime-ubuntu24.04`) installs only `libgomp1` and
     `ca-certificates` (zero `python3`, `python3-venv`, or `pip`), replaces
     `sidepull-api serve` with `sidepull serve`, and keeps `ARG BUNDLE`,
-    `ADD ${BUNDLE} build/api-worker/`, `VOLUME ["/models"]`,
-    `ENV UNRIDDEN_MODEL=...`, and `EXPOSE 8090`.
+    `VOLUME ["/models"]` and `EXPOSE 8090`. Use `SIDEPULL_MODEL` to override
+    the default model path. The entrypoint also accepts `UNRIDDEN_MODEL`.
   - Added `.dockerignore` excluding Python sources, caches, `pyproject.toml`,
     `uv.lock`, and `**/*.py` so every Docker build proves it needs zero `.py`
     files.
@@ -994,8 +996,9 @@ Verify both startup modes end-to-end before dropping Inspan's Python venv check
    Inspan #1479 owns updating Inspan's pinned source download URL and naming transition. Do not duplicate it from Sidepull. The preserved release asset is
    `https://github.com/OttoOps/sidepull/releases/download/v0.6.1/sidepull-source-0.6.1.tar.gz`
    (SHA-256 `aae687c58ec60b61a36110a9e46da082546b474a4d4a3dd9397401b60756c651`).
-   Keep worker asset filenames unchanged (`unridden-worker-<version>-<platform>-<flavor>.tar.gz`)
-   and retain the `OttoOps/unridden` attestation identity for `v0.6.0`,
+   Historical assets retain their original names. Use the installer to
+   select the published filename and retain the `OttoOps/unridden`
+   attestation identity for `v0.6.0`,
    `v0.6.1`, and `v0.7.0`.
 2. **Replace the Python venv startup and worker-install check with Rust:**
    Enable the optional `fetch` feature on the `sidepull` crate dependency (or

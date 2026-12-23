@@ -17,6 +17,8 @@ directory can keep its current name.
 | Rust CLI | `sidepull` (`--features server,cli` or `--features cli`) | Replaces retired Python CLIs (`sidepull-api`, `sidepull-semif`, `sidepull-gateway`, available at legacy tag `v0.9.0`) |
 | Rust crate | `sidepull` | Tags through v0.7.0 contain `unridden` |
 | Rust server | `sidepull-server` | `unridden-server` remains a binary target and an alias in new archives |
+| Native workers | `sidepull-worker`, `sidepull-snapshot-worker` | Existing manifests keep their original filenames |
+| SO1 diagnostic target | `sidepull-so1-probe` | Built separately from the worker bundles |
 | CUDA container | `ghcr.io/ottoops/sidepull` starting with v0.8.0 | The same image also gets the previous `ghcr.io/ottoops/unridden` tags |
 | Public replay | [ottoops.com/sidepull](https://ottoops.com/sidepull/) | Update bookmarks separately from Git remotes |
 
@@ -42,16 +44,50 @@ source identity. Refresh the lockfile and check the selected revision.
 ## Runtime compatibility
 
 Keep existing model strings, for example `local-muse-glimmer-unridden-v1`.
-HTTP routes and schemas, snapshot protocols, prompt versions, worker
-executables and bundle names are unchanged. Leave existing service units,
-socket paths, log destinations and model caches in place. The container
+HTTP routes and schemas, snapshot protocols and prompt versions are unchanged.
+Leave existing service units, socket paths, log destinations and model
+caches in place. The container
 accepts `SIDEPULL_MODEL` and falls back to `UNRIDDEN_MODEL`.
+The historical v0.7.0 CUDA image remains `ghcr.io/ottoops/unridden:0.7.0-cuda13`.
+For direct CMake builds use `-DSIDEPULL_CHECK_GLIMMER=ON`. The earlier
+`UNRIDDEN_CHECK_GLIMMER` option supplies the default when the new one is unset.
+Native code including `worker-utils.h` can use the `sidepull` namespace.
+The header retains `unridden` as a source compatibility alias.
 
 The worker installer downloads from OttoOps/sidepull. Official v0.6.0,
 v0.6.1 and v0.7.0 workers carry the original OttoOps/unridden signing
 identity. An installation that restricts access to that identity may fail
 with `--require-attestation`. Keep strict verification enabled and use a
 GitHub CLI installation able to verify the original identity.
+
+## Worker names and upgrades
+
+New releases publish `sidepull-worker-<version>-<platform>-<flavor>.tar.gz`
+and `sidepull-snapshot-worker-<version>-<platform>-<flavor>.tar.gz`.
+`sidepull worker fetch` selects the exact name listed in `SHA256SUMS`.
+It prefers Sidepull and accepts the corresponding `unridden-` asset when
+the Sidepull name is absent. A failed checksum, download or required
+attestation stops the install. The signing identity depends on the tag
+and repository, independently of the asset name.
+
+Upgrading just the CLI keeps the old worker process name. To see Sidepull
+in process monitors, [build a worker](../README.md#build-details) or fetch
+a release with the new names into a fresh directory. For example, with
+the CLI from that release, run the following from your checkout.
+
+```sh
+sidepull worker fetch --output build/sidepull-v1
+sidepull bundle verify --directory build/sidepull-v1
+sidepull serve --manifest build/sidepull-v1/build.json --model-path "$MODEL"
+```
+
+For snapshots use `worker fetch --kind snapshot-worker` and pass the new
+`build.json` to `--snapshot-manifest`. Omit `--worker` and `--snapshot-worker`
+to use each manifest's executable. If you set either explicitly, it must
+point to the recorded file. `bundle verify` reports that file in
+`executable`. `bundle info --flavor <flavor>` describes new builds, even
+when given an older version number. Leave old bundles and their hashes intact.
+See [ADR 0028](adr/0028-sidepull-worker-names.md).
 
 ## Checksum-pinned source installs
 

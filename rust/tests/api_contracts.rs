@@ -2040,7 +2040,7 @@ async fn sidepull_02_renaming_preserves_artifact_and_wire_identifiers() {
     #[cfg(feature = "fetch")]
     {
         assert_eq!(
-            sidepull::bundle::asset_name("0.6.1", "cpu", "worker").unwrap(),
+            sidepull::bundle::legacy_asset_name("0.6.1", "cpu", "worker").unwrap(),
             "unridden-worker-0.6.1-linux-x64-cpu.tar.gz"
         );
         assert_eq!(
