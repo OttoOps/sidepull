@@ -6,7 +6,7 @@ change as expected under [ADR 0025](adr/0025-glimmer-prefill.md) or as
 unexpected. Use them to decide whether you can move an application that embeds
 Muse Glimmer decisions, such as from 0.6.1 to 0.10.3.
 
-The runner talks to each release through that release's own server and worker,
+The runner sends its requests to each release's own server and worker,
 so it works with releases older than itself. It needs Linux or macOS.
 
 ## Record each release
@@ -106,7 +106,7 @@ option the record says `not_measured`, and the comparison lists the group under
 | Prompt identity | It goes from `unridden-gemma-choice-v1` to `sidepull-glimmer-choice-2026-12-21-v1` |
 | Prompt hash and token count | The identity changes as above, or both records have the old identity and different dates |
 | Reused tokens | The new count is the old one rounded down to a full batch, or zero below 128. Prepared questions keep their count. A change in prompt length shifts both |
-| Raw label logits | The prompt changed for one of the reasons above, or it is long enough for the new boundary to apply (a cold prefill splits there too), and no logit moved more than `--max-logit-change` |
+| Raw label logits | No logit moved more than `--max-logit-change`, and either the prompt changed for a reason above or it is long enough for the new prefill boundary. The boundary also applies to cold answers |
 | Selected label | The logit change that caused it is expected |
 
 Everything else is unexpected. That covers a missing answer, more noise between
