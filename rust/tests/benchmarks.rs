@@ -2784,6 +2784,12 @@ mod cli_tests {
                 "{command}: {cpu}"
             );
             assert!(!cpu.contains("fixture-"), "{command}: {cpu}");
+            #[cfg(all(feature = "server", not(target_os = "linux")))]
+            if command.starts_with("validate api-") {
+                assert!(cpu.contains("Linux with /proc"), "{command}: {cpu}");
+                assert!(!dir.path().join("api").exists());
+                assert!(!dir.path().join("failures").exists());
+            }
             assert!(
                 gpu.contains("GPU | 2 CPU inference threads"),
                 "{command}: {gpu}"

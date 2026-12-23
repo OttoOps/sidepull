@@ -291,6 +291,11 @@ GPU runs. Override it with `--threads N`. Press Ctrl+C to stop a
 foreground run. Clients of a running service announce the requests
 they will send. The service controls the device and threads.
 
+`validate api-v1` and `validate api-failures` use Linux `/proc` to check
+the worker executable and confirm that the child exits. Both commands
+stop before creating the output directory or loading a model when those
+checks are unavailable.
+
 ```sh
 # /v1 API conformance, isolation, contamination, fallback, overlap, and scaling
 # (in-process router, no port bound)
