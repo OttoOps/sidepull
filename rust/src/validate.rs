@@ -117,13 +117,13 @@ impl std::error::Error for ValidateError {}
 /// Subcommands under `sidepull validate`.
 #[derive(Subcommand, Clone, Debug)]
 pub enum ValidateCommand {
-    /// Validate the /v1 API through in-process requests and preserve evidence.
+    /// Validate the /v1 API through in-process requests and preserve evidence (Linux with /proc).
     #[command(name = "api-v1")]
     ApiV1(ApiV1Args),
     /// Run end-to-end /v2 snapshot checks against a running server (split18-30-v1 and full-v1).
     #[command(name = "api-v2")]
     ApiV2(ApiV2Args),
-    /// Exercise /v1 timeout (408) and worker death (500 -> 529) paths.
+    /// Exercise /v1 timeout (408) and worker death (500 -> 529) paths (Linux with /proc).
     #[command(name = "api-failures")]
     ApiFailures(ApiFailuresArgs),
     /// Check a running context gateway and measure its HTTP/UDS hop on one warm parent.
@@ -529,6 +529,19 @@ fn sync_worker_log_slice(source: &Path, start_offset: u64, dests: &[PathBuf]) ->
     let lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let tail_start = lines.len().saturating_sub(40);
     lines[tail_start..].to_vec()
+}
+
+fn require_worker_procfs(process: &Path) -> Result<(), ValidateError> {
+    if cfg!(target_os = "linux")
+        && fs::canonicalize(process.join("exe")).is_ok()
+        && fs::read_to_string(process.join("status"))
+            .is_ok_and(|status| status.lines().any(|line| line.starts_with("State:")))
+    {
+        return Ok(());
+    }
+    Err(ValidateError::config(
+        "api-v1 and api-failures require Linux with /proc to verify worker identity and exit",
+    ))
 }
 
 fn proc_pid_exists(pid: u32) -> bool {
@@ -2306,6 +2319,9 @@ pub async fn run_api_v1_with_config(
     config: NativeConfig,
     opts: ApiV1RunOptions,
 ) -> Result<Value, ValidateError> {
+    if opts.verify_worker_exe {
+        require_worker_procfs(Path::new("/proc/self"))?;
+    }
     let cases_hash = digest(&opts.cases)?;
     if opts.check_frozen_hash && cases_hash != FROZEN_CASES_SHA256 {
         return Err(ValidateError::failed(format!(
@@ -3724,6 +3740,9 @@ pub struct FailureScenarioSpec {
 
 /// Run a single failure-path scenario (timeout 408 or child SIGKILL 500) in-process.
 pub async fn run_api_failures_scenario(spec: &FailureScenarioSpec) -> Result<Value, ValidateError> {
+    if spec.verify_exe {
+        require_worker_procfs(Path::new("/proc/self"))?;
+    }
     let engine = Arc::new(
         Engine::start(spec.config.clone())
             .await
@@ -3862,6 +3881,7 @@ pub async fn run_api_failures(args: &ApiFailuresArgs) -> Result<Value, ValidateE
         "Check timeout and worker death in two sequential model loads",
     )
     .map_err(|err| ValidateError::config(err.to_string()))?;
+    require_worker_procfs(Path::new("/proc/self"))?;
     create_dir_exclusive(&args.out)?;
 
     let log_source = PathBuf::from(CANONICAL_WORKER_LOG);
@@ -5226,4 +5246,24 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
         summary.ordinary, summary.cold, summary.prepared
     );
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_verification_requires_executable_and_process_state() {
+        let process = tempfile::tempdir().unwrap();
+        let path = process.path();
+        let err = require_worker_procfs(path).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.message().contains("Linux with /proc"));
+        fs::write(path.join("exe"), "").unwrap();
+        assert!(require_worker_procfs(path).is_err());
+        fs::write(path.join("status"), "Name: fixture\n").unwrap();
+        assert!(require_worker_procfs(path).is_err());
+        #[cfg(target_os = "linux")]
+        require_worker_procfs(Path::new("/proc/self")).unwrap();
+    }
 }
