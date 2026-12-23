@@ -11,6 +11,22 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.11.1](https://github.com/OttoOps/sidepull/compare/v0.11.0...v0.11.1) - 2026-12-23
+
+### Fixed
+
+- check procfs before starting API validation
+- bound CPU and gate benchmarks (ADR 0029)
+- use Sidepull in services and reports
+- name Sidepull workers (ADR 0028)
+
+### Other
+
+- group review message fixtures explicitly
+- retire old source paths (ADR 0030)
+- require a plan before model benchmarks
+- reject swapped worker paths at startup
+
 ## [0.11.0](https://github.com/OttoOps/sidepull/compare/v0.10.3...v0.11.0) - 2026-12-23
 
 ### Added
