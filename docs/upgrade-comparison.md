@@ -78,7 +78,7 @@ also has the UTC date, the digests of the server, worker, runtime and model,
 and the settings. A value that a release doesn't report is `null`. Records
 leave out paths, host names and logs. `--hardware` is stored as you type it.
 
-The [cases](../unridden/examples/upgrade-cases.json) are the three from
+The [cases](../rust/src/upgrade/cases.json) are the three from
 [issue 138](https://github.com/OttoOps/sidepull/issues/138), five with balanced
 or conditional evidence, and one long state with four questions. The report
 gives the logit margin of each question, so you can see which ones were close.
@@ -116,6 +116,6 @@ answer to the same prompt, even if the old release had that problem too.
 ADR 0025 doesn't say how far a logit may move. The default limit of 0.5 is a
 choice for this report. The largest change in issue 138 was 0.213224.
 
-The report lists every changed label under `label_changes`, including the
-expected ones. Check those against your own thresholds. A pass doesn't replace
+The comparison looks at every repeat. The report lists every question whose
+labels changed under `label_changes`, including the expected changes. Check those against your own thresholds. A pass doesn't replace
 [refitting your calibration table](rust.md#refit-calibration-for-a-new-prompt-identity).
