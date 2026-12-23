@@ -1584,6 +1584,44 @@ async fn native_12_14_corrupted_manifest_refused() {
 }
 
 #[tokio::test]
+async fn named_workers_cannot_substitute_for_each_other_even_with_identical_hashes() {
+    let fx = build_v1_fixture(deterministic_model(GEMMA), TESTED_LLAMA_REVISION, 2, false);
+    let root = fx.dir.path();
+    fs::create_dir(root.join("build")).unwrap();
+    let mut config = fx.config;
+    let mut manifest = fx.manifest_json;
+    for product in ["sidepull", "unridden"] {
+        for kind in ["worker", "snapshot-worker"] {
+            support::install_fixture_worker(&root.join(format!("build/{product}-{kind}")));
+        }
+    }
+    for (product, other) in [("sidepull", "unridden"), ("unridden", "sidepull")] {
+        let declared = format!("build/{product}-worker");
+        manifest["executable"] = json!(declared);
+        fs::write(&config.manifest, manifest.to_string()).unwrap();
+        config.worker = Some(root.join(format!("build/{other}-worker")));
+        let error = Engine::start(config.clone())
+            .await
+            .err()
+            .expect("wrong path");
+        assert!(error.message.contains("worker path mismatch"));
+
+        config.worker = Some(root.join(declared));
+        let engine = Engine::start(config.clone()).await.unwrap();
+        engine.close().await;
+
+        manifest["executable"] = json!(format!("build/{product}-snapshot-worker"));
+        fs::write(&config.manifest, manifest.to_string()).unwrap();
+        config.worker = None;
+        let error = Engine::start(config.clone())
+            .await
+            .err()
+            .expect("wrong kind");
+        assert!(error.message.contains("kind"));
+    }
+}
+
+#[tokio::test]
 async fn native_15_16_17_18_19_manifest_relocation_schema1_and_schema_validation() {
     // Case 15: relocatable schema 2 install verifies after moving to another directory.
     let parent = tempdir().unwrap();
