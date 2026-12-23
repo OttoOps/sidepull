@@ -303,6 +303,8 @@ gateway separate from raw v2 routes.
 3. Compare discovery, prompt hashes, logits, answer order, usage, gate
    results and failure bodies on representative inputs. Check saved branches
    in A, B, A order. Compare timings separately.
+   For Muse Glimmer, [compare the two releases](upgrade-comparison.md) on the
+   public cases first.
 4. Application Python was retired after tag `v0.9.0`
    ([ADR 0021](adr/0021-retire-application-python.md)). Any legacy Python
    rollback requires checking out tag `v0.9.0`. Discard prepared handles on
