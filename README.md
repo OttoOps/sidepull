@@ -46,10 +46,16 @@ download, jump to [Gemma 4 E4B](#gemma-4-setup).
 The commands below use NVFP4. For the other file, set `file` to
 `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` before downloading. For CPU use, fetch
 with `--flavor cpu` on Linux and omit `--gpu` from the server command.
-Each worker uses two CPU inference threads by default, including with GPU
-offload. Set `--threads 1` on a constrained machine or `--threads N` to
-choose another budget. [Upgrade benchmarks](docs/upgrade-comparison.md)
-require an explicit `--allow-cpu` or `--allow-gpu` before loading a model.
+
+Each worker defaults to **two CPU inference threads**, even with GPU
+offload. Set `--threads N` to change the count. Use `--threads 1` on a
+constrained machine.
+
+Benchmarks, research suites and validations that launch a real model
+require `--allow-cpu` or `--allow-gpu`. The CLI announces the work on stderr
+before hashing the model. See the [upgrade guide](docs/upgrade-comparison.md)
+for older releases.
+
 Use a fresh checkout or skip the fetch if the matching worker is installed.
 Pass `--require-attestation` to `worker fetch` to fail if GitHub build
 attestation cannot be verified; see [worker verification](#worker-verification)

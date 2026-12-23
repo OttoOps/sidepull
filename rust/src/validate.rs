@@ -11,7 +11,7 @@
 use crate::{
     CAPABILITY, Engine, GEMMA, GLIMMER, NativeConfig, Options, PREPARED_VERSION,
     harness::{DEFAULT_BACKEND_URL, SESSION_COOKIE, parse_origin},
-    research::benchmark_preflight,
+    research::{benchmark_preflight, check_benchmark_threads, service_preflight},
     router,
     upgrade::run::{UpgradeArgs, run_upgrade},
 };
@@ -77,7 +77,7 @@ pub fn enable_self_parity_fixture_worker() {
 /// Validation error distinguishing configuration/flag errors (exit 2) from check failures (exit 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidateError {
-    /// Invalid CLI arguments, missing `--allow-gpu`, bad URL/UDS, or missing files (exit code 2).
+    /// Invalid CLI arguments, missing consent, bad URL/UDS, or missing files (exit code 2).
     Config(String),
     /// A runtime validation assertion or check failed (exit code 1).
     CheckFailed(String),
@@ -117,13 +117,13 @@ impl std::error::Error for ValidateError {}
 /// Subcommands under `sidepull validate`.
 #[derive(Subcommand, Clone, Debug)]
 pub enum ValidateCommand {
-    /// Validate the /v1 API through in-process requests and preserve evidence (requires --allow-gpu).
+    /// Validate the /v1 API through in-process requests and preserve evidence.
     #[command(name = "api-v1")]
     ApiV1(ApiV1Args),
     /// Run end-to-end /v2 snapshot checks against a running server (split18-30-v1 and full-v1).
     #[command(name = "api-v2")]
     ApiV2(ApiV2Args),
-    /// Exercise /v1 timeout (408) and worker death (500 -> 529) paths (requires --allow-gpu).
+    /// Exercise /v1 timeout (408) and worker death (500 -> 529) paths.
     #[command(name = "api-failures")]
     ApiFailures(ApiFailuresArgs),
     /// Check a running context gateway and measure its HTTP/UDS hop on one warm parent.
@@ -157,7 +157,13 @@ pub struct ApiV1Args {
     /// Optional additional file path to append native worker log lines to.
     #[arg(long)]
     pub extra_log: Option<PathBuf>,
-    /// Explicit confirmation required before launching a real GPU worker.
+    /// CPU inference threads per worker, including with GPU offload.
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
+    pub threads: usize,
+    /// Authorize a real model benchmark on CPU.
+    #[arg(long, conflicts_with = "allow_gpu")]
+    pub allow_cpu: bool,
+    /// Authorize a real model benchmark with GPU offload.
     #[arg(long)]
     pub allow_gpu: bool,
     /// Run the opt-in batched evaluation mode (ADR 0004).
@@ -195,7 +201,13 @@ pub struct ApiFailuresArgs {
     /// Optional additional file path to append native worker log lines to.
     #[arg(long)]
     pub extra_log: Option<PathBuf>,
-    /// Explicit confirmation required before launching a real GPU worker.
+    /// CPU inference threads per worker, including with GPU offload.
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
+    pub threads: usize,
+    /// Authorize a real model benchmark on CPU.
+    #[arg(long, conflicts_with = "allow_gpu")]
+    pub allow_cpu: bool,
+    /// Authorize a real model benchmark with GPU offload.
     #[arg(long)]
     pub allow_gpu: bool,
 }
@@ -409,37 +421,6 @@ pub fn latency_summary(values: &[f64]) -> Value {
         "median_ms": median(values),
         "p95_ms": p95,
     })
-}
-
-fn preflight_gpu_checks() -> Result<(), ValidateError> {
-    let units = Command::new("systemctl")
-        .args([
-            "--user",
-            "list-units",
-            "--state=running",
-            "unridden-*.service",
-        ])
-        .output()
-        .map_err(|err| ValidateError::config(format!("failed to run systemctl: {err}")))?;
-    print!("{}", String::from_utf8_lossy(&units.stdout));
-    if !units.status.success() {
-        return Err(ValidateError::config(format!(
-            "systemctl preflight check failed: {}",
-            String::from_utf8_lossy(&units.stderr).trim()
-        )));
-    }
-    let smi = Command::new("nvidia-smi")
-        .args(["--query-gpu=memory.free", "--format=csv"])
-        .output()
-        .map_err(|err| ValidateError::config(format!("failed to run nvidia-smi: {err}")))?;
-    print!("{}", String::from_utf8_lossy(&smi.stdout));
-    if !smi.status.success() {
-        return Err(ValidateError::config(format!(
-            "nvidia-smi preflight check failed: {}",
-            String::from_utf8_lossy(&smi.stderr).trim()
-        )));
-    }
-    Ok(())
 }
 
 fn resource_snapshot() -> Value {
@@ -2140,7 +2121,7 @@ pub fn fallback_payload(questions: usize, padding_words: usize) -> Value {
     })
 }
 
-/// Options for running the in-process `/v1` validation suite (used by both GPU CLI and offline tests).
+/// Options for running the in-process `/v1` validation suite.
 #[derive(Clone, Debug)]
 pub struct ApiV1RunOptions {
     pub cases: PathBuf,
@@ -2161,7 +2142,7 @@ pub struct ApiV1RunOptions {
 }
 
 impl ApiV1RunOptions {
-    pub fn gpu_from_args(args: &ApiV1Args) -> Self {
+    pub fn from_args(args: &ApiV1Args) -> Self {
         Self {
             cases: args.cases.clone(),
             out: args.out.clone(),
@@ -2171,7 +2152,7 @@ impl ApiV1RunOptions {
             batched_context: args.batched_context,
             check_frozen_hash: true,
             verify_worker_exe: true,
-            sample_gpu: true,
+            sample_gpu: args.allow_gpu,
             run_contamination: true,
             run_fallback: true,
             run_overlap: true,
@@ -2182,26 +2163,32 @@ impl ApiV1RunOptions {
     }
 }
 
-/// Execute `sidepull validate api-v1` with mandatory `--allow-gpu` guard and GPU preflight checks.
+/// Execute `sidepull validate api-v1`.
 pub async fn run_api_v1(args: &ApiV1Args) -> Result<Value, ValidateError> {
-    if !args.allow_gpu {
-        return Err(ValidateError::config("Explicit --allow-gpu is required"));
-    }
     if args.batched && args.batched_context == 0 {
         return Err(ValidateError::config("--batched-context must be positive"));
     }
-    preflight_gpu_checks()?;
+    benchmark_preflight(
+        "validate api-v1",
+        &args.model,
+        args.threads,
+        args.allow_cpu,
+        args.allow_gpu,
+        "Check conformance, isolation, fallback and overlap, then run three rounds per scaling benchmark",
+    )
+    .map_err(|err| ValidateError::config(err.to_string()))?;
     let config = NativeConfig {
         model: args.model.clone(),
         worker: Some(args.worker.clone()),
         manifest: args.manifest.clone(),
-        gpu: true,
+        gpu: args.allow_gpu,
+        threads: args.threads,
         batched: args.batched,
         batched_context: args.batched_context,
         log: PathBuf::from(CANONICAL_WORKER_LOG),
         ..NativeConfig::default()
     };
-    let opts = ApiV1RunOptions::gpu_from_args(args);
+    let opts = ApiV1RunOptions::from_args(args);
     run_api_v1_with_config(config, opts).await
 }
 
@@ -3321,6 +3308,10 @@ impl Checks {
 /// Run `validate_api_v2` against a configured HTTP/UDS URL.
 pub async fn run_api_v2(args: &ApiV2Args) -> Result<ApiV2Report, ValidateError> {
     let client = HttpClient::from_origin(&args.url, args.uds.as_deref(), DEFAULT_HTTP_TIMEOUT)?;
+    service_preflight(
+        "validate api-v2",
+        "Check snapshot creation, branching and readout",
+    );
     run_api_v2_client(&client).await
 }
 
@@ -3860,12 +3851,17 @@ pub async fn run_api_failures_scenario(spec: &FailureScenarioSpec) -> Result<Val
     result
 }
 
-/// Execute `sidepull validate api-failures` with mandatory `--allow-gpu` guard.
+/// Execute `sidepull validate api-failures`.
 pub async fn run_api_failures(args: &ApiFailuresArgs) -> Result<Value, ValidateError> {
-    if !args.allow_gpu {
-        return Err(ValidateError::config("Explicit --allow-gpu is required"));
-    }
-    preflight_gpu_checks()?;
+    benchmark_preflight(
+        "validate api-failures",
+        &args.model,
+        args.threads,
+        args.allow_cpu,
+        args.allow_gpu,
+        "Check timeout and worker death in two sequential model loads",
+    )
+    .map_err(|err| ValidateError::config(err.to_string()))?;
     create_dir_exclusive(&args.out)?;
 
     let log_source = PathBuf::from(CANONICAL_WORKER_LOG);
@@ -3879,7 +3875,8 @@ pub async fn run_api_failures(args: &ApiFailuresArgs) -> Result<Value, ValidateE
         model: args.model.clone(),
         worker: Some(args.worker.clone()),
         manifest: args.manifest.clone(),
-        gpu: true,
+        gpu: args.allow_gpu,
+        threads: args.threads,
         log: log_source.clone(),
         ..NativeConfig::default()
     };
@@ -3958,6 +3955,13 @@ pub async fn run_api_failures(args: &ApiFailuresArgs) -> Result<Value, ValidateE
 
 /// Run `sidepull validate harness` with default 6-second expiry cleanup wait.
 pub async fn run_harness(args: &HarnessValidateArgs) -> Result<Value, ValidateError> {
+    service_preflight(
+        "validate harness",
+        format_args!(
+            "Check context lifecycle and time {} decision pairs",
+            args.pairs
+        ),
+    );
     run_harness_with_expiry_wait(args, Duration::from_secs(6)).await
 }
 
@@ -4301,6 +4305,10 @@ pub async fn run_harness_with_expiry_wait(
 
 /// Run `sidepull validate harness-automatic`.
 pub async fn run_harness_automatic(args: &HarnessAutomaticArgs) -> Result<Value, ValidateError> {
+    service_preflight(
+        "validate harness-automatic",
+        "Check context capture, reuse, isolation, recovery and batching",
+    );
     let result = run_harness_automatic_inner(
         &args.front,
         &args.backend,
@@ -5013,6 +5021,8 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
     }
     let _fixture_guard;
     let (manifest, model, gpu, log_path) = if args.fixture {
+        check_benchmark_threads(args.threads)
+            .map_err(|err| ValidateError::config(err.to_string()))?;
         let dir = TempDirGuard::new("sidepull-parity")?;
         let (manifest, model) = write_parity_fixture(dir.path())?;
         let log_path = dir.path().join("parity-worker.log");
@@ -5030,7 +5040,11 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
             args.threads,
             args.allow_cpu,
             args.allow_gpu,
-            "Ordinary requests, then prepared cold, warm and reversed states",
+            if args.binary.is_some() {
+                "Two sequential model loads for ordinary requests and a separate binary running ordinary and prepared cold, warm and reversed states"
+            } else {
+                "Ordinary requests, then prepared cold, warm and reversed states in one model load"
+            },
         )
         .map_err(|err| ValidateError::config(err.to_string()))?;
         _fixture_guard = None;

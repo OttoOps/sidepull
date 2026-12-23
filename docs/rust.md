@@ -154,13 +154,13 @@ that name the prepared identity `unridden-rubric-first-v1`, because calibration
 covers ordinary questions only. Don't edit `prompt_version` in an old table.
 Its temperatures came from logits for a different prompt.
 
-You need `jq` and a Linux host with an NVIDIA GPU and a `systemd --user`
-session. The suite runner always uses the GPU and checks both before it starts.
-Set `BUNDLE` to the worker bundle directory and `MODEL` to the GGUF. The runner
-loads its own copy of the model, so stop a running server first if the GPU
-can't hold both.
+You need `jq`, a worker bundle (`BUNDLE`) and the GGUF (`MODEL`). Choose
+`--allow-cpu` for CPU inference or `--allow-gpu` for the Linux GPU path,
+which checks the NVIDIA GPU and `systemd --user` session before starting.
+The suite runner loads its own copy of the model. Check that there is
+enough memory for it alongside any running server.
 
-On other hosts, call `sidepull::research::run_usecase_suites_with_config` from
+For custom settings, call `sidepull::research::run_usecase_suites_with_config` from
 Rust with a copy of the `NativeConfig` you deploy. Set `calibration_table` and
 `gate_config` to `None` in that copy. With the old table still set, the engine
 won't start. Then continue from step 2.
@@ -182,7 +182,7 @@ won't start. Then continue from step 2.
    Expect zero errored cases and only the new identity. The table doesn't
    record the device or the server's `--context`, `--batch`, `--ubatch`,
    `--threads`, `--batched` and `--batched-context` settings, so use the same
-   values here. The defaults match. The runner has `--batched`,
+   values here. The defaults match. The runner has `--threads`, `--batched`,
    `--batched-context` and a `--batch-size` that sets both batch sizes. To
    change the others, use `run_usecase_suites_with_config`.
 2. Fit one temperature for each question type and option count. `--out` must
@@ -226,6 +226,7 @@ won't start. Then continue from step 2.
    curl -s http://127.0.0.1:8090/v1/models | jq '.models[0].calibration'
    ```
 
+   For CPU inference, omit `--gpu` from the server command.
    Run `curl` from another terminal. Embedded hosts set
    `NativeConfig.calibration_table` and read `engine.models()`.
 

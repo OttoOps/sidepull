@@ -17,8 +17,8 @@ use crate::{
     mapping::neumaier_sum,
     research::{
         CANONICAL_WORKER_LOG, FULL_PROFILE, QUALIFY_ANSWER_PREFIX, QualifyQuestion, ResearchError,
-        SPLIT_PROFILE, SnapshotWorkerClient, Suite, SuiteCase, TempDirGuard, extract_label_logits,
-        load_suites, preflight_gpu_checks, qualify_context_messages, qualify_decision_messages,
+        SPLIT_PROFILE, SnapshotWorkerClient, Suite, SuiteCase, TempDirGuard, benchmark_preflight,
+        extract_label_logits, load_suites, qualify_context_messages, qualify_decision_messages,
         score_answer, utc_timestamp_compact, write_json_pretty,
     },
     snapshots::{
@@ -57,7 +57,7 @@ use sha2::{Digest, Sha256};
 /// from runtime invariant or parity failures (exit 1).
 #[derive(Debug)]
 pub enum BenchError {
-    /// Invalid CLI arguments, missing `--allow-gpu`, invalid input, or empty data (exit 2).
+    /// Invalid CLI arguments, missing consent, invalid input, or empty data (exit 2).
     Config(String),
     /// A runtime benchmark assertion or parity check failed (exit 1).
     Failed(String),
@@ -430,7 +430,9 @@ pub fn snapshot_stats(values: &[f64]) -> Result<SnapshotTimingStats> {
 pub struct BenchSnapshotsOptions {
     pub bundle: PathBuf,
     pub model: PathBuf,
+    pub threads: usize,
     pub gpu: bool,
+    pub allow_cpu: bool,
     pub allow_gpu: bool,
     pub profile: String,
     pub repeats: usize,
@@ -443,7 +445,9 @@ impl Default for BenchSnapshotsOptions {
         Self {
             bundle: PathBuf::from("build/api-snapshot-worker"),
             model: PathBuf::from("models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"),
+            threads: NativeConfig::DEFAULT_THREADS,
             gpu: false,
+            allow_cpu: false,
             allow_gpu: false,
             profile: SPLIT_PROFILE.to_owned(),
             repeats: DEFAULT_SNAPSHOT_REPEATS,
@@ -816,7 +820,7 @@ fn validate_bench_reference(
     )
 }
 
-/// Core snapshot benchmark driver usable offline with a CPU fixture worker or on GPU.
+/// Core snapshot benchmark driver for a caller-selected worker.
 ///
 /// Discovers `final_block` and `split_block` dynamically from the worker handshake
 /// (never hardcodes block `30`). Supports both `split18-30-v1` and `full-v1`.
@@ -858,6 +862,7 @@ pub async fn run_bench_snapshots_inner(
         &model,
         &options.profile,
         use_gpu,
+        options.threads,
         is_split,
         log_path,
     )
@@ -1251,17 +1256,25 @@ pub async fn run_bench_snapshots_inner(
     benchmark_outcome
 }
 
-/// Entry point for `sidepull bench snapshots` with `--allow-gpu` and GPU preflight guards.
+/// Entry point for `sidepull bench snapshots`.
 pub async fn run_bench_snapshots(options: &BenchSnapshotsOptions) -> Result<(Value, PathBuf)> {
-    if !options.allow_gpu {
-        return Err(BenchError::config(
-            "Explicit --allow-gpu is required before launching the native snapshot worker",
-        ));
+    if options.gpu && !options.allow_gpu {
+        return Err(BenchError::config("--gpu requires --allow-gpu"));
     }
-    preflight_gpu_checks()?;
+    benchmark_preflight(
+        "bench snapshots",
+        &options.model,
+        options.threads,
+        options.allow_cpu,
+        options.allow_gpu,
+        format_args!(
+            "Create, restore and branch on {} with prefix lengths {:?}. Repeats per length = {}",
+            options.profile, options.prefix_tokens, options.repeats
+        ),
+    )?;
     let result = run_bench_snapshots_inner(
         options,
-        options.gpu || options.allow_gpu,
+        options.allow_gpu,
         PathBuf::from(CANONICAL_WORKER_LOG),
     )
     .await?;
@@ -2316,6 +2329,13 @@ pub async fn run_bench_harness(options: &BenchHarnessOptions) -> Result<Value> {
     let front = HttpClient::from_origin(&options.front, None, timeout)?;
     let backend =
         HttpClient::from_origin(&options.backend, options.backend_uds.as_deref(), timeout)?;
+    crate::research::service_preflight(
+        "bench harness",
+        format_args!(
+            "Two cases, each with five warm-up pairs, {} decision pairs and {} capture pairs",
+            options.pairs, options.capture_pairs
+        ),
+    );
     let transport = if options.backend_uds.is_some() {
         "unix"
     } else {
@@ -2805,6 +2825,7 @@ pub struct BenchmarkMicroDeliberationOptions {
     pub threads: usize,
     pub out: Option<PathBuf>,
     pub dry_run: bool,
+    pub allow_cpu: bool,
     pub allow_gpu: bool,
 }
 
@@ -2825,12 +2846,13 @@ impl Default for BenchmarkMicroDeliberationOptions {
             threads: NativeConfig::DEFAULT_THREADS,
             out: None,
             dry_run: false,
+            allow_cpu: false,
             allow_gpu: false,
         }
     }
 }
 
-/// Entry point for `sidepull bench micro-deliberation` with `--dry-run` and `--allow-gpu` guards.
+/// Entry point for `sidepull bench micro-deliberation`.
 pub async fn run_benchmark_micro_deliberation(
     options: &BenchmarkMicroDeliberationOptions,
 ) -> Result<Value> {
@@ -2840,16 +2862,21 @@ pub async fn run_benchmark_micro_deliberation(
             options.profile, FULL_PROFILE, SPLIT_PROFILE
         )));
     }
-    let suites = load_suites(&options.suites)?;
     if options.dry_run {
-        return dry_run_micro_deliberation(&suites);
+        return dry_run_micro_deliberation(&load_suites(&options.suites)?);
     }
-    if !options.allow_gpu {
-        return Err(BenchError::config(
-            "Refusing to launch GPU snapshot worker without --allow-gpu (or pass --dry-run).",
-        ));
-    }
-    preflight_gpu_checks()?;
+    benchmark_preflight(
+        "bench micro-deliberation",
+        &options.model,
+        options.threads,
+        options.allow_cpu,
+        options.allow_gpu,
+        format_args!(
+            "Compare {} deliberation arms across all selected cases",
+            DEFAULT_DELIBERATION_ARMS.len()
+        ),
+    )?;
+    let suites = load_suites(&options.suites)?;
 
     let model_resolved = options.model.canonicalize().map_err(|err| {
         BenchError::config(format!(
@@ -2876,7 +2903,7 @@ pub async fn run_benchmark_micro_deliberation(
             manifest: manifest_resolved,
             worker: worker_resolved,
             model: model_resolved.clone(),
-            gpu: true,
+            gpu: options.allow_gpu,
             context_size: options.context_size,
             batch_size: options.batch_size,
             ubatch_size: options.ubatch_size,

@@ -1618,6 +1618,13 @@ pub async fn run_competitor_kev_http(options: &CompetitorKevOptions) -> Result<V
     }
     let timeout = Duration::from_secs_f64(options.timeout_secs);
     let client = HttpClient::from_origin(&options.base_url, None, timeout)?;
+    crate::research::service_preflight(
+        "bench competitor-kev",
+        format_args!(
+            "Run model {} on all selected cases with up to {} attempts per request",
+            options.model, options.retries
+        ),
+    );
     run_competitor_kev_client(&client, options).await
 }
 

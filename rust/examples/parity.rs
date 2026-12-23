@@ -43,8 +43,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gpu = device.ok_or("parity requires --allow-cpu or --allow-gpu")?;
     let threads = threads.unwrap_or(NativeConfig::DEFAULT_THREADS);
     let input: Input = serde_json::from_reader(io::stdin().lock())?;
+    let unit = if threads == 1 { "thread" } else { "threads" };
     eprintln!(
-        "parity benchmark | {} | {threads} CPU inference threads | model {}\n{} ordinary requests and {} prepared states (cold, warm and reversed). Press Ctrl+C to stop.",
+        "parity benchmark | {} | {threads} CPU inference {unit} | model {}\nOrdinary requests = {}, prepared states = {} (cold, warm and reversed). Press Ctrl+C to stop.",
         if gpu { "GPU" } else { "CPU" },
         input.model.display(),
         input.requests.len(),

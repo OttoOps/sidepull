@@ -342,6 +342,11 @@ sidepull bench harness \
   --mode automatic --output outputs/harness-check/tcp-automatic-matched.json
 ```
 
+These clients print the planned workload on stderr before sending requests.
+The running backend controls the model, device and CPU inference threads.
+Set `--threads N` on that server. Ctrl+C stops the client from sending new
+requests.
+
 All three live commands accept `--backend-uds /abs/path/to/api.sock` when the
 `/v2` backend serves a private Unix socket, and `sidepull validate harness-automatic`
 supports configurable `--front` and `--backend` origins (cleaning up its owned

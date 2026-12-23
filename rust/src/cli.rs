@@ -655,6 +655,19 @@ impl SnapshotProfileArg {
 }
 
 #[derive(Args)]
+struct BenchmarkArgs {
+    /// Authorize a real model benchmark on CPU.
+    #[arg(long, conflicts_with = "allow_gpu")]
+    allow_cpu: bool,
+    /// Authorize a real model benchmark with GPU offload.
+    #[arg(long)]
+    allow_gpu: bool,
+    /// CPU inference threads per worker, including with GPU offload.
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
+    threads: usize,
+}
+
+#[derive(Args)]
 struct QualifySnapshotsArgs {
     /// Snapshot worker bundle directory containing build.json.
     #[arg(long)]
@@ -665,12 +678,11 @@ struct QualifySnapshotsArgs {
     /// Frozen cases JSON corpus.
     #[arg(long, default_value = "unridden/examples/api-v1-cases.json")]
     cases: PathBuf,
-    /// Enable GPU offload on the native snapshot worker.
-    #[arg(long)]
+    /// Enable GPU offload (also requires --allow-gpu).
+    #[arg(long, requires = "allow_gpu")]
     gpu: bool,
-    /// Explicit confirmation required before launching a real GPU snapshot worker.
-    #[arg(long)]
-    allow_gpu: bool,
+    #[command(flatten)]
+    benchmark: BenchmarkArgs,
     /// Snapshot worker profile to qualify.
     #[arg(long, value_enum, default_value_t = SnapshotProfileArg::Split18_30V1)]
     profile: SnapshotProfileArg,
@@ -717,12 +729,11 @@ struct RunUsecaseSuitesArgs {
     /// Optional additional file path to append native worker log lines to.
     #[arg(long)]
     extra_log: Option<PathBuf>,
-    /// Enable GPU offload on the native API worker.
-    #[arg(long)]
+    /// Enable GPU offload (also requires --allow-gpu).
+    #[arg(long, requires = "allow_gpu")]
     gpu: bool,
-    /// Explicit confirmation required before launching a real GPU worker.
-    #[arg(long)]
-    allow_gpu: bool,
+    #[command(flatten)]
+    benchmark: BenchmarkArgs,
 }
 
 #[derive(Subcommand)]
@@ -754,12 +765,11 @@ struct BenchSnapshotsArgs {
     /// Model GGUF path.
     #[arg(long)]
     model: PathBuf,
-    /// Enable GPU offload on the native snapshot worker.
-    #[arg(long)]
+    /// Enable GPU offload (also requires --allow-gpu).
+    #[arg(long, requires = "allow_gpu")]
     gpu: bool,
-    /// Explicit confirmation required before launching a real GPU snapshot worker.
-    #[arg(long)]
-    allow_gpu: bool,
+    #[command(flatten)]
+    benchmark: BenchmarkArgs,
     /// Snapshot worker profile to benchmark.
     #[arg(long, value_enum, default_value_t = SnapshotProfileArg::Split18_30V1)]
     profile: SnapshotProfileArg,
@@ -860,18 +870,14 @@ struct BenchMicroDeliberationArgs {
     /// Micro-batch size passed to the native snapshot worker.
     #[arg(long, default_value_t = 256)]
     ubatch_size: usize,
-    /// CPU threads passed to the native snapshot worker.
-    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
-    threads: usize,
     /// Optional path to write the full JSON benchmark report.
     #[arg(long)]
     out: Option<PathBuf>,
     /// Validate suites and report Stage-1/Stage-2 family plans on CPU without touching GPU.
     #[arg(long)]
     dry_run: bool,
-    /// Explicitly authorize launching the native snapshot worker on GPU.
-    #[arg(long)]
-    allow_gpu: bool,
+    #[command(flatten)]
+    benchmark: BenchmarkArgs,
 }
 
 #[derive(Args)]
@@ -1689,7 +1695,9 @@ fn run_research(command: ResearchCommand) -> Result<(), ResearchError> {
                 model: args.model,
                 cases: args.cases,
                 gpu: args.gpu,
-                allow_gpu: args.allow_gpu,
+                threads: args.benchmark.threads,
+                allow_cpu: args.benchmark.allow_cpu,
+                allow_gpu: args.benchmark.allow_gpu,
                 profile: args.profile.as_str().to_owned(),
                 limit: args.limit,
                 out: args.out,
@@ -1715,7 +1723,9 @@ fn run_research(command: ResearchCommand) -> Result<(), ResearchError> {
                 batched_context: args.batched_context,
                 extra_log: args.extra_log,
                 gpu: args.gpu,
-                allow_gpu: args.allow_gpu,
+                threads: args.benchmark.threads,
+                allow_cpu: args.benchmark.allow_cpu,
+                allow_gpu: args.benchmark.allow_gpu,
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1734,7 +1744,9 @@ fn run_bench(command: BenchCommand) -> Result<(), BenchError> {
                 bundle: args.bundle,
                 model: args.model,
                 gpu: args.gpu,
-                allow_gpu: args.allow_gpu,
+                threads: args.benchmark.threads,
+                allow_cpu: args.benchmark.allow_cpu,
+                allow_gpu: args.benchmark.allow_gpu,
                 profile: args.profile.as_str().to_owned(),
                 repeats: args.repeats,
                 prefix_tokens: args.prefix_tokens,
@@ -1778,10 +1790,11 @@ fn run_bench(command: BenchCommand) -> Result<(), BenchError> {
                 context_size: args.context_size,
                 batch_size: args.batch_size,
                 ubatch_size: args.ubatch_size,
-                threads: args.threads,
                 out: args.out,
                 dry_run: args.dry_run,
-                allow_gpu: args.allow_gpu,
+                threads: args.benchmark.threads,
+                allow_cpu: args.benchmark.allow_cpu,
+                allow_gpu: args.benchmark.allow_gpu,
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

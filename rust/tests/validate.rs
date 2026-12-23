@@ -341,23 +341,25 @@ fn api_v1_audit_response_diagnostics_and_contamination_regime() {
 }
 
 #[tokio::test]
-async fn api_v1_refuses_missing_allow_gpu_and_runs_in_process_on_cpu_fixture() {
+async fn api_v1_refuses_missing_consent_and_runs_in_process_on_cpu_fixture() {
     let dir = tempdir().unwrap();
-    let missing_gpu = run_api_v1(&ApiV1Args {
+    let missing_consent = run_api_v1(&ApiV1Args {
         model: dir.path().join("model"),
         worker: dir.path().join("worker"),
         manifest: dir.path().join("build.json"),
         cases: repo_root().join("unridden/examples/api-v1-cases.json"),
         out: dir.path().join("out"),
         extra_log: None,
+        threads: NativeConfig::DEFAULT_THREADS,
+        allow_cpu: false,
         allow_gpu: false,
         batched: false,
         batched_context: 8192,
     })
     .await
     .unwrap_err();
-    assert_eq!(missing_gpu.exit_code(), 2);
-    assert!(missing_gpu.message().contains("--allow-gpu"));
+    assert_eq!(missing_consent.exit_code(), 2);
+    assert!(missing_consent.message().contains("--allow-gpu"));
 
     // End-to-end in-process validation against CPU fake worker (no GPU, no port bound)
     let (_fix_dir, config, worker) = v1_fixture(MODEL_ID, false);
@@ -437,7 +439,7 @@ async fn api_v1_refuses_missing_allow_gpu_and_runs_in_process_on_cpu_fixture() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn api_failures_refuses_missing_allow_gpu_and_exercises_timeout_and_kill() {
+async fn api_failures_refuses_missing_consent_and_exercises_timeout_and_kill() {
     let dir = tempdir().unwrap();
     let err = run_api_failures(&ApiFailuresArgs {
         model: dir.path().join("model"),
@@ -445,6 +447,8 @@ async fn api_failures_refuses_missing_allow_gpu_and_exercises_timeout_and_kill()
         manifest: dir.path().join("build.json"),
         out: dir.path().join("out"),
         extra_log: None,
+        threads: NativeConfig::DEFAULT_THREADS,
+        allow_cpu: false,
         allow_gpu: false,
     })
     .await
@@ -1458,6 +1462,7 @@ mod cli_tests {
                     "harness",
                     "harness-automatic",
                     "parity",
+                    "upgrade",
                 ][..],
             ),
             (
@@ -1468,6 +1473,8 @@ mod cli_tests {
                     "--manifest",
                     "--cases",
                     "--out",
+                    "--threads",
+                    "--allow-cpu",
                     "--allow-gpu",
                     "--batched",
                     "--batched-context",
@@ -1479,7 +1486,15 @@ mod cli_tests {
             ),
             (
                 &["validate", "api-failures", "--help"][..],
-                &["--model", "--worker", "--manifest", "--out", "--allow-gpu"][..],
+                &[
+                    "--model",
+                    "--worker",
+                    "--manifest",
+                    "--out",
+                    "--threads",
+                    "--allow-cpu",
+                    "--allow-gpu",
+                ][..],
             ),
             (
                 &["validate", "harness", "--help"][..],
@@ -1499,10 +1514,21 @@ mod cli_tests {
                 &["validate", "parity", "--help"][..],
                 &[
                     "--fixture",
+                    "--allow-cpu",
                     "--allow-gpu",
+                    "--threads",
                     "--manifest",
                     "--model",
                     "--binary",
+                ][..],
+            ),
+            (
+                &["validate", "upgrade", "--help"][..],
+                &[
+                    "--threads",
+                    "--allow-cpu",
+                    "--allow-gpu",
+                    "--prepared-binary",
                 ][..],
             ),
         ] {
@@ -1528,7 +1554,6 @@ mod cli_tests {
         let bin = sidepull_bin();
         let dir = tempdir().unwrap();
 
-        // Missing --allow-gpu on api-v1 -> exit 2
         let out = Command::new(bin)
             .args([
                 "validate",
@@ -1547,7 +1572,6 @@ mod cli_tests {
         assert_eq!(out.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&out.stderr).contains("--allow-gpu"));
 
-        // Missing --allow-gpu on api-failures -> exit 2
         let out = Command::new(bin)
             .args([
                 "validate",
@@ -1573,12 +1597,21 @@ mod cli_tests {
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
 
-        // Missing --fixture / --allow-gpu on parity -> exit 2
         let out = Command::new(bin)
             .args(["validate", "parity"])
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
+
+        for invalid in ["0", "2147483648"] {
+            let out = Command::new(bin)
+                .args(["validate", "parity", "--fixture", "--threads", invalid])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("--threads"));
+            assert!(out.stdout.is_empty());
+        }
 
         // Passing CPU parity --fixture -> exit 0
         let out = Command::new(bin)
@@ -1620,6 +1653,8 @@ mod cli_tests {
             String::from_utf8_lossy(&ok_out.stderr)
         );
         assert!(String::from_utf8_lossy(&ok_out.stdout).contains("{\"failed\":0}"));
+        assert!(String::from_utf8_lossy(&ok_out.stderr).contains("live model service"));
+        assert!(!String::from_utf8_lossy(&ok_out.stdout).contains("live model service"));
         ok_task.abort();
 
         let bad_state = Arc::new(MockV2State::full_42().clone_with_wrong_answer());

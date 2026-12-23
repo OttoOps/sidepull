@@ -492,13 +492,15 @@ async fn upgrade_covers_prepared_questions_through_the_release_example() {
         let (stdin, stdout) = (releases.path("stdin"), releases.path("stdout"));
         fs::write(&stdout, output.to_string()).unwrap();
         let script = format!(
-            "[ \"$1\" = --supports-threads ] && {{ echo --threads; exit 0; }}\n[ \"$*\" = '--allow-cpu --threads 2' ] || exit 3\ncat > '{}'\ncat '{}'",
+            "[ \"$1\" = --supports-threads ] && {{ echo --threads; exit 0; }}\n[ \"$*\" = '--allow-cpu --threads 3' ] || exit 3\ncat > '{}'\ncat '{}'",
             stdin.display(),
             stdout.display()
         );
         let mut args = releases.args(host, manifest, &format!("{name}.json"));
+        args.threads = 3;
         args.prepared_binary = Some(releases.script(&format!("{name}-parity"), &script));
         let record = record(&args).await.unwrap();
+        assert_eq!(record.settings.threads, 3);
 
         let sent: Value = serde_json::from_slice(&fs::read(stdin).unwrap()).unwrap();
         assert_eq!(sent["requests"], json!([]));

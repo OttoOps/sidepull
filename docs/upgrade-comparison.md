@@ -93,8 +93,8 @@ gives the logit margin of each question, so you can see which ones were close.
 ### Prepared questions
 
 Only the Rust crate offers [prepared questions](rust.md#opt-in-to-a-prepared-question),
-so a server can't answer them. Every release since 0.6.1 has the same `parity`
-example, which takes requests on standard input. Build it from the release's
+so a server can't answer them. The `parity` example has accepted the same
+JSON requests on standard input since 0.6.1. Build it from the release's
 source and pass it to the runner.
 
 ```sh
