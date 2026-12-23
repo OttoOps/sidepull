@@ -294,12 +294,8 @@ pub(crate) fn utc_timestamp_compact() -> String {
 /// Run standard GPU preflight checks before starting a real GPU worker.
 pub fn preflight_gpu_checks() -> Result<()> {
     let units = Command::new("systemctl")
-        .args([
-            "--user",
-            "list-units",
-            "--state=running",
-            "unridden-*.service",
-        ])
+        .args(["--user", "list-units", "--state=running"])
+        .args(crate::worker_names::SERVICE_PATTERNS)
         .output()
         .map_err(|err| ResearchError::config(format!("failed to run systemctl: {err}")))?;
     print!("{}", String::from_utf8_lossy(&units.stdout));
@@ -1332,7 +1328,7 @@ pub async fn run_steer_guardrail(options: &SteerGuardrailOptions) -> Result<Opti
     }
     if !options.allow_gpu {
         return Err(ResearchError::config(
-            "refused: this drives the shared GPU via the running service. Check `systemctl --user list-unit-files | grep unridden` and `nvidia-smi memory.used` first, then pass --allow-gpu.",
+            "refused: this drives the shared GPU via the running service. Check `systemctl --user list-unit-files '*sidepull-*.service' '*unridden-*.service'` and `nvidia-smi memory.used` first, then pass --allow-gpu.",
         ));
     }
     let timeout = std::time::Duration::from_secs_f64(options.timeout_secs);
@@ -2444,7 +2440,7 @@ pub async fn run_qualify_snapshots_inner(
     cases.push(long_swa_case());
 
     let mut gates = QualificationGates::new();
-    let scratch = TempDirGuard::new("unridden-qualify")?;
+    let scratch = TempDirGuard::new("sidepull-qualify")?;
     let mut persisted: Vec<PersistedCase> = Vec::new();
     let started = Instant::now();
     let full = options.profile == FULL_PROFILE;
@@ -2980,7 +2976,7 @@ pub async fn run_qualify_snapshots(options: &QualifySnapshotsOptions) -> Result<
     }
     if !options.allow_gpu {
         return Err(ResearchError::config(
-            "refused: qualify-snapshots drives the shared GPU. Check `systemctl --user list-units --state=running unridden-*.service` and `nvidia-smi --query-gpu=memory.free` first, then pass --allow-gpu.",
+            "refused: qualify-snapshots drives the shared GPU. Check `systemctl --user list-units --state=running '*sidepull-*.service' '*unridden-*.service'` and `nvidia-smi --query-gpu=memory.free` first, then pass --allow-gpu.",
         ));
     }
     preflight_gpu_checks()?;

@@ -919,7 +919,7 @@ struct BenchCompetitorLayaImportArgs {
     /// Laya checkpoint identifier recorded in run.json.
     #[arg(long, default_value = "typed-decisions")]
     checkpoint: String,
-    /// Optional Sidepull observations.jsonl for calibration_unridden_reference.
+    /// Optional Sidepull observations.jsonl for the reference calibration report.
     #[arg(long)]
     reference: Option<PathBuf>,
     /// Optional JSON file of weight hashes and revisions copied into run.json.
@@ -956,7 +956,7 @@ struct BenchCompetitorSo1ImportArgs {
     /// New directory to write run.json, observations.jsonl, summary.json, and so1-extras.json into.
     #[arg(long)]
     out: PathBuf,
-    /// Optional Sidepull observations.jsonl for calibration_unridden_reference.
+    /// Optional Sidepull observations.jsonl for the reference calibration report.
     #[arg(long)]
     reference: Option<PathBuf>,
     /// Optional JSON file of weight hashes and revisions copied into run.json.

@@ -2061,6 +2061,8 @@ mod steer_guardrail_tests {
         let err = run_steer_guardrail(&unguarded).await.unwrap_err();
         assert_eq!(err.exit_code(), 2);
         assert!(err.to_string().contains("--allow-gpu"));
+        assert!(err.to_string().contains("sidepull-*.service"));
+        assert!(err.to_string().contains("unridden-*.service"));
 
         // Direct answer-scoring check
         assert!(
@@ -2270,6 +2272,8 @@ async fn qualify_snapshots_refuses_without_allow_gpu() {
     let err = run_qualify_snapshots(&options).await.unwrap_err();
     assert_eq!(err.exit_code(), 2);
     assert!(err.to_string().contains("--allow-gpu"));
+    assert!(err.to_string().contains("sidepull-*.service"));
+    assert!(err.to_string().contains("unridden-*.service"));
 
     let bad_profile = QualifySnapshotsOptions {
         profile: "invalid-profile".to_owned(),

@@ -4,6 +4,13 @@ pub const WORKER_RELATIVE: &str = "build/sidepull-worker";
 pub const SNAPSHOT_WORKER_RELATIVE: &str = "build/sidepull-snapshot-worker";
 pub const SNAPSHOT_PROTOCOL: &str = "unridden-snapshot-v1";
 
+pub(crate) const SERVICE_PATTERNS: [&str; 4] = [
+    "sidepull-*.service",
+    "localai-sidepull-*.service",
+    "unridden-*.service",
+    "localai-unridden-*.service",
+];
+
 pub const KINDS: &[(&str, &str)] = &[
     ("worker", WORKER_RELATIVE),
     ("snapshot-worker", SNAPSHOT_WORKER_RELATIVE),

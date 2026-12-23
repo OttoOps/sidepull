@@ -887,7 +887,7 @@ pub async fn run_bench_snapshots_inner(
             return Err(err);
         }
     };
-    let scratch = TempDirGuard::new("unridden-bench")?;
+    let scratch = TempDirGuard::new("sidepull-bench")?;
 
     let benchmark_outcome: Result<Value> = async {
         let mut results: Vec<Value> = Vec::with_capacity(options.prefix_tokens.len());
@@ -2870,7 +2870,7 @@ pub async fn run_benchmark_micro_deliberation(
         None => None,
     };
 
-    let tmp_store = TempDirGuard::new("unridden-delib")?;
+    let tmp_store = TempDirGuard::new("sidepull-delib")?;
     let cfg = SnapshotConfig {
         native: NativeConfig {
             manifest: manifest_resolved,

@@ -20,8 +20,9 @@ so it works with releases older than itself. It needs Linux or macOS.
 2. Download the server and the worker bundle of each release from the
    [releases page](https://github.com/OttoOps/sidepull/releases), check them
    against its `SHA256SUMS` file, and unpack them. Take both from the same
-   release. The server is `unridden-server` in 0.6.1 and `sidepull-server` in
-   later releases.
+   release. Use `unridden-server` for v0.6.1 and v0.7.0, and
+   `sidepull-server` from v0.8.0. The [worker rename](migration.md#worker-names-and-upgrades)
+   came later. Use each bundle's manifest to select its worker.
 
 3. Record each release. `HOST` is the server binary, `BUNDLE` the unpacked
    worker bundle and `MODEL` the GGUF.
@@ -36,7 +37,9 @@ The runner loads the model twice, one worker at a time. The defaults are the
 CPU, 8 threads, context 2048, batch and microbatch 256, and three repeats. Add
 `--allow-gpu` to run on the GPU, which needs a Linux host with an NVIDIA GPU
 and a `systemd --user` session. The runner first prints the free memory and the
-running `unridden-*` services. It doesn't look for other services. Use the same settings for every release you compare.
+running Sidepull services, including `localai-sidepull-*` and the legacy
+`unridden-*` and `localai-unridden-*` names. Use the same settings for
+every release you compare.
 
 Worker versions before ADR 0025 put the current date in the prompt. The runner
 sets the worker's time zone to UTC and stores the UTC date. It stops if the

@@ -952,6 +952,17 @@ fn laya_import_end_to_end_budgets_and_separate_calibration_blocks() {
     assert_ne!(cal_reader["mean_confidence"], cal_native["mean_confidence"]);
     assert_ne!(cal_reader["ece_15_bin"], cal_native["ece_15_bin"]);
     assert_eq!(extras["calibration_unridden_reference"]["n"], 2);
+    assert!(
+        extras["calibration_unridden_reference"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("Sidepull")
+    );
+    for field in ["confidence_note", "latency_note"] {
+        let note = extras[field].as_str().unwrap();
+        assert!(note.contains("Sidepull"));
+        assert!(!note.to_ascii_lowercase().contains("unridden"));
+    }
 
     // Budget totals aggregated faithfully
     let bt = &extras["budget_all_questions"];

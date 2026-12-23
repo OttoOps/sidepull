@@ -27,6 +27,9 @@ Build the Rust CLI from the updated checkout with
 the install with `target/release/sidepull --help`. The legacy Python
 distribution (`sidepull` / `unridden`) was retired after tag `v0.9.0`
 ([ADR 0021](adr/0021-retire-application-python.md)).
+The checkout keeps the native sources in `unridden/api/native` and
+the input fixtures in `unridden/examples`. Existing build scripts and
+replays can keep those paths.
 
 Rust consumers that stay on a historical tag should keep their existing
 dependency name. Consult the [embedding guide](rust.md) when upgrading.
@@ -53,6 +56,10 @@ For direct CMake builds use `-DSIDEPULL_CHECK_GLIMMER=ON`. The earlier
 `UNRIDDEN_CHECK_GLIMMER` option supplies the default when the new one is unset.
 Native code including `worker-utils.h` can use the `sidepull` namespace.
 The header retains `unridden` as a source compatibility alias.
+
+For new systemd installations use the [Sidepull service samples](gateway-deployment.md#sample-systemd-units).
+Preflight checks list both Sidepull and Unridden user services, including
+units with the `localai-` prefix.
 
 The worker installer downloads from OttoOps/sidepull. Official v0.6.0,
 v0.6.1 and v0.7.0 workers carry the original OttoOps/unridden signing

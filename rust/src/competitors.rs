@@ -80,13 +80,13 @@ pub const DERIVED_LOGIT_SEMANTICS: &str = "natural_log_of_reported_probabilities
 pub const KEV_PROBABILITY_SEMANTICS: &str = "kev_two_decimal_probabilities_renormalised_v1";
 
 /// Kev derived-logit warning note.
-pub const KEV_LOGIT_NOTE: &str = "Kev returns no logits. These are ln(p) of its two-decimal, renormalised probabilities, written only so compare_observations.py can run. They are not unridden raw label logits and must not be compared as such.";
+pub const KEV_LOGIT_NOTE: &str = "Kev returns no logits. These are ln(p) of its two-decimal, renormalised probabilities, for use with `sidepull compare observations`. Do not compare these derived values with Sidepull raw label logits.";
 
 /// Kev confidence distinction note.
-pub const KEV_CONFIDENCE_NOTE: &str = "answers[].confidence is unridden's max label probability, recomputed from Kev's distribution so the scorer is like for like. Kev's own confidence ((p_max - 1/K)/(1 - 1/K) for choice, modal distance for score) is in diagnostics[].kev_confidence.";
+pub const KEV_CONFIDENCE_NOTE: &str = "answers[].confidence is Sidepull's max label probability, recomputed from Kev's distribution so the scorer is like for like. Kev's own confidence ((p_max - 1/K)/(1 - 1/K) for choice, modal distance for score) is in diagnostics[].kev_confidence.";
 
 /// Kev latency measurement boundary note.
-pub const KEV_LATENCY_NOTE: &str = "summary.json request_latency_ms is wall clock around the HTTP POST from this process to kev.serve on localhost, so it includes JSON, HTTP and FastAPI overhead. The unridden reference run measures in-process calls to an owned child process. observations rows also carry Kev's own kev_reported_latency_ms (model time only).";
+pub const KEV_LATENCY_NOTE: &str = "summary.json request_latency_ms is wall clock around the HTTP POST from this process to kev.serve on localhost, so it includes JSON, HTTP and FastAPI overhead. The Sidepull reference run measures in-process calls to an owned child process. observations rows also carry Kev's own kev_reported_latency_ms (model time only).";
 
 /// Kev choice native confidence formula identifier.
 pub const KEV_CHOICE_CONFIDENCE_FORMULA: &str = "rescaled_max_probability_(p_max-1/K)/(1-1/K)_v1";
@@ -99,16 +99,16 @@ pub const LAYA_PROBABILITY_SEMANTICS: &str =
     "laya_temperature_scaled_marker_logit_softmax_rounded_4dp_v1";
 
 /// Laya derived-logit warning note.
-pub const LAYA_LOGIT_NOTE: &str = "Laya returns no logits. These are ln(p) of its reported, temperature scaled probabilities, written only so compare_observations.py can run. They are not unridden raw label logits and must not be compared as such.";
+pub const LAYA_LOGIT_NOTE: &str = "Laya returns no logits. These are ln(p) of its reported, temperature scaled probabilities, for use with `sidepull compare observations`. Do not compare these derived values with Sidepull raw label logits.";
 
 /// Laya confidence distinction note.
-pub const LAYA_CONFIDENCE_NOTE: &str = "answers[].confidence is unridden's max label probability, recomputed from Laya's distribution so the scorer is like for like. Laya's own confidence (normalised entropy 1 - H(p)/log(k), laya/common.py:210-216) is in diagnostics[].laya_confidence.";
+pub const LAYA_CONFIDENCE_NOTE: &str = "answers[].confidence is Sidepull's max label probability, recomputed from Laya's distribution so the scorer is like for like. Laya's own confidence (normalised entropy 1 - H(p)/log(k), laya/common.py:210-216) is in diagnostics[].laya_confidence.";
 
 /// Laya native confidence formula identifier.
 pub const LAYA_CONFIDENCE_FORMULA: &str = "normalised_entropy_1_minus_H_over_log_k_v1";
 
 /// Laya latency measurement boundary note.
-pub const LAYA_LATENCY_NOTE: &str = "summary.json request_latency_ms is wall clock around one in-process laya.Router.predict call per case, which answers every question of the case in one forward pass. The unridden reference run measures in-process calls to an owned llama.cpp child, which answers a case one question at a time. The two run on different hardware: see run.json laya.device.";
+pub const LAYA_LATENCY_NOTE: &str = "summary.json request_latency_ms is wall clock around one in-process laya.Router.predict call per case, which answers every question of the case in one forward pass. The Sidepull reference run measures in-process calls to an owned llama.cpp child, which answers a case one question at a time. The two run on different hardware. See laya.device in run.json.";
 
 /// Laya option token cap from `laya/common.py:68`.
 pub const LAYA_OPTION_TOKEN_CAP: usize = 48;
@@ -123,22 +123,22 @@ pub const SO1_PROBABILITY_SEMANTICS: &str = "softmax_over_so1_option_letter_logi
 pub const SO1_LOGIT_SEMANTICS: &str = "llama_cpp_logits_at_so1_readout_position_v1";
 
 /// SO1 logit provenance note.
-pub const SO1_LOGIT_NOTE: &str = "Real logits from llama_get_logits_ith at so1's readout position, on the same GGUF and llama.cpp v0.4.1 runtime as the unridden reference. They are the same quantity as unridden's raw_label_logits, read after a different prompt at a different position.";
+pub const SO1_LOGIT_NOTE: &str = "Real logits from llama_get_logits_ith at so1's readout position, on the same GGUF and llama.cpp v0.4.1 runtime as the Sidepull reference. They are the same quantity as Sidepull's raw_label_logits, read after a different prompt at a different position.";
 
 /// SO1 confidence note.
-pub const SO1_CONFIDENCE_NOTE: &str = "answers[].confidence is unridden's max label probability, computed from so1's own softmax over the option-letter logits. so1's Decision.confidence is the same quantity (schema.py Decision.confidence), so nothing is recomputed here.";
+pub const SO1_CONFIDENCE_NOTE: &str = "answers[].confidence is Sidepull's max label probability, computed from so1's own softmax over the option-letter logits. so1's Decision.confidence is the same quantity (schema.py Decision.confidence), so nothing is recomputed here.";
 
 /// SO1 prompt framing note.
-pub const SO1_PROMPT_NOTE: &str = "so1's prompt frame around unridden's own state, heading, instruction and rubric text. See the module docstring for every difference.";
+pub const SO1_PROMPT_NOTE: &str = "so1's prompt frame around Sidepull's own state, heading, instruction and rubric text. See the module docstring for every difference.";
 
 /// SO1 latency note.
-pub const SO1_LATENCY_NOTE: &str = "summary.json request_latency_ms is wall clock around one so1 Decider.decide call per case, which is one helper call: one sequence per question in separate mode, one sequence for the whole case in packed mode. The unridden reference measures in-process calls to its own owned llama.cpp child, answering a case one question at a time, on this same GPU, GGUF and runtime.";
+pub const SO1_LATENCY_NOTE: &str = "summary.json request_latency_ms is wall clock around one so1 Decider.decide call per case, using one sequence per question in separate mode and one for the whole case in packed mode. The Sidepull reference measures in-process calls to its llama.cpp child, answering a case one question at a time, on this same GPU, GGUF and runtime.";
 
 /// Shared Brier block note across competitor adapters.
 pub const BRIER_NOTE: &str = "noul_brier matches summary.json overall.noul.brier. The multiclass figures are sum over labels of (p - y)^2, one per question.";
 
 /// Shared reference calibration note across Laya and SO1.
-pub const REFERENCE_CALIBRATION_NOTE: &str = "Computed from the unridden reference run's own observation rows, with the same confidence definition (max label probability) on both sides.";
+pub const REFERENCE_CALIBRATION_NOTE: &str = "Computed from the Sidepull reference run's own observation rows, with the same confidence definition (max label probability) on both sides.";
 
 /// Provenance classification of `diagnostics[qid].raw_label_logits`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -973,7 +973,7 @@ pub fn kev_confidence_block(outcomes: &[SuiteOutcome], native: &[Option<f64>]) -
             json!(competitor_auroc(&paired_vals, &paired_flags))
         },
         "n_with_native_confidence": paired_vals.len(),
-        "note": "auroc_max_probability uses unridden's confidence formula recomputed from Kev's distribution and is the like-for-like number. auroc_kev_native_confidence uses Kev's own rescaled statistic and covers choice and score questions only.",
+        "note": "auroc_max_probability uses Sidepull's confidence formula recomputed from Kev's distribution and is the like-for-like number. auroc_kev_native_confidence uses Kev's own rescaled statistic and covers choice and score questions only.",
     })
 }
 

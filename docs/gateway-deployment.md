@@ -47,20 +47,26 @@ tar -xzpf sidepull-server-<version>-<target>.tar.gz
 install -m 0755 sidepull-server-<version>-<target>/sidepull "$HOME/.local/bin/sidepull"
 ```
 
-The repository sample units under `scripts/unridden/systemd/` invoke
+The repository sample units under `scripts/sidepull/systemd/` invoke
 `%h/.cargo/bin/sidepull` by default. If you extract `sidepull` to
 `%h/.local/bin/sidepull` (or another directory), update `ExecStart=` in your
 installed user unit or drop-in to match.
 
-## Sample systemd units vs. live host state
+## Sample systemd units
 
-The repository checks in two sample user systemd unit files:
+For new deployments use these two samples.
 
-- `scripts/unridden/systemd/localai-unridden-gateway.service` - front gateway
+- `scripts/sidepull/systemd/localai-sidepull-gateway.service` - front gateway
   unit (`127.0.0.1:8092`, automatic snapshot policy, loads no model).
-- `scripts/unridden/systemd/90-private-backend.conf` - optional drop-in override
-  for `localai-unridden-snapshots.service` switching the `/v2` snapshot backend
-  from TCP to a private Unix socket (`%t/unridden-backend/api.sock`).
+- `scripts/sidepull/systemd/90-private-backend.conf` - optional drop-in override
+  for `localai-sidepull-snapshots.service` switching the `/v2` snapshot backend
+  from TCP to a private Unix socket (`%t/sidepull-backend/api.sock`).
+
+Existing deployments can keep `localai-unridden-gateway.service`,
+`localai-unridden-snapshots.service` and `%t/unridden-backend/api.sock`.
+The matching samples remain in `scripts/unridden/systemd/`. Keep the
+gateway's dependencies and socket path paired with the installed backend.
+Do not start another pair on the same ports.
 
 Building `sidepull` or updating repository docs and sample units does **not**
 install, enable, modify, or restart live user units under
@@ -72,20 +78,20 @@ Documented two-service topology when both user units are installed:
 
 | Service unit | Listener and purpose |
 | --- | --- |
-| `localai-unridden-gateway.service` | `127.0.0.1:8092`, recommended application gateway (`sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto`). Loads no model. |
-| `localai-unridden-snapshots.service` | `127.0.0.1:8091` (TCP default) or `%t/unridden-backend/api.sock` (with `90-private-backend.conf`), Gemma 4 `/v2` snapshot-only backend (`sidepull serve --gpu --snapshots --no-v1 ...`). |
+| `localai-sidepull-gateway.service` | `127.0.0.1:8092`, recommended application gateway (`sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto`). Loads no model. |
+| `localai-sidepull-snapshots.service` | `127.0.0.1:8091` (TCP default) or `%t/sidepull-backend/api.sock` (with `90-private-backend.conf`), Gemma 4 `/v2` snapshot-only backend (`sidepull serve --gpu --snapshots --no-v1 ...`). |
 
 Both units are intended for on-demand activation (disabled at boot unless an
-operator enables them explicitly). `localai-unridden-gateway.service` declares
-`Requires=`, `After=`, and `PartOf=localai-unridden-snapshots.service`, so
+operator enables them explicitly). `localai-sidepull-gateway.service` declares
+`Requires=`, `After=`, and `PartOf=localai-sidepull-snapshots.service`, so
 starting the gateway starts its backend dependency.
 
 After installing or updating units in `~/.config/systemd/user/` and running
 `systemctl --user daemon-reload`:
 
 ```bash
-systemctl --user start localai-unridden-gateway.service
-systemctl --user status localai-unridden-gateway.service
+systemctl --user start localai-sidepull-gateway.service
+systemctl --user status localai-sidepull-gateway.service
 curl --fail http://127.0.0.1:8092/health
 curl --fail http://127.0.0.1:8091/health
 ```
@@ -99,9 +105,8 @@ ingress.
 
 ## Working directory and relative paths
 
-`scripts/unridden/systemd/localai-unridden-gateway.service` sets
-`WorkingDirectory=%h/src/ottomation/unridden` (adjust this to your local
-checkout path). Path resolution differs by subcommand:
+The sample gateway needs no checkout. Set `WorkingDirectory=` on the
+snapshot backend if it uses relative model or bundle paths.
 
 - **`sidepull gateway`**: loads no model and has no relative file defaults.
   When using `--backend-uds`, the socket path must be absolute.
@@ -116,18 +121,17 @@ checkout path). Path resolution differs by subcommand:
   When running `sidepull serve` outside a repository checkout (for example from
   an extracted release archive without a checkout `WorkingDirectory=`), pass
   explicit absolute paths to `--model-path`, `--snapshot-manifest`, and
-  `--snapshot-store-dir` (plus `--snapshot-worker` if the worker binary sits
-  outside the manifest's bundle directory).
+  `--snapshot-store-dir`. The manifest selects the correct executable
+  for both [current and historical bundles](migration.md#worker-names-and-upgrades).
 - **`sidepull validate harness`, `sidepull validate harness-automatic`, and
   `sidepull bench harness`**: default `--hello` to
   `unridden/examples/hello.json` (`bench harness` also defaults
   `--guardrail-suite` to
   `unridden/examples/usecases/guardrail-policy-gates.json`, and
   `validate harness-automatic` defaults `--output` to
-  `outputs/harness-check/automatic-live-check.json`). Running those commands
-  from an extracted archive directory outside a checkout without explicit
-  fixture paths exits with code 2 (`cannot read unridden/examples/hello.json`).
-  Either run them from the repository root or pass explicit `--hello` (and
+  `outputs/harness-check/automatic-live-check.json`). Run these commands
+  from the repository root or an extracted server archive containing the
+  fixtures. From another directory pass explicit `--hello` (and
   `--guardrail-suite` / `--output`) paths.
 
 ## Select backend transport
@@ -142,12 +146,12 @@ sidepull serve --gpu --snapshots --no-v1 --port 8091
 # Snapshot-only Gemma 4 backend over a private local Unix socket
 # (create the 0700 directory first when running without the systemd drop-in;
 # `sidepull serve --uds` does not create parent directories):
-install -d -m 0700 "${XDG_RUNTIME_DIR:?}/unridden-backend"
-sidepull serve --gpu --snapshots --no-v1 --uds "${XDG_RUNTIME_DIR}/unridden-backend/api.sock"
+install -d -m 0700 "${XDG_RUNTIME_DIR:?}/sidepull-backend"
+sidepull serve --gpu --snapshots --no-v1 --uds "${XDG_RUNTIME_DIR}/sidepull-backend/api.sock"
 ```
 
 ```bash
-# Default local TCP backend (matches localai-unridden-gateway.service):
+# Default local TCP backend (matches localai-sidepull-gateway.service):
 sidepull gateway \
   --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto
 
@@ -161,7 +165,7 @@ sidepull gateway \
 
 # Optional local Unix socket (replaces --backend-url; flags are mutually exclusive):
 sidepull gateway \
-  --backend-uds "${XDG_RUNTIME_DIR:?}/unridden-backend/api.sock" --port 8092 --snapshot-policy auto
+  --backend-uds "${XDG_RUNTIME_DIR:?}/sidepull-backend/api.sock" --port 8092 --snapshot-policy auto
 ```
 
 HTTP(S) targets the Sidepull `/v2` snapshot contract, not arbitrary cloud
@@ -178,18 +182,18 @@ headers are not implemented in this pass.
 ## Optional Unix-socket configuration
 
 `sidepull serve` accepts `--uds`; default `--host` / `--port` TCP mode remains
-supported. `scripts/unridden/systemd/90-private-backend.conf` is an optional,
+supported. `scripts/sidepull/systemd/90-private-backend.conf` is an optional,
 uninstalled sample drop-in that preserves the GPU snapshot-only flags and binds
-a Unix socket inside `RuntimeDirectory=unridden-backend` with
+a Unix socket inside `RuntimeDirectory=sidepull-backend` with
 `RuntimeDirectoryMode=0700` and `UMask=0077`:
 
 ```ini
-ExecStart=%h/.cargo/bin/sidepull serve --gpu --snapshots --no-v1 --uds %t/unridden-backend/api.sock
+ExecStart=%h/.cargo/bin/sidepull serve --gpu --snapshots --no-v1 --uds %t/sidepull-backend/api.sock
 ```
 
-When pairing `90-private-backend.conf` with `localai-unridden-gateway.service`,
+When pairing `90-private-backend.conf` with `localai-sidepull-gateway.service`,
 replace `--backend-url http://127.0.0.1:8091` in the gateway's `ExecStart=`
-with `--backend-uds %t/unridden-backend/api.sock`. Do not pass both flags;
+with `--backend-uds %t/sidepull-backend/api.sock`. Do not pass both flags;
 `--backend-url` and `--backend-uds` are mutually exclusive and `sidepull gateway`
 exits with an argument error if both are provided.
 
@@ -198,15 +202,15 @@ To adopt the drop-in on a host later:
 1. Save the existing unit configuration and inspect any local consumers that
    currently call `127.0.0.1:8091` directly.
 2. Install only `90-private-backend.conf` under
-   `~/.config/systemd/user/localai-unridden-snapshots.service.d/`, run
+   `~/.config/systemd/user/localai-sidepull-snapshots.service.d/`, run
    `systemctl --user daemon-reload`, and restart
-   `localai-unridden-snapshots.service`.
-3. Verify socket health (`curl --unix-socket "$XDG_RUNTIME_DIR/unridden-backend/api.sock" --fail http://localhost/health`), check directory permissions (`0700`), and verify the old TCP listener is gone. Same-user processes and root can still reach the socket.
-4. Update `localai-unridden-gateway.service` to use `--backend-uds %t/unridden-backend/api.sock` instead of `--backend-url`, reload systemd, and restart the gateway.
+   `localai-sidepull-snapshots.service`.
+3. Verify socket health (`curl --unix-socket "$XDG_RUNTIME_DIR/sidepull-backend/api.sock" --fail http://localhost/health`), check directory permissions (`0700`), and verify the old TCP listener is gone. Same-user processes and root can still reach the socket.
+4. Update `localai-sidepull-gateway.service` to use `--backend-uds %t/sidepull-backend/api.sock` instead of `--backend-url`, reload systemd, and restart the gateway.
 
 To undo the Unix-socket transition, remove only `90-private-backend.conf`,
 run `systemctl --user daemon-reload`, restart
-`localai-unridden-snapshots.service`, verify `http://127.0.0.1:8091/health`, and
+`localai-sidepull-snapshots.service`, verify `http://127.0.0.1:8091/health`, and
 restore `--backend-url http://127.0.0.1:8091` on the gateway unit. Do not delete
 the base unit or unrelated drop-ins.
 
@@ -223,13 +227,13 @@ For a TCP deployment, rollback to direct `/v2` backend access is stopping the
 gateway:
 
 ```bash
-systemctl --user stop localai-unridden-gateway.service
+systemctl --user stop localai-sidepull-gateway.service
 curl --fail http://127.0.0.1:8091/health
 ```
 
 Stopping the gateway leaves the backend running on its TCP endpoint. To remove
 an installed front unit completely, delete only
-`localai-unridden-gateway.service` from `~/.config/systemd/user/` and run
+`localai-sidepull-gateway.service` from `~/.config/systemd/user/` and run
 `systemctl --user daemon-reload`.
 
 ### Legacy Python implementation (tag `v0.9.0`)
