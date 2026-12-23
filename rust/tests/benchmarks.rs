@@ -314,7 +314,7 @@ fn write_fake_snapshot_worker_bundle(
 }
 
 #[tokio::test]
-async fn bench_snapshots_requires_allow_gpu_and_supports_dynamic_blocks() {
+async fn bench_snapshots_requires_consent_and_supports_dynamic_blocks() {
     let tmp = tempdir().unwrap();
     let opts = BenchSnapshotsOptions {
         bundle: tmp.path().join("missing-bundle"),
@@ -334,7 +334,9 @@ async fn bench_snapshots_requires_allow_gpu_and_supports_dynamic_blocks() {
         let split_opts = BenchSnapshotsOptions {
             bundle: split_bundle,
             model: model_path.clone(),
+            threads: sidepull::NativeConfig::DEFAULT_THREADS,
             gpu: false,
+            allow_cpu: true,
             allow_gpu: false,
             profile: SPLIT_PROFILE.to_owned(),
             repeats: 2,
@@ -373,7 +375,9 @@ async fn bench_snapshots_requires_allow_gpu_and_supports_dynamic_blocks() {
         let full_opts = BenchSnapshotsOptions {
             bundle: full_bundle,
             model: full_model,
+            threads: sidepull::NativeConfig::DEFAULT_THREADS,
             gpu: false,
+            allow_cpu: true,
             allow_gpu: false,
             profile: FULL_PROFILE.to_owned(),
             repeats: 2,
@@ -418,7 +422,9 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
     let omitted_opts = BenchSnapshotsOptions {
         bundle: omitted_bundle,
         model: model_path.clone(),
+        threads: sidepull::NativeConfig::DEFAULT_THREADS,
         gpu: false,
+        allow_cpu: true,
         allow_gpu: false,
         profile: SPLIT_PROFILE.to_owned(),
         repeats: 1,
@@ -474,7 +480,9 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
             let opts = BenchSnapshotsOptions {
                 bundle,
                 model: fault_model,
+                threads: sidepull::NativeConfig::DEFAULT_THREADS,
                 gpu: false,
+                allow_cpu: true,
                 allow_gpu: false,
                 profile: profile.to_owned(),
                 repeats: 1,
@@ -514,7 +522,9 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
         let opts = BenchSnapshotsOptions {
             bundle,
             model: fault_model,
+            threads: sidepull::NativeConfig::DEFAULT_THREADS,
             gpu: false,
+            allow_cpu: true,
             allow_gpu: false,
             profile: SPLIT_PROFILE.to_owned(),
             repeats: 1,
@@ -542,7 +552,9 @@ async fn bench_snapshots_validates_worker_replies_and_reference_omission() {
     let fresh_opts = BenchSnapshotsOptions {
         bundle: fresh_bundle,
         model: fresh_model,
+        threads: sidepull::NativeConfig::DEFAULT_THREADS,
         gpu: false,
+        allow_cpu: true,
         allow_gpu: false,
         profile: FULL_PROFILE.to_owned(),
         repeats: 1,
@@ -610,7 +622,7 @@ fn deliberation_arm_summary_handles_empty_arm_and_reversals_exceeding_rescues() 
 }
 
 #[tokio::test]
-async fn micro_deliberation_dry_run_and_gpu_guard() {
+async fn micro_deliberation_dry_run_and_device_guard() {
     let suite_path = repo_root().join("examples/usecases/candidate-span-and-date-extraction.json");
     let dry_opts = BenchmarkMicroDeliberationOptions {
         suites: vec![suite_path.clone()],
@@ -625,7 +637,6 @@ async fn micro_deliberation_dry_run_and_gpu_guard() {
     assert!(suite_row["cases"].as_u64().unwrap() > 0);
     assert!(suite_row["total_aux_questions"].as_u64().unwrap() > 0);
 
-    // Without --dry-run and without --allow-gpu -> exit 2 config error
     let guarded_opts = BenchmarkMicroDeliberationOptions {
         suites: vec![suite_path],
         dry_run: false,
@@ -2700,6 +2711,151 @@ mod cli_tests {
         env!("CARGO_BIN_EXE_sidepull")
     }
 
+    #[cfg(unix)]
+    fn mock_gpu_checks(dir: &Path, smi_status: i32) {
+        for (name, status) in [("systemctl", 0), ("nvidia-smi", smi_status)] {
+            let path = dir.join(format!("{name}.sh"));
+            fs::write(
+                &path,
+                format!("#!/bin/sh\necho fixture-{name}\nexit {status}\n"),
+            )
+            .unwrap();
+            let installed = Command::new("install")
+                .args(["-m", "700"])
+                .arg(path)
+                .arg(dir.join(name))
+                .status()
+                .unwrap();
+            assert!(installed.success());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_benchmarks_require_one_device_and_announce_it_on_stderr() {
+        let dir = tempdir().unwrap();
+        mock_gpu_checks(dir.path(), 1);
+        let commands = [
+            "bench snapshots --bundle absent --model absent.gguf",
+            "bench micro-deliberation --suites missing --model absent.gguf",
+            "research qualify-snapshots --bundle absent --model absent.gguf",
+            "research run-usecase-suites --suites missing --out suites --model-path absent.gguf",
+            #[cfg(feature = "server")]
+            "validate api-v1 --worker absent --manifest absent --model absent.gguf --out api",
+            #[cfg(feature = "server")]
+            "validate api-failures --worker absent --manifest absent --model absent.gguf --out failures",
+            #[cfg(feature = "server")]
+            "validate parity --manifest absent --model absent.gguf",
+            #[cfg(feature = "server")]
+            "validate upgrade --host-binary absent --manifest absent --model absent.gguf --out record",
+        ];
+        for command in commands {
+            let run = |extra: &[&str]| {
+                let out = Command::new(sidepull_bin())
+                    .current_dir(dir.path())
+                    .env("PATH", dir.path())
+                    .args(command.split_ascii_whitespace())
+                    .args(extra)
+                    .output()
+                    .unwrap();
+                assert!(!out.status.success(), "{command} unexpectedly ran");
+                let stderr = String::from_utf8(out.stderr).unwrap();
+                let stdout = String::from_utf8(out.stdout).unwrap();
+                assert!(
+                    !stdout.contains("Ctrl+C") && !stdout.contains("fixture-"),
+                    "{stdout}"
+                );
+                (out.status.code(), stderr)
+            };
+            for flags in [&[][..], &["--allow-gpu", "--allow-cpu"]] {
+                let (code, err) = run(flags);
+                assert_eq!(code, Some(2), "{command}: {err}");
+                assert!(
+                    err.contains("--allow-cpu") && err.contains("--allow-gpu"),
+                    "{command}: {err}"
+                );
+                assert!(!err.contains("fixture-"), "{command}: {err}");
+            }
+            let (_, cpu) = run(&["--allow-cpu", "--threads", "3"]);
+            let (code, gpu) = run(&["--allow-gpu"]);
+            assert_eq!(code, Some(2));
+            assert!(
+                cpu.contains("CPU | 3 CPU inference threads"),
+                "{command}: {cpu}"
+            );
+            assert!(!cpu.contains("fixture-"), "{command}: {cpu}");
+            assert!(
+                gpu.contains("GPU | 2 CPU inference threads"),
+                "{command}: {gpu}"
+            );
+            assert!(
+                gpu.contains("fixture-systemctl") && gpu.contains("fixture-nvidia-smi"),
+                "{command}: {gpu}"
+            );
+            for err in [cpu, gpu] {
+                for detail in [
+                    command.split(" --").next().unwrap(),
+                    "benchmark",
+                    "absent.gguf",
+                    "Ctrl+C",
+                ] {
+                    assert!(err.contains(detail), "{command}: {err}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_cli_passes_the_authorized_device_and_threads_to_the_fixture() {
+        let dir = tempdir().unwrap();
+        mock_gpu_checks(dir.path(), 0);
+        let (bundle, model) = write_fake_snapshot_worker_bundle(dir.path(), FULL_PROFILE, 42, None);
+        let trace = dir.path().join("startup.jsonl");
+        let mut config: Value = serde_json::from_slice(&fs::read(&model).unwrap()).unwrap();
+        config["startup_trace"] = json!(trace);
+        fs::write(&model, config.to_string()).unwrap();
+        let run = |extra: &[&str]| {
+            Command::new(sidepull_bin())
+                .current_dir(dir.path())
+                .env("PATH", dir.path())
+                .env("CUDA_VISIBLE_DEVICES", "fixture")
+                .args(["bench", "snapshots", "--profile", FULL_PROFILE, "--bundle"])
+                .arg(&bundle)
+                .arg("--model")
+                .arg(&model)
+                .args(["--repeats", "1", "--prefix-tokens", "128"])
+                .args(extra)
+                .output()
+                .unwrap()
+        };
+        for flags in [&[][..], &["--gpu"], &["--allow-cpu", "--gpu"]] {
+            let out = run(flags);
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(!trace.exists());
+            assert!(!dir.path().join("outputs").exists());
+        }
+        for (flags, expected) in [
+            (
+                &["--allow-cpu", "--threads", "5"][..],
+                json!({"threads": 5, "gpu": false, "cuda": ""}),
+            ),
+            (
+                &["--allow-gpu", "--gpu", "--out", "gpu"],
+                json!({"threads": 2, "gpu": true, "cuda": "fixture"}),
+            ),
+        ] {
+            let out = run(flags);
+            assert!(out.status.success(), "{out:?}");
+            let start: Value = serde_json::from_slice(&fs::read(&trace).unwrap()).unwrap();
+            assert_eq!(start, expected);
+            fs::remove_file(&trace).unwrap();
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            assert!(serde_json::from_str::<Value>(stdout.lines().next().unwrap()).is_ok());
+            assert!(!stdout.contains("Ctrl+C") && !stdout.contains("fixture-"));
+        }
+    }
+
     #[test]
     fn cli_bench_help_and_offline_dry_run_smoke() {
         for args in [
@@ -2736,8 +2892,8 @@ mod cli_tests {
             String::from_utf8_lossy(&dry.stdout)
                 .contains("dry-run candidate-span-and-date-extraction")
         );
+        assert!(dry.stderr.is_empty());
 
-        // Missing --allow-gpu fails with exit code 2
         let guarded = Command::new(sidepull_bin())
             .args([
                 "bench",
@@ -2773,6 +2929,15 @@ mod cli_tests {
 
         // Run offline heuristic baseline game via CLI and verify JSONL trace output
         let tmp = tempdir().unwrap();
+        let invalid = Command::new(sidepull_bin())
+            .args(["bench", "harness", "--pairs", "1", "--output", "unused"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(2));
+        let notice = String::from_utf8(invalid.stderr).unwrap();
+        assert!(notice.contains("live model service") && notice.contains("CPU/GPU"));
+        assert!(invalid.stdout.is_empty());
         let trace = tmp.path().join("cli-tetris.jsonl");
         let out = Command::new(sidepull_bin())
             .args([
@@ -2794,6 +2959,7 @@ mod cli_tests {
             String::from_utf8_lossy(&out.stderr)
         );
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("live model service"));
         assert_eq!(result["agent"], "heuristic");
         assert_eq!(result["pieces"], 5);
         assert_eq!(result["information_rules"], INFORMATION_RULES);

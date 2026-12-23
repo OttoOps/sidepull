@@ -347,6 +347,7 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 "model_id": model,
                 "shard": shard,
                 "runtime_dir": arg_opt(args, "--runtime-dir"),
+                "threads": threads,
                 "batched": batched,
                 "batched_context": batched_context,
             }),

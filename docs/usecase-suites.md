@@ -77,8 +77,13 @@ target/release/sidepull research run-usecase-suites \
   --allow-gpu
 ```
 
-- `--allow-gpu` is mandatory and has no default. The runner refuses to start
-  without it, so a stray invocation cannot load a model onto a busy GPU.
+- Choose exactly one device. Use `--allow-gpu` for GPU offload or replace it
+  with `--allow-cpu` for CPU inference. A missing choice stops the run before
+  hashing inputs, creating output or loading a worker. `--gpu` alone does
+  not authorize a run.
+- Each worker defaults to two CPU inference threads. Use `--threads N` to
+  override this. Keep the count and device fixed across comparisons.
+  The preflight goes to stderr. Press Ctrl+C to stop a foreground run.
 - `--out` must not exist. Nothing is ever overwritten.
 - `--batch-size` sets both batch and ubatch. `--no-share-prefix` restores the
   one-full-prefill-per-question behaviour. Both change the prefill batch shape,

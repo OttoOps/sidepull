@@ -15,6 +15,39 @@ static void check(bool condition) {
 
 int main() {
     {
+        check(setenv("CUDA_VISIBLE_DEVICES", "fixture", 1) == 0);
+        sidepull::configure_cuda_visibility(true);
+        check(std::string(std::getenv("CUDA_VISIBLE_DEVICES")) == "fixture");
+        sidepull::configure_cuda_visibility(false);
+        check(std::string(std::getenv("CUDA_VISIBLE_DEVICES")).empty());
+    }
+    {
+        const auto parse = [](const std::vector<const char *> & flags) {
+            std::vector<const char *> args{"probe", "--model", "fixture.gguf", "--runtime-dir", "lib"};
+            args.insert(args.end(), flags.begin(), flags.end());
+            return sidepull::parse_probe_args(static_cast<int>(args.size()), args.data());
+        };
+        const auto cpu = parse({"--allow-cpu"});
+        check(!cpu.gpu && cpu.threads == 2);
+        check(cpu.model_path == "fixture.gguf" && cpu.runtime_dir == "lib");
+        check(parse({"--allow-cpu", "--threads", "1"}).threads == 1);
+        check(parse({"--gpu"}).gpu);
+        const auto gpu = parse({"--threads", "5", "--allow-gpu"});
+        check(gpu.gpu && gpu.threads == 5);
+        for (const auto & flags : std::vector<std::vector<const char *>>{
+                {}, {"--allow-cpu", "--gpu"}, {"--allow-gpu", "--allow-cpu"},
+                {"--threads", "8"}, {"--allow-cpu", "--threads", "0"},
+                {"--allow-cpu", "--threads", "2junk"}, {"--allow-cpu", "--threads"}}) {
+            bool rejected = false;
+            try {
+                (void) parse(flags);
+            } catch (const std::runtime_error &) {
+                rejected = true;
+            }
+            check(rejected);
+        }
+    }
+    {
         check(sidepull::prefill_boundary(0, 256) == 0);
         check(sidepull::prefill_boundary(255, 256) == 0);
         check(sidepull::prefill_boundary(256, 256) == 256);

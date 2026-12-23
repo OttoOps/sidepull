@@ -2500,6 +2500,10 @@ pub async fn play_tetris(options: &PlayTetrisOptions) -> Result<Value> {
             options.api,
             Duration::from_secs_f64(options.timeout_secs),
         )?;
+        crate::research::service_preflight(
+            "play-tetris",
+            format_args!("Score moves for up to {} pieces", options.max_pieces),
+        );
         run_game(options, Some(&mut client)).await
     } else {
         run_game::<SidepullTetrisClient>(options, None).await

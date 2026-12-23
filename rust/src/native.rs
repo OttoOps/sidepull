@@ -47,6 +47,10 @@ pub struct NativeConfig {
     pub log: PathBuf,
 }
 
+impl NativeConfig {
+    pub const DEFAULT_THREADS: usize = 2;
+}
+
 impl Default for NativeConfig {
     fn default() -> Self {
         Self {
@@ -59,7 +63,7 @@ impl Default for NativeConfig {
             context_size: 2048,
             batch_size: 256,
             ubatch_size: 256,
-            threads: 8,
+            threads: Self::DEFAULT_THREADS,
             max_questions: 32,
             batched: false,
             batched_context: 8192,
@@ -139,6 +143,7 @@ fn verify(c: &NativeConfig, snapshot: Option<&str>) -> Result<Install> {
         c.max_response_bytes,
     ]
     .contains(&0)
+        || c.threads > i32::MAX as usize
         || c.max_questions > 32
         || c.startup_timeout.is_zero()
         || c.request_timeout.is_zero()
