@@ -26,6 +26,7 @@ use sidepull::{
         self, QualifySnapshotsOptions, ResearchError, TrainTunedLensOptions, UseCaseSuitesOptions,
     },
     semif::{self, SemIfDirection},
+    upgrade,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -455,6 +456,24 @@ enum CompareCommand {
     /// Compare two use-case suite runs scored by outcome (agreement, AUROC, Brier).
     #[command(name = "competitor-outcomes")]
     CompetitorOutcomes(CompareCompetitorOutcomesArgs),
+    /// Compare two `validate upgrade` records; exits 1 on an unexpected change.
+    Upgrade(CompareUpgradeArgs),
+}
+
+#[derive(Args)]
+struct CompareUpgradeArgs {
+    /// Record of the release you run now.
+    #[arg(long)]
+    baseline: PathBuf,
+    /// Record of the release you want to move to.
+    #[arg(long)]
+    candidate: PathBuf,
+    /// Largest change of one raw label logit that ADR 0025 may explain.
+    #[arg(long, default_value_t = upgrade::DEFAULT_MAX_LOGIT_CHANGE)]
+    max_logit_change: f64,
+    /// Optional path to write the full JSON report with every question.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1549,8 +1568,33 @@ fn run_evaluate_gate(args: EvaluateGateArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn run_compare(command: CompareCommand) -> Result<(), String> {
+fn run_compare_upgrade(args: &CompareUpgradeArgs) -> Result<bool, String> {
+    let read = |path| upgrade::read_record(path).map_err(|err| err.to_string());
+    let report = upgrade::compare_records(
+        &read(&args.baseline)?,
+        &read(&args.candidate)?,
+        args.max_logit_change,
+    )
+    .map_err(|err| err.to_string())?;
+    if let Some(out) = &args.out {
+        write_json_pretty(out, &report)?;
+    }
+    let rendered = serde_json::to_string_pretty(&upgrade::summary(&report))
+        .map_err(|err| format!("JSON error: {err}"))?;
+    println!("{rendered}");
+    Ok(report["passed"] == true)
+}
+
+fn run_compare(command: CompareCommand) -> Result<ExitCode, String> {
     match command {
+        CompareCommand::Upgrade(args) => {
+            return Ok(if run_compare_upgrade(&args)? {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("error: the candidate has changes ADR 0025 doesn't explain");
+                ExitCode::from(1)
+            });
+        }
         CompareCommand::Fallback(args) => {
             let report = compare::compare_fallback(&args.sequential, &args.batched)
                 .map_err(|err| err.to_string())?;
@@ -1561,7 +1605,6 @@ fn run_compare(command: CompareCommand) -> Result<(), String> {
             let rendered = serde_json::to_string_pretty(&summary)
                 .map_err(|err| format!("JSON error: {err}"))?;
             println!("{rendered}");
-            Ok(())
         }
         CompareCommand::Observations(args) => {
             let report = compare::compare_observations(&args.left, &args.right)
@@ -1573,7 +1616,6 @@ fn run_compare(command: CompareCommand) -> Result<(), String> {
             let rendered = serde_json::to_string_pretty(&summary)
                 .map_err(|err| format!("JSON error: {err}"))?;
             println!("{rendered}");
-            Ok(())
         }
         CompareCommand::CompetitorOutcomes(args) => {
             let report = compare::compare_competitor_outcomes(
@@ -1590,9 +1632,9 @@ fn run_compare(command: CompareCommand) -> Result<(), String> {
             let rendered = serde_json::to_string_pretty(&summary)
                 .map_err(|err| format!("JSON error: {err}"))?;
             println!("{rendered}");
-            Ok(())
         }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_research(command: ResearchCommand) -> Result<(), ResearchError> {
@@ -1952,7 +1994,12 @@ fn main() -> ExitCode {
         Command::EvictCache(args) => run_evict_cache(args),
         Command::FitCalibration(args) => run_fit_calibration(args),
         Command::EvaluateGate(args) => run_evaluate_gate(args),
-        Command::Compare { command } => run_compare(command),
+        Command::Compare { command } => {
+            return run_compare(command).unwrap_or_else(|message| {
+                eprintln!("error: {message}");
+                ExitCode::from(2)
+            });
+        }
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

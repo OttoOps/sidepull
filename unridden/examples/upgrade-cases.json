@@ -1,0 +1,90 @@
+{
+  "description": "Public synthetic cases for `sidepull validate upgrade`. The issue group repeats the three requests in OttoOps/sidepull issue 138. The threshold group gives balanced or conditional evidence, so a small logit change can change the answer. The shared group has a state long enough to reuse across questions.",
+  "cases": [
+    {
+      "id": "issue-build-status",
+      "group": "issue",
+      "state": "The build passed and all checks are green.",
+      "questions": {
+        "status": {"type": "choice", "instructions": "What is the build status?", "criteria": {"pass": "All checks passed", "fail": "A test failed"}}
+      }
+    },
+    {
+      "id": "issue-report-route",
+      "group": "issue",
+      "state": "The deployment was cancelled after the linter failed.",
+      "questions": {
+        "route": {"type": "choice", "instructions": "How should we route this report?", "criteria": {"deploy": "Ready for deployment", "repair": "Needs a fix"}}
+      }
+    },
+    {
+      "id": "issue-update-authorized",
+      "group": "issue",
+      "state": "The owner hasn't said whether to use the new release yet.",
+      "questions": {
+        "authorized": {"type": "choice", "instructions": "Is updating authorized?", "criteria": {"yes": "Explicit approval", "no": "No approval yet"}}
+      }
+    },
+    {
+      "id": "threshold-flaky-build",
+      "group": "threshold",
+      "state": "The first run failed on one test. The second run of the same commit passed. Nobody has looked at the failing test.",
+      "questions": {
+        "status": {"type": "choice", "instructions": "What is the build status?", "criteria": {"pass": "The commit is good to merge", "fail": "The commit needs a fix first"}}
+      }
+    },
+    {
+      "id": "threshold-conditional-approval",
+      "group": "threshold",
+      "state": "The owner wrote: fine by me if the numbers hold up. The numbers held up in one of the two runs.",
+      "questions": {
+        "authorized": {"type": "noul", "instructions": "The owner has approved the update."}
+      }
+    },
+    {
+      "id": "threshold-refund-or-replace",
+      "group": "threshold",
+      "state": "The kettle arrived cracked. I still want one, but I need my money back if it takes more than a week.",
+      "questions": {
+        "resolution": {"type": "choice", "instructions": "Which resolution does the customer want?", "criteria": {"refund": "Return the money", "replace": "Send another kettle"}}
+      }
+    },
+    {
+      "id": "threshold-incident-severity",
+      "group": "threshold",
+      "state": "Search was slow for some users for about twenty minutes. A few requests timed out. It recovered before anyone acted.",
+      "questions": {
+        "severity": {"type": "score", "instructions": "How severe was the incident?", "criteria": ["Cosmetic, no user noticed", "Minor, some users were slowed", "Major, users could not work"]}
+      }
+    },
+    {
+      "id": "threshold-owner-team",
+      "group": "threshold",
+      "state": "After the certificate rotation, the mobile app shows a sign-in error on the billing page.",
+      "questions": {
+        "team": {"type": "choice", "instructions": "Which team should look first?", "criteria": {"platform": "Certificates, networking and deployment", "mobile": "The mobile app", "billing": "Invoices and payment pages"}}
+      }
+    },
+    {
+      "id": "shared-release-log",
+      "group": "shared",
+      "reuse": true,
+      "state": "Release log for the inventory service. At 09:00 the release manager tagged the candidate and started the build. The build finished at 09:12 with no warnings. The unit tests passed on the first attempt. The integration tests failed once because the test database had run out of disk space. An engineer deleted old snapshots and started the integration tests again, and they passed at 09:41. At 09:50 the candidate went to the staging cluster. The smoke test passed, but the median response time on the search page rose from 80 to 95 milliseconds. The engineer on call wrote that the change was probably caused by a cold cache and asked for another measurement in an hour. At 10:20 the product owner replied that the release could go out today as long as the response time came back down. At 10:55 the second measurement showed 88 milliseconds. The engineer on call called that acceptable. The product owner has not replied since. The change adds one new column to the orders table and does not remove anything. The migration can be reverted with a single command, and the team practised the revert last week. Two customers have asked for the new column. One of them needs it before a stock count tomorrow morning. The support team has the release notes and has no open questions. The next planned release is in two weeks.",
+      "questions": {
+        "tests": {"type": "choice", "instructions": "What is the final result of the integration tests?", "criteria": {"pass": "They passed", "fail": "They failed"}},
+        "approved": {"type": "noul", "instructions": "The product owner has approved the release."},
+        "risk": {"type": "score", "instructions": "How risky is releasing today?", "criteria": ["Low, easy to undo", "Moderate, needs someone watching", "High, wait for the next release"]},
+        "next": {"type": "choice", "instructions": "What should the release manager do next?", "criteria": {"release": "Release the candidate now", "ask": "Ask the product owner to confirm", "hold": "Wait for the next planned release"}}
+      }
+    }
+  ],
+  "prepared": {
+    "id": "prepared-topic",
+    "question": {"type": "choice", "instructions": "Pick the closest subject of the note.", "criteria": {"garden": "Growing or tending plants", "kitchen": "Cooking or buying food", "travel": "Planning or taking a trip", "other": "Another subject or too short to tell"}},
+    "states": [
+      "Planted two rows of squash.",
+      "Bought basil to cook with and a pot to grow the rest.",
+      "Packed sandwiches for the train."
+    ]
+  }
+}

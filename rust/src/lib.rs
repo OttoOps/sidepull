@@ -37,6 +37,7 @@ pub mod semif;
 pub mod server;
 pub mod snapshots;
 pub mod tetris;
+pub mod upgrade;
 #[cfg(feature = "server")]
 pub mod validate;
 

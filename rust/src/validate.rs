@@ -12,6 +12,7 @@ use crate::{
     CAPABILITY, Engine, GEMMA, GLIMMER, NativeConfig, Options, PREPARED_VERSION,
     harness::{DEFAULT_BACKEND_URL, SESSION_COOKIE, parse_origin},
     router,
+    upgrade::run::{UpgradeArgs, run_upgrade},
 };
 use axum::{
     Router,
@@ -131,6 +132,8 @@ pub enum ValidateCommand {
     HarnessAutomatic(HarnessAutomaticArgs),
     /// Run Muse Glimmer ordinary and prepared cold/warm/reversed parity checks.
     Parity(ParityArgs),
+    /// Record one release's Muse Glimmer answers for `sidepull compare upgrade`.
+    Upgrade(Box<UpgradeArgs>),
 }
 
 #[derive(Args, Clone, Debug)]
@@ -287,6 +290,10 @@ pub async fn run_validate_command(command: ValidateCommand) -> Result<(), Valida
         }
         ValidateCommand::Parity(args) => {
             run_parity(&args).await?;
+            Ok(())
+        }
+        ValidateCommand::Upgrade(args) => {
+            run_upgrade(&args).await?;
             Ok(())
         }
     }
@@ -610,12 +617,12 @@ fn kill_pid_sigkill(pid: u32) -> Result<(), ValidateError> {
     Ok(())
 }
 
-struct TempDirGuard {
+pub(crate) struct TempDirGuard {
     path: PathBuf,
 }
 
 impl TempDirGuard {
-    fn new(prefix: &str) -> Result<Self, ValidateError> {
+    pub(crate) fn new(prefix: &str) -> Result<Self, ValidateError> {
         let path = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4().simple()));
         fs::create_dir(&path).map_err(|err| {
             ValidateError::config(format!(
@@ -626,7 +633,7 @@ impl TempDirGuard {
         Ok(Self { path })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -4783,6 +4790,25 @@ pub fn verify_parity_prepared(cold: &[Value], warm: &[Value]) -> Result<(), Vali
     Ok(())
 }
 
+/// Input for the `parity` example, unchanged since 0.6.1.
+pub fn parity_payload(
+    manifest: &Path,
+    model: &Path,
+    model_sha256: &str,
+    question: &Value,
+    states: &[Value],
+    requests: &[Value],
+) -> Value {
+    json!({
+        "manifest": manifest,
+        "model": model,
+        "model_sha256": model_sha256,
+        "question": question,
+        "states": states,
+        "requests": requests,
+    })
+}
+
 /// Structured output from one parity run.
 #[derive(Clone, Debug)]
 pub struct ParitySummary {
@@ -5024,14 +5050,7 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
     verify_ordinary_diagnostics(&oracle_ordinary, engine.prompt_version())?;
     let (cold, warm) = if let Some(binary) = &args.binary {
         engine.close().await;
-        let payload = json!({
-            "manifest": manifest,
-            "model": model,
-            "model_sha256": pin,
-            "question": question,
-            "states": states,
-            "requests": requests,
-        });
+        let payload = parity_payload(&manifest, &model, &pin, &question, &states, &requests);
         let payload_bytes = serde_json::to_vec(&payload)
             .map_err(|err| ValidateError::failed(format!("JSON error: {err}")))?;
         let mut cmd = tokio::process::Command::new(binary);
