@@ -151,7 +151,7 @@ impl Server {
         if args.allow_gpu {
             cmd.arg("--gpu");
         }
-        let mut child = cmd
+        let child = cmd
             .stdout(Stdio::null())
             .spawn()
             .map_err(|err| ValidateError::config(format!("cannot start the host: {err}")))?;
@@ -160,26 +160,39 @@ impl Server {
             Some(&socket),
             Duration::from_secs(args.request_timeout),
         )?;
-        let deadline = Instant::now() + Duration::from_secs(args.startup_timeout);
+        let mut server = Self {
+            child,
+            client,
+            _dir: dir,
+        };
+        match server.ready(&socket, args.startup_timeout).await {
+            Ok(()) => Ok(server),
+            Err(err) => server.finish(Err(err)).await,
+        }
+    }
+
+    async fn ready(&mut self, socket: &Path, timeout: u64) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(timeout);
         loop {
-            if let Ok(Some(status)) = child.try_wait() {
+            if let Ok(Some(status)) = self.child.try_wait() {
                 return Err(ValidateError::failed(format!(
                     "the host stopped before it was ready ({status})"
                 )));
             }
-            if socket.exists() && client.get("/health").await.is_ok_and(|r| r.is_success()) {
-                break;
+            if socket.exists()
+                && self
+                    .client
+                    .get("/health")
+                    .await
+                    .is_ok_and(|r| r.is_success())
+            {
+                return Ok(());
             }
             if Instant::now() > deadline {
                 return Err(ValidateError::failed("the host wasn't ready in time"));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        Ok(Self {
-            child,
-            client,
-            _dir: dir,
-        })
     }
 
     async fn profile(&self) -> Result<Value> {
@@ -205,6 +218,13 @@ impl Server {
             return Err(ValidateError::failed("the host generated tokens"));
         }
         Ok(body)
+    }
+
+    /// Stops the host after a failed run too. A killed host can't stop its worker.
+    async fn finish<T>(self, result: Result<T>) -> Result<T> {
+        let stopped = self.stop().await;
+        let value = result?;
+        stopped.map(|()| value)
     }
 
     /// Lets the host stop its worker, so the next one never shares memory with it.
@@ -263,7 +283,14 @@ struct Target<'a> {
 }
 
 impl Provenance {
-    fn add(&self, rows: &mut Vec<Row>, target: Target<'_>, body: &Value, id: &str) -> Result<()> {
+    fn add(
+        &self,
+        rows: &mut Vec<Row>,
+        target: Target<'_>,
+        body: &Value,
+        id: &str,
+        reuse: bool,
+    ) -> Result<()> {
         let bad = |what: &str| {
             ValidateError::failed(format!("{}/{}: {what}", target.case, target.question))
         };
@@ -291,6 +318,13 @@ impl Provenance {
         ) else {
             return Err(bad("missing prompt diagnostics"));
         };
+        if (reused_tokens > 0) != reuse {
+            return Err(bad(if reuse {
+                "the answer reused no prefix"
+            } else {
+                "the answer reused a prefix"
+            }));
+        }
         let prompt_version = text(&d["prompt_version"]);
         let sample = Sample {
             raw_label_logits: logits,
@@ -386,7 +420,7 @@ async fn cold_and_warm(
                 same_date(date)?;
                 let alone = Map::from_iter([(id.clone(), question.clone())]);
                 let body = server.decide(&case.state, &alone).await?;
-                source.add(&mut cold, target(case, id), &body, id)?;
+                source.add(&mut cold, target(case, id), &body, id, false)?;
             }
             if !case.reuse {
                 continue;
@@ -397,7 +431,7 @@ async fn cold_and_warm(
             together.extend(case.questions.clone());
             let body = server.decide(&case.state, &together).await?;
             for id in case.questions.keys() {
-                source.add(&mut warm, target(case, id), &body, id)?;
+                source.add(&mut warm, target(case, id), &body, id, true)?;
             }
         }
     }
@@ -433,8 +467,8 @@ async fn fallback(
                     "the fallback request fit in the batched context; use a smaller --context",
                 ));
             }
-            for (copy, id, _) in &copies {
-                source.add(&mut rows, target(case, id), &body, copy)?;
+            for (copy, id, _) in &copies[1..] {
+                source.add(&mut rows, target(case, id), &body, copy, true)?;
             }
         }
     }
@@ -503,13 +537,13 @@ async fn prepared(
         for (i, (case, body)) in expected.iter().zip(bodies).enumerate() {
             let d = &body["diagnostics"]["topic"];
             let warm = name == "warm" && i > 0;
-            if d["prompt_version"] != PREPARED_VERSION || (d["reused_tokens"] != 0) != warm {
+            if d["prompt_version"] != PREPARED_VERSION {
                 return Err(ValidateError::failed("unexpected prepared diagnostics"));
             }
             if name == "warm" && !warm {
                 continue;
             }
-            source.add(rows, target(case, "topic"), body, "topic")?;
+            source.add(rows, target(case, "topic"), body, "topic", warm)?;
         }
     }
     let [cold, warm] = rows;
@@ -546,6 +580,10 @@ pub async fn record(args: &UpgradeArgs) -> Result<Record> {
     ) else {
         return Err(ValidateError::config("the manifest has no worker digests"));
     };
+    let offers_prepared = manifest["prepared_capability"] == CAPABILITY;
+    if args.prepared_binary.is_some() && !offers_prepared {
+        eprintln!("warning: this worker has no prepared questions; ignoring --prepared-binary");
+    }
     if args.allow_gpu {
         preflight_gpu_checks().map_err(|err| ValidateError::config(err.to_string()))?;
     }
@@ -565,14 +603,22 @@ pub async fn record(args: &UpgradeArgs) -> Result<Record> {
     ordinary.extend(prepared_as_cases(&set.prepared));
 
     let server = Server::start(args, false).await?;
-    let profile = server.profile().await?;
-    check_profile(&profile, args)?;
-    let (cold, warm) = cold_and_warm(&server, &ordinary, &source, args.repeats, &utc_date).await?;
-    server.stop().await?;
+    let result = async {
+        let profile = server.profile().await?;
+        check_profile(&profile, args)?;
+        let rows = cold_and_warm(&server, &ordinary, &source, args.repeats, &utc_date).await?;
+        Ok((profile, rows))
+    }
+    .await;
+    let (profile, (cold, warm)) = server.finish(result).await?;
 
     let server = Server::start(args, true).await?;
-    let fallback = fallback(&server, &ordinary, &source, args.repeats, &utc_date).await?;
-    server.stop().await?;
+    let result = async {
+        check_profile(&server.profile().await?, args)?;
+        fallback(&server, &ordinary, &source, args.repeats, &utc_date).await
+    }
+    .await;
+    let fallback = server.finish(result).await?;
 
     let prompt_version = cold[0].prompt_version.clone();
     let mut rows = cold.iter().chain(&warm).chain(&fallback);
@@ -588,7 +634,7 @@ pub async fn record(args: &UpgradeArgs) -> Result<Record> {
         cold: vec![],
         warm: vec![],
     };
-    if manifest["prepared_capability"] != CAPABILITY {
+    if !offers_prepared {
         result.status = PreparedStatus::Unsupported;
     } else if let Some(binary) = &args.prepared_binary {
         (result.cold, result.warm) = prepared(args, binary, &source, &set.prepared).await?;
