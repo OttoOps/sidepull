@@ -72,6 +72,8 @@ struct V1Config {
     gate_release_file: Option<String>,
     fail_mode: Option<String>,
     question_overrides: Map<String, Value>,
+    prompt_salt: String,
+    logit_shift: f64,
 }
 
 impl Default for V1Config {
@@ -91,6 +93,8 @@ impl Default for V1Config {
             gate_release_file: None,
             fail_mode: None,
             question_overrides: Map::new(),
+            prompt_salt: String::new(),
+            logit_shift: 0.,
         }
     }
 }
@@ -160,6 +164,15 @@ fn parse_v1_config(raw: &str, has_shard: bool) -> Result<(String, V1Config), Str
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default(),
+        prompt_salt: obj
+            .get("prompt_salt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        logit_shift: obj
+            .get("logit_shift")
+            .and_then(Value::as_f64)
+            .unwrap_or_default(),
     };
     let model = cfg.model_id.take().unwrap_or_else(|| {
         if has_shard {
@@ -169,6 +182,28 @@ fn parse_v1_config(raw: &str, has_shard: bool) -> Result<(String, V1Config), Str
         }
     });
     Ok((model, cfg))
+}
+
+/// Settings in the runtime directory override the ones in the model file, so
+/// two fixture releases can share one model.
+fn with_runtime_settings(raw: String, runtime_dir: Option<&str>) -> Result<String, String> {
+    let Some(path) = runtime_dir.map(|dir| Path::new(dir).join("fixture.json")) else {
+        return Ok(raw);
+    };
+    if !path.is_file() {
+        return Ok(raw);
+    }
+    let parse = |text: &str| -> Result<Map<String, Value>, String> {
+        serde_json::from_str(text).map_err(|err| format!("invalid fixture settings: {err}"))
+    };
+    let mut settings = if raw.trim().starts_with('{') {
+        parse(&raw)?
+    } else {
+        Map::from_iter([("model_id".to_owned(), json!(raw.trim()))])
+    };
+    let text = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+    settings.extend(parse(&text)?);
+    Ok(Value::Object(settings).to_string())
 }
 
 fn required_usize(args: &[String], name: &str) -> Result<usize, String> {
@@ -235,6 +270,7 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
     let model_path = required_arg(args, "--model")?;
     let raw_model = fs::read_to_string(model_path)
         .map_err(|err| format!("cannot read model {model_path}: {err}"))?;
+    let raw_model = with_runtime_settings(raw_model, arg_opt(args, "--runtime-dir"))?;
     let (model, cfg) = parse_v1_config(&raw_model, shard.is_some())?;
     let batched = has_flag(args, "--batched");
     let model_sha256 = required_arg(args, "--model-sha256")?.to_owned();
@@ -583,9 +619,10 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                         0
                     };
                     resident = Some(key);
-                    let logits: Vec<f64> = (0..n)
+                    let mut logits: Vec<f64> = (0..n)
                         .map(|j| f64::from(hex_nibble(digest.as_bytes()[j]) % 4))
                         .collect();
+                    logits[0] += cfg.logit_shift;
                     (
                         logits,
                         text.len(),
@@ -602,7 +639,11 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 "label_token_ids": &ids[..n],
                 "allowed_label_mass": 0.75,
                 "full_vocabulary_argmax": {"token_id": argmax_tok, "logit": 4.0},
-                "prompt_sha256": digest,
+                "prompt_sha256": if cfg.prompt_salt.is_empty() {
+                    digest
+                } else {
+                    sha256_hex(format!("{}{content}", cfg.prompt_salt).as_bytes())
+                },
                 "prompt_tokens": prompt_tokens,
                 "processed_tokens": processed,
                 "reused_tokens": reused,
