@@ -54,7 +54,7 @@ replaces the `worker fetch` command above:
 # Both output directories must be new; choose new names if they already exist.
 target/release/sidepull worker build-base \
   --out build/llama-base-e4b-full --cuda --cuda-architectures 120 \
-  --patch unridden/api/native/patches/gemma4-layer-range.patch
+  --patch native/patches/gemma4-layer-range.patch
 target/release/sidepull worker build-snapshot \
   --base build/llama-base-e4b-full --output build/api-snapshot-worker
 ```
@@ -104,7 +104,7 @@ curl -fsS http://127.0.0.1:8091/v2/models \
 
 snapshot_id=$(
   jq -c '{input: {kind: "context", state: .state}, checkpoints: [42], ttl_seconds: 3600}' \
-    unridden/examples/hello.json \
+    examples/hello.json \
   | curl -fsS -X POST http://127.0.0.1:8091/v2/snapshots \
       -H 'content-type: application/json' --data-binary @- \
   | jq -r '.snapshots[0].id'
@@ -112,7 +112,7 @@ snapshot_id=$(
 
 jq -c --arg id "$snapshot_id" \
   '{snapshot: {id: $id, relationship: "followup"}, questions: .questions, readout: {completed_blocks: 42}}' \
-  unridden/examples/hello.json \
+  examples/hello.json \
 | curl -fsS -X POST http://127.0.0.1:8091/v2/decisions \
     -H 'content-type: application/json' --data-binary @- \
 | jq .

@@ -10,7 +10,7 @@ part of this repository.
 ## What was validated
 
 The validation protocol and the 36-question fixture
-([`unridden/examples/api-v1-cases.json`](../../unridden/examples/api-v1-cases.json),
+([`unridden/examples/api-v1-cases.json`](../../examples/api-v1-cases.json),
 12 requests: 17 Choice, 14 Noul, 5 Score) were frozen before any inference for
 this API, and the fixture hash is recorded before the model loads. The harness is
 [`scripts/unridden/validate_api_v1.py`](https://github.com/OttoOps/sidepull/blob/v0.9.0/scripts/unridden/validate_api_v1.py);

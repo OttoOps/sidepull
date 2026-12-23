@@ -23,9 +23,8 @@ test -L "$extracted/unridden-server"
 test "$(readlink "$extracted/unridden-server")" = "sidepull-server"
 for path in \
   "$extracted" \
-  "$extracted/unridden" \
-  "$extracted/unridden/examples" \
-  "$extracted/unridden/examples/usecases" \
+  "$extracted/examples" \
+  "$extracted/examples/usecases" \
   "$extracted/sidepull" \
   "$extracted/sidepull-server"; do
   got=$(mode_of "$path")
@@ -36,11 +35,11 @@ for path in \
   "$extracted/LICENSE" \
   "$extracted/NOTICE" \
   "$extracted/CHANGELOG.md" \
-  "$extracted/unridden/examples/hello.json" \
-  "$extracted/unridden/examples/api-v1-cases.json" \
-  "$extracted/unridden/examples/usecases/guardrail-policy-gates.json" \
-  "$extracted/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
-  "$extracted/unridden/examples/usecases/passage-rerank-and-line-search.json"; do
+  "$extracted/examples/hello.json" \
+  "$extracted/examples/api-v1-cases.json" \
+  "$extracted/examples/usecases/guardrail-policy-gates.json" \
+  "$extracted/examples/usecases/candidate-span-and-date-extraction.json" \
+  "$extracted/examples/usecases/passage-rerank-and-line-search.json"; do
   got=$(mode_of "$path")
   test "$got" = "644" || { echo "expected 644 on $path, got $got"; exit 1; }
 done
@@ -53,11 +52,11 @@ test "$("$extracted/sidepull" --version)" = "sidepull $version"
 (
   cd "$extracted"
   for f in \
-    unridden/examples/hello.json \
-    unridden/examples/api-v1-cases.json \
-    unridden/examples/usecases/guardrail-policy-gates.json \
-    unridden/examples/usecases/candidate-span-and-date-extraction.json \
-    unridden/examples/usecases/passage-rerank-and-line-search.json; do
+    examples/hello.json \
+    examples/api-v1-cases.json \
+    examples/usecases/guardrail-policy-gates.json \
+    examples/usecases/candidate-span-and-date-extraction.json \
+    examples/usecases/passage-rerank-and-line-search.json; do
     test -f "$f"
   done
   if out=$(./sidepull validate harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 1 2>&1); then

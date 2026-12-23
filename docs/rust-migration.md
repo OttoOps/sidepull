@@ -4,7 +4,7 @@ Epic [OttoOps/sidepull#79](https://github.com/OttoOps/sidepull/issues/79)
 migrated Sidepull's first-party Python code to Rust and retired the application
 Python package and scripts in Phase 7c ([ADR 0021](adr/0021-retire-application-python.md)),
 while keeping the `llama.cpp` C++ native worker boundary
-(`unridden/api/native/*.cpp`, `*.h`, `CMakeLists.txt`, and patches) and the
+(`native/*.cpp`, `*.h`, `CMakeLists.txt`, and patches) and the
 isolated [ADR 0020](adr/0020-ai-review-status.md) AI-review gate unchanged.
 
 The final release carrying the legacy Python implementation (`sidepull/`,
@@ -288,7 +288,7 @@ server,cli` (leaving lean `--features cli` free of `axum` and `hyper`):
 # (in-process router, no port bound; requires explicit --allow-gpu)
 sidepull validate api-v1 \
   --model PATH --worker PATH --manifest PATH --out DIR --allow-gpu \
-  [--cases unridden/examples/api-v1-cases.json] [--extra-log PATH] \
+  [--cases examples/api-v1-cases.json] [--extra-log PATH] \
   [--batched] [--batched-context 8192]
 
 # /v2 snapshot validation against a running server (dynamic block counts from /v2/models;
@@ -415,7 +415,7 @@ sidepull research qualify-snapshots \
 # Use-case suite runner and scorer (reuses Engine + gate metrics; requires --allow-gpu;
 # lean --features cli)
 sidepull research run-usecase-suites \
-  --suites unridden/examples/usecases --out outputs/usecase-suites --allow-gpu \
+  --suites examples/usecases --out outputs/usecase-suites --allow-gpu \
   [--manifest build/api-worker/build.json] [--model-path MODEL.gguf] [--batched]
 
 # Contrastive H18 guardrail steering evaluation against a running /v2 server
@@ -510,7 +510,7 @@ sidepull bench micro-deliberation \
     discovery) and the `sidepull play-tetris` subcommand are gated behind
     `#[cfg(feature = "server")]`.
   - Emits the exact JSONL replay trace format consumed by
-    `scripts/unridden/tetris_replay.html`.
+    `scripts/sidepull/tetris_replay.html`.
 
 ```sh
 # Play Tetris via Sidepull gateway (:8092) or deterministic baseline (--features server,cli)
@@ -576,7 +576,7 @@ with zero new external crates:
 # Kev benchmark: --dry-run or offline replay in lean `--features cli`;
 # live HTTP POST /v1/systemone when built with `--features server,cli`
 sidepull bench competitor-kev \
-  --suites unridden/examples/usecases \
+  --suites examples/usecases \
   [--out outputs/competitor-kev-v1] \
   [--responses RECORDED_KEV.jsonl | --dry-run] \
   [--base-url http://127.0.0.1:8009] [--model kev-latest] \
@@ -584,7 +584,7 @@ sidepull bench competitor-kev \
 
 # Import, map, score, and calibrate recorded Laya responses (lean `--features cli`)
 sidepull bench competitor-laya-import \
-  --suites unridden/examples/usecases \
+  --suites examples/usecases \
   --responses RECORDED_LAYA.jsonl \
   --out outputs/competitor-laya-v1 \
   [--checkpoint typed-decisions] [--reference SIDEPULL_OBS.jsonl] \
@@ -592,7 +592,7 @@ sidepull bench competitor-laya-import \
 
 # Import, map, score, and calibrate recorded SO1 responses (lean `--features cli`)
 sidepull bench competitor-so1-import \
-  --suites unridden/examples/usecases \
+  --suites examples/usecases \
   --responses RECORDED_SO1.jsonl \
   --mode separate|packed \
   --out outputs/competitor-so1-v1 \
@@ -779,7 +779,7 @@ new crates, `Cargo.lock` untouched):
 | `unridden/tests/test_snapshots_schema.py` | 12 | `rust/tests/snapshots_contracts.rs` | Ported |
 | `unridden/tests/test_snapshots_steering.py` | 27 | `rust/tests/research_tools.rs`, `rust/tests/snapshots_contracts.rs` | Ported |
 | `unridden/tests/test_snapshots_store.py` | 18 | `rust/src/snapshots/store.rs`, `rust/tests/snapshots_contracts.rs` | Ported (unit + worker-backed) |
-| `unridden/tests/test_ai_review.py` | 22 | Stays in Python (ADR 0020) | CI PR AI-review gate helper tests; out of Rust migration scope |
+| `tests/ci/test_ai_review.py` | 22 | Stays in Python (ADR 0020) | CI PR AI-review gate helper tests; out of Rust migration scope |
 | **Total** | **509** | **487 ported to Rust + 22 ADR 0020 Python** | **100% accounted for** |
 
 ## Phase 7: Prerequisites (7a), reversible cutover (7b), and Python retirement (7c)
@@ -927,9 +927,9 @@ leaving legacy tag `v0.9.0` as the archived reference for application Python:
 - **Preserved ADR 0020 AI-review gate (byte-identical)**:
   `.github/scripts/ai_review.py`, `.github/workflows/ai-review-gate.yml`,
   `.github/workflows/ai-review-relay.yml`, and the 22 stdlib unit tests in
-  `unridden/tests/test_ai_review.py` remain untouched. The `python (3.12)` and
+  `tests/ci/test_ai_review.py` remain untouched. The `python (3.12)` and
   `python (3.13)` CI jobs use `actions/setup-python@v6` and run
-  `PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py`
+  `PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s tests/ci -p test_ai_review.py`
   with zero `uv` or project dependencies, preserving the required check names.
 - **Rust-only CI jobs**:
   The `rust` job (`Rust library and CLI`) drops `setup-uv` and Python parity in
@@ -940,12 +940,12 @@ leaving legacy tag `v0.9.0` as the archived reference for application Python:
   before running `worker-utils-test.cpp` and `./.github/actions/metal-bundle`.
 - **Preserved native C++ workers, fixtures, and compatibility**:
   All C++ sources, headers, `CMakeLists.txt`, and patches under
-  `unridden/api/native/`, all JSON fixtures under `unridden/examples/`, all
+  `native/`, all JSON fixtures under `examples/`, all
   Rust binaries/aliases, wire contracts, model/protocol IDs, and schema 2
   manifest compatibility (including historical `build.py` provenance) remain
   intact.
 - **Active docs, templates, and sample systemd units updated**:
-  No active instruction in `README.md`, `docs/`, `unridden/api/README.md`,
+  No active instruction in `README.md`, `docs/`, `native/README.md`,
   `.github/`, `NOTICE`, or `scripts/sidepull/systemd/` requires application
   Python or a `.venv`. Historical results and research reports retain their
   original measurements intact while labeling legacy Python transcripts and

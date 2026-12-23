@@ -348,16 +348,16 @@ contexts on exit).
 
 **Running validators or benchmarks outside a repository checkout:**
 `sidepull validate harness`, `sidepull validate harness-automatic`, and
-`sidepull bench harness` default `--hello` to `unridden/examples/hello.json`
+`sidepull bench harness` default `--hello` to `examples/hello.json`
 (`bench harness` also defaults `--guardrail-suite` to
-`unridden/examples/usecases/guardrail-policy-gates.json`, and
+`examples/usecases/guardrail-policy-gates.json`, and
 `validate harness-automatic` defaults `--output` to
 `outputs/harness-check/automatic-live-check.json`). Current server archives
 ship the fixtures at the same paths as the checkout. When running from
 another directory, point the commands to the extracted examples.
 
 ```bash
-examples=/path/to/sidepull/unridden/examples
+examples=/path/to/sidepull/examples
 sidepull validate harness-automatic \
   --front http://127.0.0.1:8092 --backend http://127.0.0.1:8091 \
   --hello "$examples/hello.json" \

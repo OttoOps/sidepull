@@ -27,9 +27,20 @@ Build the Rust CLI from the updated checkout with
 the install with `target/release/sidepull --help`. The legacy Python
 distribution (`sidepull` / `unridden`) was retired after tag `v0.9.0`
 ([ADR 0021](adr/0021-retire-application-python.md)).
-The checkout keeps the native sources in `unridden/api/native` and
-the input fixtures in `unridden/examples`. Existing build scripts and
-replays can keep those paths.
+Update scripts that name these files directly. Paths in tagged releases
+stay as published. See [ADR 0030](adr/0030-sidepull-source-layout.md).
+
+| Previous path | New path |
+| --- | --- |
+| `unridden/api/native/` | `native/` for CMake, patches and `--source` |
+| `unridden/api/README.md` | [native/README.md](../native/README.md) |
+| `unridden/examples/` | `examples/` in the checkout, server archive and image |
+| `unridden/tests/test_ai_review.py` | `tests/ci/test_ai_review.py` |
+| `scripts/unridden/tetris_replay.html` | `scripts/sidepull/tetris_replay.html` |
+
+For new gateway installations, use `scripts/sidepull/systemd/`. Existing
+unit links can keep their original templates. See the
+[gateway deployment guide](gateway-deployment.md).
 
 Rust consumers that stay on a historical tag should keep their existing
 dependency name. Consult the [embedding guide](rust.md) when upgrading.

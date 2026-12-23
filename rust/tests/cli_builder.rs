@@ -2394,7 +2394,7 @@ fn semif_rejects_positional_array_options_and_release_workflow_pins_cuda_archs()
     for required in [
         "rust/src/build_base.rs",
         "rust/src/build_worker.rs",
-        "unridden/api/native/patches/gemma4-layer-range.patch",
+        "native/patches/gemma4-layer-range.patch",
     ] {
         assert!(keyed.contains(required), "{required} is not in the key");
     }

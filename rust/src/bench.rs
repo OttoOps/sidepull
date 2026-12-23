@@ -1283,9 +1283,8 @@ pub const HARNESS_BOOTSTRAP_SAMPLES: usize = 5_000;
 pub const HARNESS_WARMUP_PAIRS: usize = 5;
 pub const DEFAULT_HARNESS_FRONT_URL: &str = "http://127.0.0.1:8092";
 pub const DEFAULT_HARNESS_BACKEND_URL: &str = "http://127.0.0.1:8091";
-pub const DEFAULT_HARNESS_HELLO_PATH: &str = "unridden/examples/hello.json";
-pub const DEFAULT_HARNESS_GUARDRAIL_SUITE: &str =
-    "unridden/examples/usecases/guardrail-policy-gates.json";
+pub const DEFAULT_HARNESS_HELLO_PATH: &str = "examples/hello.json";
+pub const DEFAULT_HARNESS_GUARDRAIL_SUITE: &str = "examples/usecases/guardrail-policy-gates.json";
 
 /// Linear-interpolated percentile matching `scripts/unridden/bench_harness.py::percentile`.
 ///
@@ -2329,8 +2328,8 @@ pub async fn run_bench_harness(options: &BenchHarnessOptions) -> Result<Value> {
 // ---------------------------------------------------------------------------
 
 pub const DEFAULT_MICRO_DELIBERATION_SUITES: &[&str] = &[
-    "unridden/examples/usecases/candidate-span-and-date-extraction.json",
-    "unridden/examples/usecases/passage-rerank-and-line-search.json",
+    "examples/usecases/candidate-span-and-date-extraction.json",
+    "examples/usecases/passage-rerank-and-line-search.json",
 ];
 
 /// Specification of one benchmark arm in `benchmark_micro_deliberation`.

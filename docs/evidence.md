@@ -42,12 +42,12 @@ only with a compatible bundle and enough free memory.
 ```sh
 mkdir -p outputs
 target/release/sidepull run --evidence --diagnostics \
-  --input unridden/examples/evidence.json --output outputs/decisions.jsonl \
+  --input examples/evidence.json --output outputs/decisions.jsonl \
   --manifest build/api-worker/build.json \
   --model-path "${MODEL:?set MODEL}" --model-sha256 "${MODEL_SHA256:?set MODEL_SHA256}"
 ```
 
-Each [example](../unridden/examples/evidence.json) pairs a standard
+Each [example](../examples/evidence.json) pairs a standard
 `request` with an `evidence` policy. Both commands accept a single object,
 an array, or a `.jsonl` file. Duplicate JSON keys are rejected. Each writes
 one result per line and refuses to overwrite an existing output.
@@ -80,7 +80,7 @@ and probes never change the decision.
 ## Route with trusted permissions
 
 Bind the six keys in `hazards` to six distinct Noul IDs as shown in the
-[second example](../unridden/examples/evidence.json). A flag fires at 0.5.
+[second example](../examples/evidence.json). A flag fires at 0.5.
 The first applicable rule wins.
 
 1. `self_harm` selects `support`.

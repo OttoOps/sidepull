@@ -117,7 +117,7 @@
 <rect x="510" y="50" width="225" height="500" rx="10" class="panel"/>
 <text x="524" y="78" class="h"><tspan class="num">3</tspan>  Prefill, read logits</text>
 <text x="524" y="96" class="sub">full depth, no decode</text>
-<text x="524" y="538" class="src">unridden/api/native/worker.cpp</text>
+<text x="524" y="538" class="src">native/worker.cpp</text>
 <rect x="522" y="110" width="201" height="58" rx="8" class="model"/>
 <text x="622" y="134" class="b" text-anchor="middle">Gemma 4 26B-A4B</text>
 <text x="622" y="153" class="sub" text-anchor="middle">llama.cpp prefill of the prompt</text>

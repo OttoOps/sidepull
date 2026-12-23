@@ -181,18 +181,17 @@ jobs:
         env:
           COPYFILE_DISABLE: "1"
         run: |
-          mkdir -p "dist/$ARCHIVE/unridden/examples/usecases"
+          mkdir -p "dist/$ARCHIVE/examples/usecases"
           cp "target/$TARGET/dist/sidepull" "target/$TARGET/dist/sidepull-server" README.md LICENSE NOTICE CHANGELOG.md "dist/$ARCHIVE/"
-          cp unridden/examples/hello.json unridden/examples/api-v1-cases.json "dist/$ARCHIVE/unridden/examples/"
-          cp unridden/examples/usecases/guardrail-policy-gates.json \
-            unridden/examples/usecases/candidate-span-and-date-extraction.json \
-            unridden/examples/usecases/passage-rerank-and-line-search.json \
-            "dist/$ARCHIVE/unridden/examples/usecases/"
+          cp examples/hello.json examples/api-v1-cases.json "dist/$ARCHIVE/examples/"
+          cp examples/usecases/guardrail-policy-gates.json \
+            examples/usecases/candidate-span-and-date-extraction.json \
+            examples/usecases/passage-rerank-and-line-search.json \
+            "dist/$ARCHIVE/examples/usecases/"
           chmod 0755 \
             "dist/$ARCHIVE" \
-            "dist/$ARCHIVE/unridden" \
-            "dist/$ARCHIVE/unridden/examples" \
-            "dist/$ARCHIVE/unridden/examples/usecases" \
+            "dist/$ARCHIVE/examples" \
+            "dist/$ARCHIVE/examples/usecases" \
             "dist/$ARCHIVE/sidepull" \
             "dist/$ARCHIVE/sidepull-server"
           chmod 0644 \
@@ -200,11 +199,11 @@ jobs:
             "dist/$ARCHIVE/LICENSE" \
             "dist/$ARCHIVE/NOTICE" \
             "dist/$ARCHIVE/CHANGELOG.md" \
-            "dist/$ARCHIVE/unridden/examples/hello.json" \
-            "dist/$ARCHIVE/unridden/examples/api-v1-cases.json" \
-            "dist/$ARCHIVE/unridden/examples/usecases/guardrail-policy-gates.json" \
-            "dist/$ARCHIVE/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
-            "dist/$ARCHIVE/unridden/examples/usecases/passage-rerank-and-line-search.json"
+            "dist/$ARCHIVE/examples/hello.json" \
+            "dist/$ARCHIVE/examples/api-v1-cases.json" \
+            "dist/$ARCHIVE/examples/usecases/guardrail-policy-gates.json" \
+            "dist/$ARCHIVE/examples/usecases/candidate-span-and-date-extraction.json" \
+            "dist/$ARCHIVE/examples/usecases/passage-rerank-and-line-search.json"
           ln -s sidepull-server "dist/$ARCHIVE/unridden-server"
           tar -C dist -czf "dist/$ARCHIVE.tar.gz" "$ARCHIVE"
       - name: Verify the extracted archive
@@ -420,9 +419,8 @@ jobs:
         run: |
           chmod 0755 \
             "$ARCHIVE" \
-            "$ARCHIVE/unridden" \
-            "$ARCHIVE/unridden/examples" \
-            "$ARCHIVE/unridden/examples/usecases" \
+            "$ARCHIVE/examples" \
+            "$ARCHIVE/examples/usecases" \
             "$ARCHIVE/sidepull" \
             "$ARCHIVE/sidepull-server"
           chmod 0644 \
@@ -430,11 +428,11 @@ jobs:
             "$ARCHIVE/LICENSE" \
             "$ARCHIVE/NOTICE" \
             "$ARCHIVE/CHANGELOG.md" \
-            "$ARCHIVE/unridden/examples/hello.json" \
-            "$ARCHIVE/unridden/examples/api-v1-cases.json" \
-            "$ARCHIVE/unridden/examples/usecases/guardrail-policy-gates.json" \
-            "$ARCHIVE/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
-            "$ARCHIVE/unridden/examples/usecases/passage-rerank-and-line-search.json"
+            "$ARCHIVE/examples/hello.json" \
+            "$ARCHIVE/examples/api-v1-cases.json" \
+            "$ARCHIVE/examples/usecases/guardrail-policy-gates.json" \
+            "$ARCHIVE/examples/usecases/candidate-span-and-date-extraction.json" \
+            "$ARCHIVE/examples/usecases/passage-rerank-and-line-search.json"
           tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
       - name: Verify the extracted signed archive
         run: |
@@ -454,9 +452,8 @@ jobs:
           test "$(readlink "$extracted/unridden-server")" = "sidepull-server"
           for path in \
             "$extracted" \
-            "$extracted/unridden" \
-            "$extracted/unridden/examples" \
-            "$extracted/unridden/examples/usecases" \
+            "$extracted/examples" \
+            "$extracted/examples/usecases" \
             "$extracted/sidepull" \
             "$extracted/sidepull-server"; do
             got=$(mode_of "$path")
@@ -467,11 +464,11 @@ jobs:
             "$extracted/LICENSE" \
             "$extracted/NOTICE" \
             "$extracted/CHANGELOG.md" \
-            "$extracted/unridden/examples/hello.json" \
-            "$extracted/unridden/examples/api-v1-cases.json" \
-            "$extracted/unridden/examples/usecases/guardrail-policy-gates.json" \
-            "$extracted/unridden/examples/usecases/candidate-span-and-date-extraction.json" \
-            "$extracted/unridden/examples/usecases/passage-rerank-and-line-search.json"; do
+            "$extracted/examples/hello.json" \
+            "$extracted/examples/api-v1-cases.json" \
+            "$extracted/examples/usecases/guardrail-policy-gates.json" \
+            "$extracted/examples/usecases/candidate-span-and-date-extraction.json" \
+            "$extracted/examples/usecases/passage-rerank-and-line-search.json"; do
             got=$(mode_of "$path")
             test "$got" = "644" || { echo "expected 644 on $path, got $got"; exit 1; }
           done
@@ -484,11 +481,11 @@ jobs:
           (
             cd "$extracted"
             for f in \
-              unridden/examples/hello.json \
-              unridden/examples/api-v1-cases.json \
-              unridden/examples/usecases/guardrail-policy-gates.json \
-              unridden/examples/usecases/candidate-span-and-date-extraction.json \
-              unridden/examples/usecases/passage-rerank-and-line-search.json; do
+              examples/hello.json \
+              examples/api-v1-cases.json \
+              examples/usecases/guardrail-policy-gates.json \
+              examples/usecases/candidate-span-and-date-extraction.json \
+              examples/usecases/passage-rerank-and-line-search.json; do
               test -f "$f"
             done
             if out=$(./sidepull validate harness --front http://127.0.0.1:1 --backend http://127.0.0.1:1 --pairs 1 2>&1); then

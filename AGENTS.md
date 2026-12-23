@@ -127,7 +127,7 @@ cargo +1.95.0 test --locked
 cargo +1.95.0 test --locked --all-features
 cargo +1.95.0 build --locked --features server --bins --examples
 cargo +1.95.0 build --locked --features server,cli --bin sidepull --bin sidepull-fixture-worker
-PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py
+PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s tests/ci -p test_ai_review.py
 ```
 
 Use the [CI workflow](.github/workflows/ci.yml) and

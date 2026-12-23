@@ -310,7 +310,7 @@ fn api_v1_audit_response_diagnostics_and_contamination_regime() {
     assert!((lat["median_ms"].as_f64().unwrap() - 25.0).abs() < 1e-12);
     assert!((lat["p95_ms"].as_f64().unwrap() - 38.5).abs() < 1e-12);
 
-    let cases_path = repo_root().join("unridden/examples/api-v1-cases.json");
+    let cases_path = repo_root().join("examples/api-v1-cases.json");
     assert_eq!(digest(&cases_path).unwrap(), FROZEN_CASES_SHA256);
 
     // Payload builders
@@ -347,7 +347,7 @@ async fn api_v1_refuses_missing_allow_gpu_and_runs_in_process_on_cpu_fixture() {
         model: dir.path().join("model"),
         worker: dir.path().join("worker"),
         manifest: dir.path().join("build.json"),
-        cases: repo_root().join("unridden/examples/api-v1-cases.json"),
+        cases: repo_root().join("examples/api-v1-cases.json"),
         out: dir.path().join("out"),
         extra_log: None,
         allow_gpu: false,
@@ -1146,7 +1146,7 @@ async fn validate_harness_and_automatic_end_to_end_over_tcp() {
     let (front_addr, front_task) = spawn_tcp_router(harness_router(service.clone())).await;
 
     let dir = tempdir().unwrap();
-    let hello_path = repo_root().join("unridden/examples/hello.json");
+    let hello_path = repo_root().join("examples/hello.json");
     let out_harness = dir.path().join("harness-tcp.json");
 
     // 1. validate_harness over TCP
@@ -1245,7 +1245,7 @@ async fn validate_harness_end_to_end_over_uds_backend() {
         backend_uds: Some(uds_path.clone()),
         pairs: 3,
         output: None,
-        hello: repo_root().join("unridden/examples/hello.json"),
+        hello: repo_root().join("examples/hello.json"),
     };
     let res = run_harness_with_expiry_wait(&args, Duration::from_millis(1250))
         .await

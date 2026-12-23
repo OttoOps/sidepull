@@ -40,7 +40,7 @@ Reports about these components belong here:
 - The Rust library, CLI, context gateway, and standalone server under `rust/`,
   including the HTTP/UDS API, request compiler, label mapping, schema
   validation, calibration/gate evaluation, and native worker build/bundle tools.
-- The native worker sources and patches under `unridden/api/native`, and the
+- The native worker sources and patches under `native`, and the
   manifest and hash pinning performed at build time and at startup.
 - The standalone ADR 0020 AI-review gate evaluator under
   `.github/scripts/ai_review.py` and its workflow pins.

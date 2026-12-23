@@ -31,7 +31,7 @@ jobs:
       # project dependencies). Preserves the required python (3.12) / (3.13)
       # status check names.
       - name: ADR 0020 ai-review tests
-        run: PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py
+        run: PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s tests/ci -p test_ai_review.py
 
   rust:
     name: Rust (${{ matrix.part }})
@@ -81,7 +81,7 @@ jobs:
       # worker-utils-test.cpp includes only worker-utils.h and the C++
       # standard library, so it builds and runs without llama.cpp, without
       # a model, and without a GPU. The CMake project in
-      # unridden/api/native also configures the full worker target and
+      # native also configures the full worker target and
       # therefore needs LLAMA_SOURCE and LLAMA_BUILD, so CI compiles the
       # helper test directly instead of going through cmake and ctest.
       - name: Build worker-utils test
@@ -89,7 +89,7 @@ jobs:
           mkdir -p build
           c++ -std=c++17 -Wall -Wextra -Werror -O2 \
             -o build/sidepull-worker-utils-test \
-            unridden/api/native/worker-utils-test.cpp
+            native/worker-utils-test.cpp
       - name: Run worker-utils test
         run: ./build/sidepull-worker-utils-test
 
@@ -106,14 +106,14 @@ jobs:
         run: |
           ./target/debug/sidepull worker build-base \
             --out build/llama-split --no-native \
-            --patch unridden/api/native/patches/gemma4-layer-range.patch
+            --patch native/patches/gemma4-layer-range.patch
           ./target/debug/sidepull worker build-snapshot \
             --base build/llama-split --output build/snapshot
           ./target/debug/sidepull bundle verify \
             --directory build/snapshot
       - name: Check the standalone SO1 probe target
         run: |
-          cmake -S unridden/api/native -B build/probe \
+          cmake -S native -B build/probe \
             -DLLAMA_SOURCE="$PWD/build/llama-split/headers" \
             -DLLAMA_BUILD="$PWD/build/llama-split/runtime"
           cmake --build build/probe --target sidepull-so1-probe -j 4
@@ -189,11 +189,11 @@ jobs:
             test -f build/api-worker/build.json
             test -x build/api-worker/build/sidepull-worker
             for f in \
-              unridden/examples/hello.json \
-              unridden/examples/api-v1-cases.json \
-              unridden/examples/usecases/guardrail-policy-gates.json \
-              unridden/examples/usecases/candidate-span-and-date-extraction.json \
-              unridden/examples/usecases/passage-rerank-and-line-search.json; do
+              examples/hello.json \
+              examples/api-v1-cases.json \
+              examples/usecases/guardrail-policy-gates.json \
+              examples/usecases/candidate-span-and-date-extraction.json \
+              examples/usecases/passage-rerank-and-line-search.json; do
               test -r "$f"
             done
             test "$(sidepull --version)" = "sidepull $WANT"
@@ -261,7 +261,7 @@ jobs:
           mkdir -p build/citest
           c++ -std=c++17 -Wall -Wextra -Werror -O2 \
             -o build/citest/sidepull-worker-utils-test \
-            unridden/api/native/worker-utils-test.cpp
+            native/worker-utils-test.cpp
           ./build/citest/sidepull-worker-utils-test
       - uses: ./.github/actions/metal-bundle
         with:

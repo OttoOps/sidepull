@@ -6,7 +6,7 @@
 set of questions. It returns choices, scores and probabilities by reading
 label logits, with zero generated tokens.
 
-[Run Muse Glimmer 1.5](#quick-start) · [Embed in Rust](docs/rust.md) · [HTTP API](unridden/api/README.md) · [Gemma 4](#gemma-4-setup) · [Upgrading from Unridden](docs/migration.md)
+[Run Muse Glimmer 1.5](#quick-start) · [Embed in Rust](docs/rust.md) · [HTTP API](native/README.md) · [Gemma 4](#gemma-4-setup) · [Upgrading from Unridden](docs/migration.md)
 
 ## Muse Glimmer 1.5 in Inspan
 
@@ -334,7 +334,7 @@ curl -fL -o models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
 # 4. Answer the bundled hello request.
 target/release/sidepull run \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
-  --input unridden/examples/hello.json --output hello-answers.jsonl --gpu
+  --input examples/hello.json --output hello-answers.jsonl --gpu
 ```
 
 For CPU, remove `--gpu` from `run` and `serve`; the worker download chooses a
@@ -363,7 +363,7 @@ In another terminal, after the server reports that startup is complete:
 ```bash
 curl -s http://127.0.0.1:8090/health
 curl -s -X POST http://127.0.0.1:8090/v1/decisions \
-  -H 'content-type: application/json' --data @unridden/examples/hello.json
+  -H 'content-type: application/json' --data @examples/hello.json
 ```
 
 This is the `/v1` decision API: E4B needs only `--model-path`, with no snapshot
@@ -418,7 +418,7 @@ mkdir -p models
 curl -fL -o models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
   https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
 target/release/sidepull run \
-  --input unridden/examples/hello.json --output hello-26b-answers.jsonl --gpu
+  --input examples/hello.json --output hello-26b-answers.jsonl --gpu
 ```
 
 The recorded 26B-A4B hello run on an RTX 5090 takes about 11 seconds, nearly

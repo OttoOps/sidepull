@@ -611,8 +611,7 @@ fn deliberation_arm_summary_handles_empty_arm_and_reversals_exceeding_rescues() 
 
 #[tokio::test]
 async fn micro_deliberation_dry_run_and_gpu_guard() {
-    let suite_path =
-        repo_root().join("unridden/examples/usecases/candidate-span-and-date-extraction.json");
+    let suite_path = repo_root().join("examples/usecases/candidate-span-and-date-extraction.json");
     let dry_opts = BenchmarkMicroDeliberationOptions {
         suites: vec![suite_path.clone()],
         dry_run: true,
@@ -1857,9 +1856,8 @@ mod server_tests {
             pairs: 5,
             capture_pairs: 1,
             output: tmp.path().join("invalid.json"),
-            hello: repo_root().join("unridden/examples/hello.json"),
-            guardrail_suite: repo_root()
-                .join("unridden/examples/usecases/guardrail-policy-gates.json"),
+            hello: repo_root().join("examples/hello.json"),
+            guardrail_suite: repo_root().join("examples/usecases/guardrail-policy-gates.json"),
             ..BenchHarnessOptions::default()
         };
         let err = run_bench_harness_clients(&front_client, &backend_client, "tcp", &invalid_opts)
@@ -1878,9 +1876,8 @@ mod server_tests {
                 capture_pairs: 2,
                 mode,
                 output: out_path.clone(),
-                hello: repo_root().join("unridden/examples/hello.json"),
-                guardrail_suite: repo_root()
-                    .join("unridden/examples/usecases/guardrail-policy-gates.json"),
+                hello: repo_root().join("examples/hello.json"),
+                guardrail_suite: repo_root().join("examples/usecases/guardrail-policy-gates.json"),
                 timeout_secs: 30.0,
             };
             let report = run_bench_harness_clients(&front_client, &backend_client, "tcp", &opts)
@@ -2401,9 +2398,8 @@ mod server_tests {
                 capture_pairs: 1,
                 mode: BenchHarnessMode::Automatic,
                 output: out_path.clone(),
-                hello: repo_root().join("unridden/examples/hello.json"),
-                guardrail_suite: repo_root()
-                    .join("unridden/examples/usecases/guardrail-policy-gates.json"),
+                hello: repo_root().join("examples/hello.json"),
+                guardrail_suite: repo_root().join("examples/usecases/guardrail-policy-gates.json"),
                 timeout_secs: 30.0,
             };
             let err = run_bench_harness_clients(&front, &backend, "tcp", &opts)
@@ -2458,9 +2454,8 @@ mod server_tests {
             capture_pairs: 1,
             mode: BenchHarnessMode::Manual,
             output: manual_out.clone(),
-            hello: repo_root().join("unridden/examples/hello.json"),
-            guardrail_suite: repo_root()
-                .join("unridden/examples/usecases/guardrail-policy-gates.json"),
+            hello: repo_root().join("examples/hello.json"),
+            guardrail_suite: repo_root().join("examples/usecases/guardrail-policy-gates.json"),
             timeout_secs: 30.0,
         };
         let manual_err =
@@ -2610,7 +2605,7 @@ mod server_tests {
                 assert_eq!(state.next_snap.load(Ordering::SeqCst), 1);
             }
 
-            // Validate exact JSONL schema consumed by scripts/unridden/tetris_replay.html
+            // Validate exact JSONL schema consumed by scripts/sidepull/tetris_replay.html
             let rows: Vec<Value> = fs::read_to_string(&trace)
                 .unwrap()
                 .lines()
@@ -2721,8 +2716,7 @@ mod cli_tests {
             );
         }
 
-        let suite =
-            repo_root().join("unridden/examples/usecases/candidate-span-and-date-extraction.json");
+        let suite = repo_root().join("examples/usecases/candidate-span-and-date-extraction.json");
         let dry = Command::new(sidepull_bin())
             .args([
                 "bench",

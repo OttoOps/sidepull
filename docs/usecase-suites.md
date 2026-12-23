@@ -1,6 +1,6 @@
 # The use-case suites
 
-Seven suites in [`unridden/examples/usecases/`](../unridden/examples/usecases/)
+Seven suites in [`examples/usecases/`](../examples/usecases/)
 hold 241 cases and 1,286 questions of original, hand-authored material with gold
 labels. They exist to measure task quality beyond the 36-question conformance
 smoke set, across the families of workload this kind of API is used for.
@@ -70,7 +70,7 @@ then run:
 
 ```bash
 target/release/sidepull research run-usecase-suites \
-  --suites unridden/examples/usecases \
+  --suites examples/usecases \
   --out runs/usecase-suites-001 \
   --manifest build/api-worker/build.json \
   --model-path models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
