@@ -612,7 +612,7 @@ fn adr_0025_explains_only_what_it_describes() {
     );
     assert_eq!(
         (&change["baseline"], &change["candidate"]),
-        (&json!("yes"), &json!("no"))
+        (&json!(["yes"]), &json!(["no"]))
     );
 
     let mut large = upgraded_record();
@@ -644,8 +644,31 @@ fn adr_0025_explains_only_what_it_describes() {
     set_logits(&mut hidden.cold[0], [14.1, 14.2]);
     hidden.cold[0].samples[1].raw_label_logits[0] = 11.0;
     let report = check(&before_noisy, &hidden);
-    assert_eq!(unexpected_fields(&report, "cold"), ["repeat_noise"]);
+    assert_eq!(
+        unexpected_fields(&report, "cold"),
+        ["raw_label_logits", "repeat_noise", "selected"]
+    );
     assert_eq!(report["label_changes"][0]["case"], "short");
+
+    let (mut steady, mut drifted) = (legacy_record(), legacy_record());
+    set_logits(&mut steady.cold[0], [1.01, 1.0]);
+    set_logits(&mut drifted.cold[0], [1.01, 1.0]);
+    steady.cold[0].samples[1].raw_label_logits[0] = 1.03;
+    drifted.cold[0].samples[1].raw_label_logits[0] = 0.99;
+    drifted.cold[0].samples[1].selected = "no".into();
+    let report = check(&steady, &drifted);
+    assert_eq!(
+        unexpected_fields(&report, "cold"),
+        ["raw_label_logits", "selected"]
+    );
+    assert_eq!(
+        report["label_changes"][0]["candidate"],
+        json!(["no", "yes"])
+    );
+    steady.cold[0].samples.reverse();
+    let reordered = steady.clone();
+    steady.cold[0].samples.reverse();
+    assert_eq!(check(&steady, &reordered)["passed"], true);
 
     let mut never_equal = legacy_record();
     set_logits(&mut never_equal.warm[0], [3.0, 1.2]);
@@ -676,7 +699,7 @@ fn adr_0025_explains_only_what_it_describes() {
 fn records_with_other_inputs_are_not_comparable() {
     let before = legacy_record();
     type Change = (&'static str, fn(&mut Record));
-    let changes: [Change; 7] = [
+    let changes: [Change; 8] = [
         ("cases", |r| r.cases_sha256 = "x".into()),
         ("model", |r| r.model.sha256 = "x".into()),
         ("device", |r| r.settings.device = "gpu".into()),
@@ -684,6 +707,7 @@ fn records_with_other_inputs_are_not_comparable() {
         ("context", |r| r.settings.context = 4096),
         ("batch", |r| r.settings.batch = 512),
         ("ubatch", |r| r.settings.ubatch = 64),
+        ("repeats", |r| r.settings.repeats = 20),
     ];
     for (name, change) in changes {
         let mut after = upgraded_record();

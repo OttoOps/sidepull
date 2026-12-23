@@ -14,7 +14,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 pub const RECORD_SCHEMA: &str = "sidepull-upgrade-record-v1";
 pub const REPORT_SCHEMA: &str = "sidepull-upgrade-comparison-v1";
@@ -22,7 +22,7 @@ pub const REPORT_SCHEMA: &str = "sidepull-upgrade-comparison-v1";
 /// largest change reported in issue 138 was 0.213224.
 pub const DEFAULT_MAX_LOGIT_CHANGE: f64 = 0.5;
 
-const CASES: &str = include_str!("../../unridden/examples/upgrade-cases.json");
+const CASES: &str = include_str!("upgrade/cases.json");
 const MIN_REUSED_TOKENS: u64 = 128;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -170,8 +170,8 @@ impl Row {
         &self.samples[0].raw_label_logits
     }
 
-    fn selected(&self) -> &str {
-        &self.samples[0].selected
+    fn labels(&self) -> BTreeSet<&str> {
+        self.samples.iter().map(|s| s.selected.as_str()).collect()
     }
 
     fn reused(&self) -> u64 {
@@ -192,6 +192,20 @@ fn largest_change(a: &[f64], b: &[f64]) -> f64 {
         .zip(b)
         .map(|(x, y)| (x - y).abs())
         .fold(0., f64::max)
+}
+
+/// The two samples that differ most, one from each row, and by how much.
+fn furthest<'a>(a: &'a Row, b: &'a Row) -> (&'a [f64], &'a [f64], f64) {
+    let mut far = (a.logits(), b.logits(), 0.);
+    for x in &a.samples {
+        for y in &b.samples {
+            let change = largest_change(&x.raw_label_logits, &y.raw_label_logits);
+            if change > far.2 {
+                far = (&x.raw_label_logits, &y.raw_label_logits, change);
+            }
+        }
+    }
+    far
 }
 
 pub(crate) fn noise(samples: &[Sample]) -> f64 {
@@ -416,7 +430,7 @@ impl Pair<'_> {
                 "repeats vary more than they did in the baseline",
             );
         }
-        let change = largest_change(a.logits(), b.logits());
+        let (far_a, far_b, change) = furthest(a, b);
         let moved = change > noise_a;
         let within = change <= self.limit;
         let explained = !moved || self.explains_logits() && within;
@@ -432,17 +446,17 @@ impl Pair<'_> {
         if moved {
             add(
                 "raw_label_logits",
-                json!(a.logits()),
-                json!(b.logits()),
+                json!(far_a),
+                json!(far_b),
                 explained,
                 &reason,
             );
         }
-        if a.selected() != b.selected() {
+        if a.labels() != b.labels() {
             add(
                 "selected",
-                json!(a.selected()),
-                json!(b.selected()),
+                json!(a.labels()),
+                json!(b.labels()),
                 explained,
                 &reason,
             );
@@ -464,7 +478,7 @@ impl Pair<'_> {
 /// ADR 0002: reusing a prefix must not change an answer to the same prompt.
 fn reuse_disagreement(cold: &[Row], warm: &Row) -> Option<f64> {
     let cold = cold.iter().find(|r| r.key() == warm.key())?;
-    let change = largest_change(cold.logits(), warm.logits());
+    let (_, _, change) = furthest(cold, warm);
     if cold.prompt_sha256 != warm.prompt_sha256 {
         return Some(f64::INFINITY);
     }
@@ -486,6 +500,7 @@ fn check_comparable(a: &Record, b: &Record) -> Result<()> {
         ("context", x.context == y.context),
         ("batch", x.batch == y.batch),
         ("ubatch", x.ubatch == y.ubatch),
+        ("repeats", x.repeats == y.repeats),
         (
             "fallback batched context",
             x.fallback_batched_context == y.fallback_batched_context,
