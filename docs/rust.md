@@ -111,9 +111,10 @@ cargo run --release --example embedded -- \
 
 Check `engine.prompt_version()` for the ordinary profile. With a rebuilt
 Glimmer worker it is `sidepull-glimmer-choice-2026-12-21-v1`. Every Glimmer
-render uses that fixed date. Include current facts in the state and refit
-any calibration table. Ordinary Glimmer reuse ends on a full batch
-boundary. Legacy workers and other models report `unridden-gemma-choice-v1`.
+render uses that fixed date. Include current facts in the state and
+[refit any calibration table](#refit-calibration-for-a-new-prompt-identity).
+Ordinary Glimmer reuse ends on a full batch boundary. Legacy workers and
+other models report `unridden-gemma-choice-v1`.
 See [ADR 0025](adr/0025-glimmer-prefill.md) for upgrade behavior.
 
 Prepared calls
@@ -138,6 +139,99 @@ identify an answer. If storing decisions, include the actual prompt
 semantics, ordered rubric, rendered template inputs, model, runtime, worker
 and numeric settings in the cache policy. Avoid durable answer reuse when
 those inputs cannot be established.
+
+## Refit calibration for a new prompt identity
+
+A calibration table binds to `model_sha256`, `runtime_sha256` and
+`prompt_version`. Startup refuses a table when any of them is missing or
+different ([ADR 0012](adr/0012-calibrated-confidence-on-the-wire.md)). A
+rebuilt Glimmer worker reports `sidepull-glimmer-choice-2026-12-21-v1`, so it
+refuses tables fitted for `unridden-gemma-choice-v1`. It also refuses tables
+that name the prepared identity `unridden-rubric-first-v1`, because calibration
+covers ordinary questions only. Don't edit `prompt_version` in an old table.
+Its temperatures came from logits for a different prompt.
+
+You need `jq` and a Linux host with an NVIDIA GPU and a `systemd --user`
+session. The suite runner always uses the GPU and checks both before it starts.
+Set `BUNDLE` to the worker bundle directory and `MODEL` to the GGUF. The runner
+loads its own copy of the model, so stop a running server first if the GPU
+can't hold both.
+
+On other hosts, call `sidepull::research::run_usecase_suites_with_config` from
+Rust with a copy of the `NativeConfig` you deploy. Set `calibration_table` and
+`gate_config` to `None` in that copy. With the old table still set, the engine
+won't start. Then continue from step 2.
+
+1. Collect labeled observations with the worker and model you will serve.
+   `--out` must be a new directory.
+
+   ```sh
+   cargo build --locked --release --features server,cli --bin sidepull
+   target/release/sidepull research run-usecase-suites \
+     --suites unridden/examples/usecases \
+     --manifest "$BUNDLE/build.json" --model-path "$MODEL" \
+     --out outputs/glimmer-refit --allow-gpu
+   jq .errored_cases outputs/glimmer-refit/run.json
+   jq -r '.response.diagnostics[]?.prompt_version' \
+     outputs/glimmer-refit/observations.jsonl | sort | uniq -c
+   ```
+
+   Expect zero errored cases and only the new identity. The table doesn't
+   record the device or the server's `--context`, `--batch`, `--ubatch`,
+   `--threads`, `--batched` and `--batched-context` settings, so use the same
+   values here. The defaults match. The runner has `--batched`,
+   `--batched-context` and a `--batch-size` that sets both batch sizes. To
+   change the others, use `run_usecase_suites_with_config`.
+2. Fit one temperature for each question type and option count. `--out` must
+   be a new file.
+
+   ```sh
+   target/release/sidepull fit-calibration \
+     --observations outputs/glimmer-refit/observations.jsonl \
+     --out models/calibration/glimmer.json
+   ```
+
+   Read the printed `warnings`. A bucket with fewer than 10 samples uses the
+   temperature for its question type. The checked-in suites have only three
+   two-option choices, so add
+   [suites from your own task](usecase-suites.md) if you serve those.
+3. Validate on held-out data. With one model, pass the same file twice.
+
+   ```sh
+   target/release/sidepull evaluate-gate \
+     --primary outputs/glimmer-refit/observations.jsonl \
+     --secondary outputs/glimmer-refit/observations.jsonl \
+     --out outputs/glimmer-refit/gate.json
+   ```
+
+   The command scores each suite with temperatures fitted on the other suites.
+   Under `calibration_held_out_leave_one_suite_out`, compare `raw` with
+   `calibrated` for calibration error, Brier score and `gold_nll`. Lower is
+   better. Use at least two suites. With one suite the command splits by
+   question, so questions from the same case can land in both the fit and the
+   held-out part. Ignore the escalation results here because they compare the
+   run with itself. To measure escalation, pass a second model's run of the
+   same suites as `--secondary`.
+4. Load the table and check the binding. Stop the old server first, or pass
+   another `--port` and use it in the `curl` command. If the old server still
+   holds the port, the new one fails to start and `curl` reaches the old one.
+
+   ```sh
+   target/release/sidepull serve --manifest "$BUNDLE/build.json" \
+     --model-path "$MODEL" --gpu \
+     --calibration-table models/calibration/glimmer.json
+   curl -s http://127.0.0.1:8090/v1/models | jq '.models[0].calibration'
+   ```
+
+   Run `curl` from another terminal. Embedded hosts set
+   `NativeConfig.calibration_table` and read `engine.models()`.
+
+`fit-calibration` sets the table's `status` to
+`fitted_requires_held_out_validation`. With `?diagnostics=true`, the server
+repeats it for each question as `calibration.table_status` under `diagnostics`.
+No command changes it. If you accept the held-out report, set
+`status` to `validated_on_held_out` yourself and keep the report with the
+table. Refit whenever the model, worker bundle or prompt identity changes.
 
 ## Run the standalone server
 
@@ -199,7 +293,9 @@ gateway separate from raw v2 routes.
 1. Keep the same trusted manifest, weights, execution settings and prompt
    version across upgrades. If using calibration, supply `--calibration-table`
    and optionally `--gate-config`. A missing or mismatched model, runtime or
-   prompt binding prevents startup.
+   prompt binding prevents startup. If one of them has to change, finish steps
+   1 to 3 of the [refit guide](#refit-calibration-for-a-new-prompt-identity)
+   first.
 2. Quiesce the old server. Back up a durable snapshot directory before
    transferring it. Use a single writer. The store reads schema 2 manifests
    and validates identity and file integrity. Memory snapshots and gateway
