@@ -15,6 +15,32 @@ static void check(bool condition) {
 
 int main() {
     {
+        const auto parse = [](const std::vector<const char *> & flags) {
+            std::vector<const char *> args{"probe", "--model", "fixture.gguf", "--runtime-dir", "lib"};
+            args.insert(args.end(), flags.begin(), flags.end());
+            return unridden::parse_probe_args(static_cast<int>(args.size()), args.data());
+        };
+        const auto cpu = parse({"--allow-cpu"});
+        check(!cpu.gpu && cpu.threads == 2);
+        check(cpu.model_path == "fixture.gguf" && cpu.runtime_dir == "lib");
+        check(parse({"--allow-cpu", "--threads", "1"}).threads == 1);
+        check(parse({"--gpu"}).gpu);
+        const auto gpu = parse({"--threads", "5", "--allow-gpu"});
+        check(gpu.gpu && gpu.threads == 5);
+        for (const auto & flags : std::vector<std::vector<const char *>>{
+                {}, {"--allow-cpu", "--gpu"}, {"--allow-gpu", "--allow-cpu"},
+                {"--threads", "8"}, {"--allow-cpu", "--threads", "0"},
+                {"--allow-cpu", "--threads", "2junk"}, {"--allow-cpu", "--threads"}}) {
+            bool rejected = false;
+            try {
+                (void) parse(flags);
+            } catch (const std::runtime_error &) {
+                rejected = true;
+            }
+            check(rejected);
+        }
+    }
+    {
         check(unridden::prefill_boundary(0, 256) == 0);
         check(unridden::prefill_boundary(255, 256) == 0);
         check(unridden::prefill_boundary(256, 256) == 256);
