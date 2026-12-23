@@ -231,20 +231,28 @@ fn check_record(record: &Record) -> Result<()> {
                 "{name} results don't match the prepared status"
             )));
         }
+        let ordinary = !name.starts_with("prepared");
         for (i, row) in rows.iter().enumerate() {
             let place = format!("{name} {}/{}", row.case, row.question);
             if rows[..i].iter().any(|r| r.key() == row.key()) {
                 return Err(CompareError::invalid(format!("{place} appears twice")));
             }
+            if ordinary && row.prompt_version != record.prompt_version {
+                return Err(CompareError::invalid(format!(
+                    "{place} has another prompt identity than its record"
+                )));
+            }
             let sound = row.options.len() >= 2
                 && !row.samples.is_empty()
                 && row.samples.iter().all(|s| {
                     s.raw_label_logits.len() == row.options.len()
+                        && s.raw_label_logits.iter().all(|x| x.is_finite())
+                        && s.reused_tokens <= row.prompt_tokens
                         && row.options[best(&s.raw_label_logits)] == s.selected
                 });
             if !sound {
                 return Err(CompareError::invalid(format!(
-                    "{place} has samples that don't match its options"
+                    "{place} has samples that don't match its options or prompt"
                 )));
             }
         }
@@ -317,6 +325,7 @@ impl Pair<'_> {
         self.a.prompt_sha256 != self.b.prompt_sha256
     }
 
+    /// The date comes before the state, so a longer prompt means a longer prefix.
     fn expected_reuse(&self) -> Option<u64> {
         let shift = self.b.prompt_tokens as i64 - self.a.prompt_tokens as i64;
         let reused = match self.a.reused() {
@@ -331,7 +340,7 @@ impl Pair<'_> {
     }
 
     /// The date changes the prompt. The boundary changes only a prompt long
-    /// enough to have a shared prefix.
+    /// enough to have a shared prefix, and there a cold prefill splits too.
     fn explains_logits(&self) -> bool {
         self.transition.explains_prompt()
             && (self.prompt_changed()
@@ -381,8 +390,8 @@ impl Pair<'_> {
                 why,
             );
         }
-        if a.reused() != b.reused() {
-            let wanted = self.expected_reuse();
+        let wanted = self.expected_reuse();
+        if a.reused() != b.reused() || wanted != Some(b.reused()) {
             let expected = prompt && wanted == Some(b.reused());
             let reason = match wanted {
                 _ if expected || !prompt => why.to_owned(),
@@ -398,21 +407,21 @@ impl Pair<'_> {
             );
         }
         let (noise_a, noise_b) = (a.noise(), b.noise());
-        if noise_a == 0. && noise_b > 0. {
+        if noise_b > noise_a {
             add(
                 "repeat_noise",
                 json!(noise_a),
                 json!(noise_b),
                 false,
-                "the baseline gave the same logits on every repeat",
+                "repeats vary more than they did in the baseline",
             );
         }
         let change = largest_change(a.logits(), b.logits());
-        let moved = change > noise_a.max(noise_b);
+        let moved = change > noise_a;
         let within = change <= self.limit;
         let explained = !moved || self.explains_logits() && within;
         let reason = if !moved {
-            "the logits stay within repeat noise".to_owned()
+            "the logits stay within the baseline's repeat noise".to_owned()
         } else if self.explains_logits() && !within {
             format!("the logit change is over the {} limit", self.limit)
         } else if prompt && !explained {
@@ -570,7 +579,7 @@ pub fn compare_records(a: &Record, b: &Record, limit: f64) -> Result<Value> {
                 _ => (&[][..], &[][..]),
             };
             let was = reuse_disagreement(cold_a, row).unwrap_or(0.);
-            if let Some(now) = reuse_disagreement(cold_b, other).filter(|now| *now > was) {
+            if let Some(now) = reuse_disagreement(cold_b, other) {
                 let finite = |x: f64| if x.is_finite() { json!(x) } else { json!(null) };
                 report["deltas"].as_array_mut().unwrap().push(json!({
                     "field": "warm_against_cold",

@@ -21,7 +21,6 @@ use sidepull::{
 };
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 use tempfile::{TempDir, tempdir};
@@ -111,9 +110,16 @@ impl Releases {
     }
 
     fn script(&self, name: &str, body: &str) -> PathBuf {
-        let path = self.path(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let (path, text) = (self.path(name), self.path(&format!("{name}.sh")));
+        fs::write(&text, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Another test's fork can hold a file this process wrote open, and then
+        // running it fails with ETXTBSY. A child writes the executable instead.
+        let copied = std::process::Command::new("install")
+            .args(["-m", "700"])
+            .args([&text, &path])
+            .status()
+            .unwrap();
+        assert!(copied.success());
         path
     }
 }
@@ -177,7 +183,14 @@ async fn upgrade_records_each_phase_and_explains_adr_0025() {
                 .all(|r| r.samples.len() == 2 && r.samples.iter().all(|s| s.reused_tokens > 0))
         );
         let copies: usize = record.fallback.iter().map(|r| r.samples.len()).sum();
-        assert_eq!(copies, 2 * 32);
+        assert_eq!(copies, 2 * 31, "the first copy reuses nothing");
+        assert!(
+            record
+                .fallback
+                .iter()
+                .flat_map(|r| &r.samples)
+                .all(|s| s.reused_tokens > 0)
+        );
     }
     assert!(current.warm[0].samples[0].reused_tokens % 256 == 0);
     assert!(legacy.warm[0].samples[0].reused_tokens % 256 != 0);
@@ -212,8 +225,9 @@ async fn upgrade_records_each_phase_and_explains_adr_0025() {
 fn upgrade_cli_exits_one_only_for_an_unexpected_change() {
     use std::process::{Command, Output};
 
-    fn sidepull(args: &[&str]) -> Output {
+    fn sidepull(dir: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_sidepull"))
+            .current_dir(dir)
             .args(args)
             .output()
             .unwrap()
@@ -234,8 +248,8 @@ fn upgrade_cli_exits_one_only_for_an_unexpected_change() {
             ),
         ),
     ] {
-        let out = releases.path(&format!("records/{name}.json"));
-        let done = sidepull(&[
+        let out = format!("{name}.json");
+        let run = [
             "validate",
             "upgrade",
             "--repeats",
@@ -247,21 +261,22 @@ fn upgrade_cli_exits_one_only_for_an_unexpected_change() {
             "--model",
             model.to_str().unwrap(),
             "--out",
-            out.to_str().unwrap(),
-        ]);
+            &out,
+        ];
+        let done = sidepull(releases.root.path(), &run);
         assert!(done.status.success(), "{done:?}");
-        records.push(out.to_str().unwrap().to_owned());
+        records.push(out);
     }
     let compare = |candidate: &str, extra: &[&str]| {
         let mut args = vec!["compare", "upgrade", "--baseline", &records[0]];
         args.extend(["--candidate", candidate]);
         args.extend(extra);
-        let out = sidepull(&args);
+        let out = sidepull(releases.root.path(), &args);
         let summary: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         (out.status.code(), summary)
     };
 
-    let report = releases.path("report.json");
+    let report = releases.path("reports/report.json");
     let (code, summary) = compare(&records[1], &["--out", report.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{summary:#}");
     assert_eq!(summary["transition"], "adr_0025");
@@ -312,11 +327,32 @@ async fn upgrade_refuses_a_run_that_cannot_give_a_sound_record() {
     let releases = Releases::new();
 
     let manifest = releases.bundle("fits", json!({}));
-    let err = record(&releases.args(LEGACY_HOST, manifest, "a.json"))
+    let stops = releases.path("stops");
+    let host = releases.script(
+        "host",
+        &format!(
+            "[ \"$1\" = --version ] && exit 2\n'{LEGACY_HOST}' \"$@\" &\npid=$!\n\
+             trap 'echo stop >> \"{}\"; kill -TERM $pid' TERM\nwait $pid\nwait $pid",
+            stops.display()
+        ),
+    );
+    let err = record(&releases.args(host.to_str().unwrap(), manifest, "a.json"))
         .await
         .unwrap_err();
-    assert!(err.message().contains("fit in the batched context"));
+    assert!(
+        err.message().contains("fit in the batched context"),
+        "{err:?}"
+    );
     assert_eq!(err.exit_code(), 2);
+    let stops = fs::read_to_string(stops).unwrap();
+    assert_eq!(stops.lines().count(), 2, "a failed run also stops its host");
+
+    let mut args = releases.args(LEGACY_HOST, releases.legacy(), "short.json");
+    args.batch = 2048;
+    args.ubatch = 2048;
+    args.manifest = releases.current(0.);
+    let err = record(&args).await.unwrap_err();
+    assert!(err.message().contains("reused no prefix"), "{err:?}");
 
     let mut args = releases.args(LEGACY_HOST, releases.legacy(), "b.json");
     args.model_sha256 = Some("0".repeat(64));
@@ -602,6 +638,30 @@ fn adr_0025_explains_only_what_it_describes() {
     let fields = unexpected_fields(&check(&before, &noisy), "cold");
     assert_eq!(fields, ["repeat_noise"]);
 
+    let mut before_noisy = legacy_record();
+    before_noisy.cold[0].samples[1].raw_label_logits[0] += 0.001;
+    let mut hidden = upgraded_record();
+    set_logits(&mut hidden.cold[0], [14.1, 14.2]);
+    hidden.cold[0].samples[1].raw_label_logits[0] = 11.0;
+    let report = check(&before_noisy, &hidden);
+    assert_eq!(unexpected_fields(&report, "cold"), ["repeat_noise"]);
+    assert_eq!(report["label_changes"][0]["case"], "short");
+
+    let mut never_equal = legacy_record();
+    set_logits(&mut never_equal.warm[0], [3.0, 1.2]);
+    let mut still_unequal = upgraded_record();
+    set_logits(&mut still_unequal.warm[0], [2.9, 1.1]);
+    let fields = unexpected_fields(&check(&never_equal, &still_unequal), "warm");
+    assert_eq!(fields, ["warm_against_cold"]);
+
+    let mut unrounded = upgraded_record();
+    unrounded.warm[0]
+        .samples
+        .iter_mut()
+        .for_each(|s| s.reused_tokens = 400);
+    let fields = unexpected_fields(&check(&before, &unrounded), "warm");
+    assert_eq!(fields, ["reused_tokens"]);
+
     let mut incomplete = upgraded_record();
     incomplete.cold.pop();
     let fields = unexpected_fields(&check(&before, &incomplete), "cold");
@@ -641,5 +701,11 @@ fn records_with_other_inputs_are_not_comparable() {
     assert!(compare_records(&before, &after, 0.5).is_err());
     let mut after = upgraded_record();
     after.cold[0].samples[0].selected = "no".into();
+    assert!(compare_records(&before, &after, 0.5).is_err());
+    let mut after = upgraded_record();
+    after.cold[0].samples[0].raw_label_logits[1] = f64::NAN;
+    assert!(compare_records(&before, &after, 0.5).is_err());
+    let mut after = upgraded_record();
+    after.cold[0].prompt_version = Some(PROMPT_VERSION.into());
     assert!(compare_records(&before, &after, 0.5).is_err());
 }

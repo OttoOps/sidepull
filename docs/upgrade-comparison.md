@@ -35,8 +35,8 @@ so it works with releases older than itself. It needs Linux or macOS.
 The runner loads the model twice, one worker at a time. The defaults are the
 CPU, 8 threads, context 2048, batch and microbatch 256, and three repeats. Add
 `--allow-gpu` to run on the GPU, which needs a Linux host with an NVIDIA GPU
-and a `systemd --user` session. The runner prints the running services and the
-free memory first. Use the same settings for every release you compare.
+and a `systemd --user` session. The runner first prints the free memory and the
+running `unridden-*` services. It doesn't look for other services. Use the same settings for every release you compare.
 
 Worker versions before ADR 0025 put the current date in the prompt. The runner
 sets the worker's time zone to UTC and stores the UTC date. It stops if the
@@ -61,7 +61,7 @@ the model, the cases, the device and the numeric settings.
 | --- | --- |
 | `cold` | Each question alone, so nothing is reused |
 | `warm` | Questions about one long state in one request. Each reuses the state that an extra first question loaded |
-| `fallback` | A `--batched` server gets 32 questions that don't fit its context and answers them one by one |
+| `fallback` | A `--batched` server gets 32 questions that don't fit its context and answers them one by one. The first answer reuses nothing, so it isn't recorded |
 | `prepared` | Prepared questions, cold and warm, when you pass `--prepared-binary` |
 
 Prepared questions aren't available in the `fallback` group's batched server,
@@ -69,8 +69,10 @@ and an application that can't use them sends ordinary requests. Compare the
 `prepared` rows with the `cold` rows of the same case to see how the two paths
 differ.
 
-Each row has the prompt identity and hash, the token count and one sample per
-repeat with the raw label logits, the selected label and the reused tokens.
+Each row has the prompt identity and hash, the token count and its samples. A
+sample has the raw label logits, the selected label and the reused tokens.
+`cold` and `warm` rows have one sample per repeat. `fallback` and prepared warm
+rows have more, because each run asks those questions several times.
 `repeat_noise` is the largest change of one logit between samples. The record
 also has the UTC date, the digests of the server, worker, runtime and model,
 and the settings. A value that a release doesn't report is `null`. Records
@@ -104,12 +106,12 @@ option the record says `not_measured`, and the comparison lists the group under
 | Prompt identity | It goes from `unridden-gemma-choice-v1` to `sidepull-glimmer-choice-2026-12-21-v1` |
 | Prompt hash and token count | The identity changes as above, or both records have the old identity and different dates |
 | Reused tokens | The new count is the old one rounded down to a full batch, or zero below 128. Prepared questions keep their count. A change in prompt length shifts both |
-| Raw label logits | The prompt changed for one of the reasons above, or it is long enough for the new boundary to apply, and no logit moved more than `--max-logit-change` |
+| Raw label logits | The prompt changed for one of the reasons above, or it is long enough for the new boundary to apply (a cold prefill splits there too), and no logit moved more than `--max-logit-change` |
 | Selected label | The logit change that caused it is expected |
 
-Everything else is unexpected. That covers a missing answer, noise between
-repeats that the old release didn't have, and a warm answer that differs from
-the cold answer to the same prompt.
+Everything else is unexpected. That covers a missing answer, more noise between
+repeats than the old release had, and a warm answer that differs from the cold
+answer to the same prompt, even if the old release had that problem too.
 
 ADR 0025 doesn't say how far a logit may move. The default limit of 0.5 is a
 choice for this report. The largest change in issue 138 was 0.213224.
