@@ -6,7 +6,7 @@
 //!   real-time gravity/DAS/tapping physics, strict ADR 0010 one-preview information
 //!   boundary (`one-preview-confirmed-board-v1`), prompt construction, knockout /
 //!   score / strategy / heuristic / rules / random agents, and exact JSONL replay
-//!   trace output consumed by `scripts/unridden/tetris_replay.html`.
+//!   trace output consumed by `scripts/sidepull/tetris_replay.html`.
 //! - `#[cfg(feature = "server")]`: HTTP player (`SidepullTetrisClient`) targeting the
 //!   gateway (`:8092` default), native `/v2` snapshots (`:8091`), or ordinary `/v1`
 //!   (`:8090`), reusing `crate::validate::HttpClient`.

@@ -2330,7 +2330,7 @@ async fn qualify_snapshots_offline_protocol_split_and_full_42() {
         let opts = QualifySnapshotsOptions {
             bundle: bundle.clone(),
             model: model.clone(),
-            cases: repo_root().join("unridden/examples/api-v1-cases.json"),
+            cases: repo_root().join("examples/api-v1-cases.json"),
             gpu: false,
             allow_gpu: true,
             profile: profile.to_owned(),
@@ -2444,7 +2444,7 @@ async fn qualify_snapshots_hardened_handshake_evaluate_promote_and_disk_restore(
         let opts = QualifySnapshotsOptions {
             bundle: bundle.clone(),
             model,
-            cases: repo_root().join("unridden/examples/api-v1-cases.json"),
+            cases: repo_root().join("examples/api-v1-cases.json"),
             gpu: false,
             allow_gpu: true,
             profile: profile.to_owned(),

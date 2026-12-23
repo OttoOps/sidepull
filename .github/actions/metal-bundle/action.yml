@@ -67,7 +67,7 @@ runs:
           c++ --version
           xcrun --show-sdk-build-version
           shasum -a 256 rust/src/build_base.rs rust/src/build_worker.rs rust/src/bundle.rs
-          find unridden/api/native -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256
+          find native -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256
         } | tee "$RUNNER_TEMP/ccache-key"
         echo "key=ccache-metal-$(shasum -a 256 "$RUNNER_TEMP/ccache-key" | cut -c1-32)" >> "$GITHUB_OUTPUT"
 

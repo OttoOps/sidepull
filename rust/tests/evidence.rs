@@ -463,7 +463,7 @@ fn example_uses_only_the_declared_evidence_including_an_unapproved_record() {
             "run",
             "--evidence",
             "--input",
-            "unridden/examples/evidence.json",
+            "examples/evidence.json",
             "--manifest",
         ])
         .arg(&cfg.manifest)

@@ -148,7 +148,7 @@ pub struct ApiV1Args {
     #[arg(long)]
     pub manifest: PathBuf,
     /// Frozen conformance and semantic smoke cases JSON path.
-    #[arg(long, default_value = "unridden/examples/api-v1-cases.json")]
+    #[arg(long, default_value = "examples/api-v1-cases.json")]
     pub cases: PathBuf,
     /// New directory to write validation evidence files into (must not exist).
     #[arg(long)]
@@ -217,7 +217,7 @@ pub struct HarnessValidateArgs {
     #[arg(long)]
     pub output: Option<PathBuf>,
     /// Path to hello.json sample request fixture.
-    #[arg(long, default_value = "unridden/examples/hello.json")]
+    #[arg(long, default_value = "examples/hello.json")]
     pub hello: PathBuf,
 }
 
@@ -239,7 +239,7 @@ pub struct HarnessAutomaticArgs {
     )]
     pub output: PathBuf,
     /// Path to hello.json sample request fixture.
-    #[arg(long, default_value = "unridden/examples/hello.json")]
+    #[arg(long, default_value = "examples/hello.json")]
     pub hello: PathBuf,
 }
 

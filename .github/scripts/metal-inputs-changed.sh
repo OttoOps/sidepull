@@ -39,7 +39,7 @@ for ((i = 0; i < ${#changes[@]}; i += 2)); do
   case "$path" in
     rust/tests/bundle_fetch* | rust/tests/cli_builder* | rust/tests/support/*) ;;
     .github/actions/* | .github/scripts/metal-inputs-changed.sh | .github/scripts/retry.sh) ;;
-    rust/tests/* | rust/examples/* | unridden/examples/* | unridden/tests/*) continue ;;
+    rust/tests/* | rust/examples/* | examples/* | tests/ci/*) continue ;;
     docs/* | docker/* | .dockerignore | scripts/* | .github/scripts/*) continue ;;
     README.md | CHANGELOG.md | AGENTS.md | LICENSE | NOTICE | release-plz.toml) continue ;;
     .github/*.md | .github/CODEOWNERS | .github/dco.yml | .github/ISSUE_TEMPLATE/*) continue ;;

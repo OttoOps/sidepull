@@ -125,9 +125,9 @@ snapshot backend if it uses relative model or bundle paths.
   for both [current and historical bundles](migration.md#worker-names-and-upgrades).
 - **`sidepull validate harness`, `sidepull validate harness-automatic`, and
   `sidepull bench harness`**: default `--hello` to
-  `unridden/examples/hello.json` (`bench harness` also defaults
+  `examples/hello.json` (`bench harness` also defaults
   `--guardrail-suite` to
-  `unridden/examples/usecases/guardrail-policy-gates.json`, and
+  `examples/usecases/guardrail-policy-gates.json`, and
   `validate harness-automatic` defaults `--output` to
   `outputs/harness-check/automatic-live-check.json`). Run these commands
   from the repository root or an extracted server archive containing the

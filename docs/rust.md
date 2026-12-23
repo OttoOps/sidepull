@@ -82,7 +82,7 @@ cargo run --release --example embedded -- \
 1. Check `engine.prepared_capability() == Some(sidepull::CAPABILITY)`.
    Only sequential Muse Glimmer with the matching manifest and handshake
    offers `rubric-prefix-v1`. Rebuild the v1 bundle with the existing
-   [native build tooling](../unridden/api/README.md) to obtain it. Older
+   [native build tooling](../native/README.md) to obtain it. Older
    workers remain usable through `decide`. To build just the worker against
    an existing compatible base, run the following from the repository root
    with a new output directory.
@@ -168,7 +168,7 @@ won't start. Then continue from step 2.
    ```sh
    cargo build --locked --release --features server,cli --bin sidepull
    target/release/sidepull research run-usecase-suites \
-     --suites unridden/examples/usecases \
+     --suites examples/usecases \
      --manifest "$BUNDLE/build.json" --model-path "$MODEL" \
      --out outputs/glimmer-refit --allow-gpu
    jq .errored_cases outputs/glimmer-refit/run.json

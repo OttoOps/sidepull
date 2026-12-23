@@ -663,7 +663,7 @@ struct QualifySnapshotsArgs {
     #[arg(long)]
     model: PathBuf,
     /// Frozen cases JSON corpus.
-    #[arg(long, default_value = "unridden/examples/api-v1-cases.json")]
+    #[arg(long, default_value = "examples/api-v1-cases.json")]
     cases: PathBuf,
     /// Enable GPU offload on the native snapshot worker.
     #[arg(long)]

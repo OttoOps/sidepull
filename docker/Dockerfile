@@ -76,13 +76,13 @@ RUN chmod 0755 /usr/local/bin/sidepull /usr/local/bin/sidepull-server \
     && ln -s sidepull-server /usr/local/bin/unridden-server
 
 COPY LICENSE NOTICE ./
-COPY unridden/examples/hello.json unridden/examples/api-v1-cases.json ./unridden/examples/
-COPY unridden/examples/usecases/guardrail-policy-gates.json \
-     unridden/examples/usecases/candidate-span-and-date-extraction.json \
-     unridden/examples/usecases/passage-rerank-and-line-search.json \
-     ./unridden/examples/usecases/
-RUN chmod 0755 unridden unridden/examples unridden/examples/usecases \
-    && chmod 0644 unridden/examples/*.json unridden/examples/usecases/*.json
+COPY examples/hello.json examples/api-v1-cases.json ./examples/
+COPY examples/usecases/guardrail-policy-gates.json \
+     examples/usecases/candidate-span-and-date-extraction.json \
+     examples/usecases/passage-rerank-and-line-search.json \
+     ./examples/usecases/
+RUN chmod 0755 examples examples/usecases \
+    && chmod 0644 examples/*.json examples/usecases/*.json
 
 # build.json names build/sidepull-worker or the legacy executable in older bundles.
 COPY --from=bundle /bundle/build/ build/api-worker/build/

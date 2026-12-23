@@ -163,14 +163,14 @@ SIDEPULL_FIXTURE_WORKER=./target/debug/sidepull-fixture-worker \
 
 `cargo +1.95.0 fmt` applies the formatting rather than just reporting it.
 
-The C++ helper test for `unridden/api/native/worker-utils.h` is
+The C++ helper test for `native/worker-utils.h` is
 self-contained and needs no llama.cpp:
 
 ```sh
 mkdir -p build
 c++ -std=c++17 -Wall -Wextra -Werror -O2 \
   -o build/sidepull-worker-utils-test \
-  unridden/api/native/worker-utils-test.cpp
+  native/worker-utils-test.cpp
 ./build/sidepull-worker-utils-test
 ```
 
@@ -248,5 +248,5 @@ PRs opened by `ottoops-release-bot[bot]` or `dependabot[bot]` are exempt.
 When changing the [evaluator](scripts/ai_review.py), update `SCRIPT_BLOB`
 in the [gate workflow](workflows/ai-review-gate.yml) with the output of
 `git hash-object .github/scripts/ai_review.py`. Run
-`PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s unridden/tests -p test_ai_review.py`
+`PYTHONPATH=.github/scripts python3 -BPS -m unittest discover -s tests/ci -p test_ai_review.py`
 to check the verdicts and pin. See [ADR 0020](../docs/adr/0020-ai-review-status.md).

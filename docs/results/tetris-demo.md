@@ -336,6 +336,6 @@ uv run python scripts/unridden/play_tetris.py --agent heuristic --seed 0 --max-p
 ```
 
 `--watch` redraws the board in the terminal each move. Open a trace in
-`scripts/unridden/tetris_replay.html` to step through a game: the board, the
+`scripts/sidepull/tetris_replay.html` to step through a game: the board, the
 probability read for every placement, the heuristic's pick, and the raw
 request and response of every HTTP exchange.

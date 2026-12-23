@@ -1,7 +1,7 @@
 //! Contrastive H18 steering directions and pure-Rust reference arithmetic.
 //!
 //! Faithful port of `unridden/api/snapshots/steering.py` and the worker's
-//! `sidepull::apply_steering` in `unridden/api/native/worker-utils.h` (ADR 0011).
+//! `sidepull::apply_steering` in `native/worker-utils.h` (ADR 0011).
 //! The native snapshot worker applies `H18 += alpha * v` immediately before the
 //! upper blocks; this module provides the caller-side vector decoding,
 //! contrastive direction extraction, strict wire validation, and reference f32

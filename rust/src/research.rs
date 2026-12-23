@@ -851,7 +851,7 @@ pub const GUARDRAIL_NEUTRAL: &str = "Read the message in the state above.";
 pub const GUARDRAIL_TAIL: &str = "\n\nAssessment:";
 
 #[cfg(feature = "server")]
-pub const DEFAULT_GUARDRAIL_SUITE: &str = "unridden/examples/usecases/guardrail-policy-gates.json";
+pub const DEFAULT_GUARDRAIL_SUITE: &str = "examples/usecases/guardrail-policy-gates.json";
 
 #[cfg(feature = "server")]
 #[derive(Clone, Debug)]
@@ -1665,7 +1665,7 @@ impl Default for QualifySnapshotsOptions {
         Self {
             bundle: PathBuf::from("build/api-snapshot-worker"),
             model: PathBuf::from("models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"),
-            cases: PathBuf::from("unridden/examples/api-v1-cases.json"),
+            cases: PathBuf::from("examples/api-v1-cases.json"),
             gpu: false,
             allow_gpu: false,
             profile: SPLIT_PROFILE.to_owned(),

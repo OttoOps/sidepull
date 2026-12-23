@@ -18,7 +18,7 @@ on:
       - .github/workflows/worker-bundles.yml
       - rust/src/build_base.rs
       - rust/src/build_worker.rs
-      - unridden/api/native/patches/gemma4-layer-range.patch
+      - native/patches/gemma4-layer-range.patch
   # GitHub drops a cache nobody has read for seven days. A restore counts as a
   # read, and a cache that was evicted anyway is filled again here.
   schedule:
@@ -178,7 +178,7 @@ jobs:
             echo "$CONTAINER $CUDA_ARCHITECTURES"
             docker exec worker-build dpkg-query -W binutils ccache cmake g++-13 libc6-dev libstdc++-13-dev
             sha256sum rust/src/build_base.rs rust/src/build_worker.rs \
-              unridden/api/native/patches/gemma4-layer-range.patch
+              native/patches/gemma4-layer-range.patch
           } | tee "$RUNNER_TEMP/ccache-key"
           digest="$(sha256sum "$RUNNER_TEMP/ccache-key" | cut -c1-32)"
           echo "key=ccache-${{ matrix.kind }}-${{ matrix.flavor }}-${digest}" >> "$GITHUB_OUTPUT"
@@ -233,7 +233,7 @@ jobs:
             args+=(--cuda --cuda-architectures "${CUDA_ARCHITECTURES}")
           fi
           if [ "${{ matrix.kind }}" = "snapshot-worker" ]; then
-            args+=(--patch unridden/api/native/patches/gemma4-layer-range.patch)
+            args+=(--patch native/patches/gemma4-layer-range.patch)
           fi
           docker exec worker-build bash -euo pipefail -c '
             ccache --zero-stats

@@ -308,26 +308,20 @@ pub fn stage_runtime(
     Ok(())
 }
 
-/// Locate the native worker C++ source directory (`unridden/api/native`).
+/// Locate the native worker C++ source directory (`native`).
 pub fn default_source_dir() -> Result<PathBuf> {
-    let cwd_candidate = Path::new("unridden").join("api").join("native");
-    if cwd_candidate.join("CMakeLists.txt").is_file() {
-        return Ok(resolve_path(&cwd_candidate)?);
-    }
-    if let Ok(exe) = env::current_exe() {
-        for ancestor in exe.ancestors() {
-            let candidate = ancestor.join("unridden").join("api").join("native");
-            if candidate.join("CMakeLists.txt").is_file() {
-                return Ok(resolve_path(&candidate)?);
-            }
+    let exe = env::current_exe().ok();
+    let roots = std::iter::once(Path::new("."))
+        .chain(exe.as_deref().into_iter().flat_map(Path::ancestors))
+        .chain(std::iter::once(Path::new(env!("CARGO_MANIFEST_DIR"))));
+    for root in roots {
+        let candidate = root.join("native");
+        if WORKER_SOURCE_FILES
+            .iter()
+            .all(|file| candidate.join(file).is_file())
+        {
+            return Ok(resolve_path(&candidate)?);
         }
-    }
-    let manifest_candidate = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("unridden")
-        .join("api")
-        .join("native");
-    if manifest_candidate.join("CMakeLists.txt").is_file() {
-        return Ok(resolve_path(&manifest_candidate)?);
     }
     Err(BuildError::invalid(
         "could not locate Sidepull worker sources. Run from the repository root or pass --source",
@@ -547,7 +541,7 @@ pub fn build_from_source(
     Ok(manifest)
 }
 
-/// Build the worker using the default native C++ source directory (`unridden/api/native`).
+/// Build the worker using the default native C++ source directory (`native`).
 pub fn build(
     base: &Path,
     output: &Path,
@@ -732,7 +726,7 @@ pub fn build_snapshot_from_source(
 }
 
 /// Build the state-snapshot worker using the default native C++ source directory
-/// (`unridden/api/native`).
+/// (`native`).
 pub fn build_snapshot(base: &Path, output: &Path) -> Result<Value> {
     let native_dir = default_source_dir()?;
     build_snapshot_from_source(base, output, &native_dir, &SystemCommandRunner)

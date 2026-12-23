@@ -379,7 +379,7 @@ int main(int argc, char ** argv) {
         const llama_vocab * vocab = llama_model_get_vocab(model.get());
 
         // Every field below is worker.cpp's sequential configuration
-        // (unridden/api/native/worker.cpp), so the kernels selected here are
+        // (native/worker.cpp), so the kernels selected here are
         // the kernels the reference run measured.
         auto context_params = llama_context_default_params();
         context_params.n_ctx = static_cast<uint32_t>(config.context);

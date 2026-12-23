@@ -47,13 +47,13 @@ to the manifest. Startup enforces the executable, runtime files, and runtime
 bundle hashes; the source and helper hashes are a build record and are not
 rechecked at startup. `target/release/sidepull bundle pack|unpack`
 moves a bundle between machines
-([ADR 0005](../../docs/adr/0005-relocatable-prebuilt-worker-bundles.md)).
+([ADR 0005](../docs/adr/0005-relocatable-prebuilt-worker-bundles.md)).
 
 Every build enforces the same hash checks. `GET /v1/models` reports the actual
 commit in `runtime.llama_revision`. The `runtime.tested_revision` flag tracks
 the historical Gemma measurements and is false for current builds. See
-[ADR 0018](../../docs/adr/0018-llama-release-pin.md) for the shared
-release pin and [ADR 0017](../../docs/adr/0017-current-llama-runtime.md)
+[ADR 0018](../docs/adr/0018-llama-release-pin.md) for the shared
+release pin and [ADR 0017](../docs/adr/0017-current-llama-runtime.md)
 for the snapshot build. The model is pinned separately by
 `NativeConfig.model_sha256` (CLI `--model-sha256`): set it to your GGUF's sha256
 and startup refuses any other file. Building and running the CPU helper test
@@ -61,7 +61,7 @@ does not load the model or start GPU work.
 
 ## Embed in Rust or run the HTTP server
 
-See [docs/rust.md](../../docs/rust.md) to embed `sidepull::Engine` directly in
+See [docs/rust.md](../docs/rust.md) to embed `sidepull::Engine` directly in
 a Rust process without binding a port (`sidepull::router(Arc<Engine>)` mounts
 the same HTTP routes in an Axum 0.8 host). `NativeConfig` defaults are context
 2048, batch and ubatch 256, 8 threads, at most 32 questions, a 1 MiB HTTP
@@ -79,7 +79,7 @@ target/release/sidepull serve \
 ```
 
 The manifest selects the executable, including for
-[older bundles](../../docs/migration.md#worker-names-and-upgrades).
+[older bundles](../docs/migration.md#worker-names-and-upgrades).
 `serve` binds a loopback port and runs in the foreground; put it behind a
 process supervisor before any standing use. Validation and batch work need no
 port at all: use the Rust crate or `run` below. With `--gpu` and the default
@@ -89,11 +89,11 @@ much free before starting it.
 
 The supported routes are `POST /v1/decisions`, `GET /v1/models`, and
 `GET /health`. A copy of the validated OpenAPI schema is at
-[docs/openapi.json](../../docs/openapi.json).
+[docs/openapi.json](../docs/openapi.json).
 `POST /v1/systemone` is a compatibility alias for `POST /v1/decisions`, offered
 as an interoperability path for clients written against that request shape.
 The retired Python ASGI package remains available at legacy tag `v0.9.0`
-([ADR 0021](../../docs/adr/0021-retire-application-python.md)).
+([ADR 0021](../docs/adr/0021-retire-application-python.md)).
 
 ## HTTP request and result
 
@@ -279,7 +279,7 @@ returns a successful partial result.
 ## Batched evaluation
 
 `NativeConfig.batched` (CLI and runner `--batched`) turns on the opt-in mode of
-[ADR 0004](../../docs/adr/0004-optional-batched-question-evaluation.md).
+[ADR 0004](../docs/adr/0004-optional-batched-question-evaluation.md).
 It is chosen when the worker starts, never per request, because it changes how
 the context is built. The worker then gives every question of a request its own
 KV sequence over one copy of the shared prefix and decodes all the remainders
@@ -296,7 +296,7 @@ drops every sibling cell, and the harness measures that with an adversarial
 sibling of identical length in both question orders (delta 0.0 in every probe so
 far, and the harness fails if an adversarial sibling moves the target further
 than a neutral one of the same length). Measurements and the recommendation are
-in [the batched-mode results](../../docs/results/batched-mode.md).
+in [the batched-mode results](../docs/results/batched-mode.md).
 
 `NativeConfig.batched_context` (default 8192) sizes the unified KV cache. Each cell
 costs about 0.21 MiB of KV on this model, so the default costs about 1.3 GiB

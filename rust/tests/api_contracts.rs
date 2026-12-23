@@ -914,7 +914,7 @@ async fn app_18_19_20_muse_glimmer_routes_sequential_batched_and_gemma_rejection
 
 #[test]
 fn contract_01_gpu_validator_accepts_shipped_frozen_cases() {
-    let path = repo_root().join("unridden/examples/api-v1-cases.json");
+    let path = repo_root().join("examples/api-v1-cases.json");
     assert_eq!(file_digest(&path).unwrap(), FROZEN_CASES_SHA256);
     let parsed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(parsed["model"], MODEL_ID);
@@ -2027,7 +2027,7 @@ async fn logging_05_server_log_level_controls_stderr_output() {
 
 #[tokio::test]
 async fn sidepull_01_exports_and_evaluates_hello_json_example() {
-    let example = repo_root().join("unridden/examples/hello.json");
+    let example = repo_root().join("examples/hello.json");
     let req: Value = serde_json::from_slice(&fs::read(&example).unwrap()).unwrap();
     assert_eq!(req["model"], GEMMA);
     assert_eq!(GEMMA, "local-gemma-unridden-v1");
@@ -2478,7 +2478,7 @@ async fn http_calibration_glimmer_refit_loads_and_disables_prepared_questions() 
     assert!(uncalibrated.prepare("owner", question.clone()).is_ok());
     uncalibrated.close().await;
 
-    let suites = repo_root().join("unridden/examples/usecases");
+    let suites = repo_root().join("examples/usecases");
     let options = UseCaseSuitesOptions {
         suites: vec![
             suites.join("claim-support-verification.json"),
