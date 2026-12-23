@@ -31,6 +31,10 @@ HTTP client  ->  Axum server (rust/src/http.rs, `sidepull serve` / `sidepull-ser
   the library path covers the libraries those pull in, whose own `DT_RUNPATH`
   would otherwise point at the machine that built them. `GPU` is an explicit
   opt-in flag; without it the worker runs on CPU.
+- **Two CPU inference threads per worker by default.** The host passes
+  `NativeConfig.threads` (`--threads`) to both decode and batch processing.
+  A server with both backends can run two workers. See
+  [ADR 0029](adr/0029-inference-threads-and-benchmark-consent.md).
 - **One request at a time.** `Engine` holds a busy guard; a second concurrent
   request gets 429 without reaching the backend. The worker context is created
   with a single sequence.
@@ -156,7 +160,7 @@ constant that the worker enforces.
 {"type": "hello", "protocol_version": 3, "model_id": "local-gemma-unridden-v1",
  "model_name": "...", "model_sha256": "...", "runtime_sha256": "...",
  "labels": ["A", "B", "..."], "label_token_ids": [1, 2],
- "context_size": 2048, "batch_size": 256, "ubatch_size": 256, "threads": 8,
+ "context_size": 2048, "batch_size": 256, "ubatch_size": 256, "threads": 2,
  "max_questions": 32, "batched_mode": false, "batched_context": 0,
  "generated_tokens": 0, "callbacks_enabled": false,
  "execution_mode": "full"}

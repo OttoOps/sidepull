@@ -11,6 +11,7 @@
 use crate::{
     CAPABILITY, Engine, GEMMA, GLIMMER, NativeConfig, Options, PREPARED_VERSION,
     harness::{DEFAULT_BACKEND_URL, SESSION_COOKIE, parse_origin},
+    research::benchmark_preflight,
     router,
     upgrade::run::{UpgradeArgs, run_upgrade},
 };
@@ -246,15 +247,21 @@ pub struct HarnessAutomaticArgs {
 #[derive(Args, Clone, Debug)]
 pub struct ParityArgs {
     /// Run against a CPU-only fake Muse Glimmer fixture worker.
-    #[arg(long, conflicts_with = "allow_gpu")]
+    #[arg(long, conflicts_with_all = ["allow_cpu", "allow_gpu"])]
     pub fixture: bool,
+    /// Authorize a real CPU Muse Glimmer benchmark.
+    #[arg(long, conflicts_with = "allow_gpu")]
+    pub allow_cpu: bool,
     /// Run against a real GPU Muse Glimmer worker (requires --manifest and --model).
-    #[arg(long, conflicts_with = "fixture")]
+    #[arg(long)]
     pub allow_gpu: bool,
-    /// Worker bundle build.json manifest path (required with --allow-gpu).
+    /// CPU inference threads per worker. Legacy parity examples require an explicit 8.
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
+    pub threads: usize,
+    /// Worker bundle build.json manifest path (required for a real model).
     #[arg(long)]
     pub manifest: Option<PathBuf>,
-    /// Model GGUF file path (required with --allow-gpu).
+    /// Model GGUF file path (required for a real model).
     #[arg(long)]
     pub model: Option<PathBuf>,
     /// Optional compiled parity example binary to compare against the in-process engine.
@@ -4956,22 +4963,54 @@ fn verify_ordinary_diagnostics(ordinary: &[Value], version: &str) -> Result<(), 
     Ok(())
 }
 
-/// Run `sidepull validate parity` in `--fixture` (CPU) or `--allow-gpu` (live) mode.
-pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateError> {
-    if args.fixture == args.allow_gpu {
-        return Err(ValidateError::config(
-            "exactly one of --fixture or --allow-gpu is required",
-        ));
-    }
-    if let Some(binary) = &args.binary
-        && !binary.is_file()
-    {
+pub(crate) async fn check_parity_binary(
+    binary: &Path,
+    flag: &str,
+    threads: usize,
+) -> Result<(), ValidateError> {
+    if !binary.is_file() {
         return Err(ValidateError::config(format!(
-            "parity binary not found: {}",
+            "{flag} parity binary not found: {}",
             binary.display()
         )));
     }
+    if threads == 8 {
+        return Ok(());
+    }
+    let probe = tokio::process::Command::new(binary)
+        .arg("--supports-threads")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(5), probe)
+        .await
+        .map_err(|_| ValidateError::config(format!("{flag} thread check timed out")))?
+        .map_err(|err| ValidateError::config(format!("cannot check {flag}: {err}")))?;
+    if !out.status.success() || out.stdout != b"--threads\n" {
+        return Err(ValidateError::config(format!(
+            "{flag} does not advertise --threads. Legacy parity binaries always use 8 threads. Explicitly pass --threads 8 for every phase, use a thread-aware binary, or omit {flag}."
+        )));
+    }
+    Ok(())
+}
 
+pub(crate) fn parity_args(cmd: &mut tokio::process::Command, gpu: bool, threads: usize) {
+    cmd.arg(if gpu { "--allow-gpu" } else { "--allow-cpu" })
+        .arg("--threads")
+        .arg(threads.to_string());
+}
+
+pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateError> {
+    if [args.fixture, args.allow_cpu, args.allow_gpu]
+        .into_iter()
+        .filter(|&a| a)
+        .count()
+        != 1
+    {
+        return Err(ValidateError::config(
+            "choose exactly one of --fixture, --allow-cpu or --allow-gpu for parity",
+        ));
+    }
     let _fixture_guard;
     let (manifest, model, gpu, log_path) = if args.fixture {
         let dir = TempDirGuard::new("sidepull-parity")?;
@@ -4980,17 +5019,20 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
         _fixture_guard = Some(dir);
         (manifest, model, false, log_path)
     } else {
-        let Some(model) = &args.model else {
+        let (Some(model), Some(manifest)) = (&args.model, &args.manifest) else {
             return Err(ValidateError::config(
-                "--model and --manifest are required with --allow-gpu",
+                "--model and --manifest are required for live parity",
             ));
         };
-        let Some(manifest) = &args.manifest else {
-            return Err(ValidateError::config(
-                "--model and --manifest are required with --allow-gpu",
-            ));
-        };
-        preflight_gpu_checks()?;
+        benchmark_preflight(
+            "validate parity",
+            model,
+            args.threads,
+            args.allow_cpu,
+            args.allow_gpu,
+            "Ordinary requests, then prepared cold, warm and reversed states",
+        )
+        .map_err(|err| ValidateError::config(err.to_string()))?;
         _fixture_guard = None;
         (
             fs::canonicalize(manifest).map_err(|err| {
@@ -4999,15 +5041,19 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
             fs::canonicalize(model).map_err(|err| {
                 ValidateError::config(format!("cannot resolve {}: {err}", model.display()))
             })?,
-            true,
+            args.allow_gpu,
             PathBuf::from(CANONICAL_WORKER_LOG),
         )
     };
 
+    if let Some(binary) = &args.binary {
+        check_parity_binary(binary, "--binary", args.threads).await?;
+    }
     let config = NativeConfig {
         manifest: manifest.clone(),
         model: model.clone(),
         gpu,
+        threads: args.threads,
         log: log_path,
         ..NativeConfig::default()
     };
@@ -5054,9 +5100,7 @@ pub async fn run_parity(args: &ParityArgs) -> Result<ParitySummary, ValidateErro
         let payload_bytes = serde_json::to_vec(&payload)
             .map_err(|err| ValidateError::failed(format!("JSON error: {err}")))?;
         let mut cmd = tokio::process::Command::new(binary);
-        if gpu {
-            cmd.arg("--allow-gpu");
-        }
+        parity_args(&mut cmd, gpu, args.threads);
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

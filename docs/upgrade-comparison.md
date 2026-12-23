@@ -27,16 +27,23 @@ so it works with releases older than itself. It needs Linux or macOS.
    worker bundle and `MODEL` the GGUF.
 
    ```sh
-   target/release/sidepull validate upgrade \
+   target/release/sidepull validate upgrade --allow-cpu \
      --host-binary "$HOST" --manifest "$BUNDLE/build.json" --model "$MODEL" \
      --hardware "Ryzen 9 9950X" --out records/0.6.1-cpu.json
    ```
 
-The runner loads the model twice, one worker at a time. The defaults are the
-CPU, 8 threads, context 2048, batch and microbatch 256, and three repeats. Add
-`--allow-gpu` to run on the GPU, which needs a Linux host with an NVIDIA GPU
-and a `systemd --user` session. The runner first prints the free memory and the
-running `unridden-*` services. It doesn't look for other services. Use the same settings for every release you compare.
+Choose exactly one of `--allow-cpu` and `--allow-gpu`. Without consent the
+runner exits with code 2 before reading the model or starting a host. It
+prints the model, device, CPU inference threads, phases and repeats to stderr
+before hashing the GGUF. Large models can keep those cores busy for a long
+time. Press Ctrl+C to stop the foreground run.
+
+The runner loads the model once for cold and warm requests, then again for
+fallback. The defaults are two CPU inference threads per worker, context 2048,
+batch and microbatch 256, and three repeats. Use `--threads N` to override
+the count. GPU runs require a Linux host with an NVIDIA GPU and a
+`systemd --user` session. The preflight also prints the free GPU memory
+and running `unridden-*` services. Use identical settings for both releases.
 
 Worker versions before ADR 0025 put the current date in the prompt. The runner
 sets the worker's time zone to UTC and stores the UTC date. It stops if the
@@ -94,10 +101,19 @@ source and pass it to the runner.
 cargo build --locked --release --example parity
 ```
 
-It always uses the default context, batch, microbatch and threads, so the
-runner refuses other values together with `--prepared-binary`. Without the
-option the record says `not_measured`, and the comparison lists the group under
-`not_compared`.
+Pass `--prepared-binary target/release/examples/parity` for a third model
+load. Keep the default context, batch and microbatch. Current examples
+honor the runner's `--threads` setting. Examples through 0.11.0 always use
+eight threads, even if given a different flag. To include one, explicitly
+pass **`--threads 8` on both recordings**. This authorizes eight threads in
+every phase, including GPU runs. Otherwise the runner detects the
+incompatible example before starting the host.
+
+To keep the two-thread default when comparing those releases, omit
+`--prepared-binary`. The record says `not_measured` for a worker that supports
+prepared questions, and the comparison lists the group under `not_compared`.
+Existing records retain their original settings. `compare upgrade` runs
+offline and rejects mismatched thread counts.
 
 ## Which changes are expected
 

@@ -47,7 +47,7 @@ struct settings {
     int context = 2048;
     int batch = 256;
     int ubatch = 256;
-    int threads = 8;
+    int threads = unridden::DEFAULT_THREADS;
     int max_questions = 32;
     bool gpu = false;
     bool prepared_rubric = false;

@@ -23,7 +23,10 @@ tokio = { version = "1", features = ["rt", "macros"] }
 
 Pass the bundle manifest and local GGUF to `Engine::start` inside a Tokio
 runtime. Keep the engine alive for subsequent calls. It is safe to share
-through `Arc`. The default configuration uses CPU. Set `model_sha256` to the
+through `Arc`. The default configuration uses CPU. Each worker uses two CPU
+inference threads by default. Override `NativeConfig.threads` or pass
+`--threads N` to `run` or `serve`. This also sets the CPU thread count with
+GPU offload. Set `model_sha256` to the
 trusted digest of the primary GGUF to enforce a pin. For a separate Qwen4
 shard, set `shard` and verify that file separately. The advertised model
 digest covers the primary file.
@@ -330,7 +333,9 @@ The parity check uses pure-Rust deterministic JSONL fixtures and verifies both
 ordinary and prepared Muse Glimmer decisions with zero Python dependencies. It
 also supports a separately authorized real Glimmer run. Use a release build for
 large GGUF files. The check loads one worker at a time and compares raw logits
-exactly.
+exactly. Choose `--allow-cpu` or `--allow-gpu` for a real model.
+The [legacy parity rule](upgrade-comparison.md#prepared-questions) also
+applies to `validate parity --binary`.
 
 ```sh
 cargo build --locked --release --features server,cli --bin sidepull

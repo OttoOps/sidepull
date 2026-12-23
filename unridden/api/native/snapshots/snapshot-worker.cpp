@@ -90,7 +90,7 @@ struct settings {
     int context = 2048;
     int batch = 256;
     int ubatch = 256;
-    int threads = 8;
+    int threads = unridden::DEFAULT_THREADS;
     bool gpu = false;
     bool reference = false;
     bool full = false;  // profile full-v1: one whole-model context

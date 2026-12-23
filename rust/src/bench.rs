@@ -2822,7 +2822,7 @@ impl Default for BenchmarkMicroDeliberationOptions {
             context_size: 2048,
             batch_size: 256,
             ubatch_size: 256,
-            threads: 8,
+            threads: NativeConfig::DEFAULT_THREADS,
             out: None,
             dry_run: false,
             allow_gpu: false,

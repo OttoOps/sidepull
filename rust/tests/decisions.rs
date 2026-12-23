@@ -68,6 +68,25 @@ fn configure_worker(config: &mut NativeConfig, model: Value) {
 }
 
 #[tokio::test]
+async fn native_workers_report_the_selected_inference_threads() {
+    let (_dir, mut config) = fixture(false);
+    assert_eq!(config.threads, 2);
+    assert_eq!(
+        sidepull::snapshots::SnapshotConfig::default()
+            .native
+            .threads,
+        config.threads
+    );
+    for threads in [config.threads, 1, 6] {
+        config.threads = threads;
+        let engine = Engine::start(config.clone()).await.unwrap();
+        assert_eq!(engine.profile()["threads"], threads);
+        assert_eq!(engine.models()["models"][0]["runtime"]["threads"], threads);
+        engine.close().await;
+    }
+}
+
+#[tokio::test]
 async fn pinned_glimmer_binds_calibration_and_preserves_prepared_rubrics() {
     let (dir, mut config) = fixture(true);
     let version = sidepull::GLIMMER_PROMPT_VERSION;

@@ -62,7 +62,7 @@ struct settings {
     int context = 2048;
     int batch = 256;
     int ubatch = 256;
-    int threads = 8;
+    int threads = unridden::DEFAULT_THREADS;
     bool gpu = false;
 };
 
@@ -86,7 +86,7 @@ settings parse_args(int argc, char ** argv) {
         "--threads"};
     std::map<std::string, std::string> values{
         {"--context", "2048"}, {"--batch", "256"},
-        {"--ubatch", "256"}, {"--threads", "8"}};
+        {"--ubatch", "256"}};
     bool gpu = false;
     for (int index = 1; index < argc; ++index) {
         const std::string flag = argv[index];
@@ -113,7 +113,9 @@ settings parse_args(int argc, char ** argv) {
     result.context = parse_positive(values.at("--context"), "context");
     result.batch = parse_positive(values.at("--batch"), "batch");
     result.ubatch = parse_positive(values.at("--ubatch"), "ubatch");
-    result.threads = parse_positive(values.at("--threads"), "threads");
+    if (values.count("--threads")) {
+        result.threads = parse_positive(values.at("--threads"), "threads");
+    }
     result.gpu = gpu;
     return result;
 }

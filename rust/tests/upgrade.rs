@@ -97,12 +97,13 @@ impl Releases {
             model_sha256: Some(sha256(GLIMMER)),
             out: self.path(out),
             repeats: 2,
-            threads: 8,
+            threads: NativeConfig::DEFAULT_THREADS,
             context: 2048,
             batch: 256,
             ubatch: 256,
             prepared_binary: None,
             hardware: None,
+            allow_cpu: true,
             allow_gpu: false,
             startup_timeout: 60,
             request_timeout: 60,
@@ -159,6 +160,7 @@ async fn upgrade_records_each_phase_and_explains_adr_0025() {
         Some(GLIMMER_PROMPT_VERSION)
     );
     assert_eq!(legacy.settings.device, "cpu");
+    assert_eq!(legacy.settings.threads, NativeConfig::DEFAULT_THREADS);
 
     let set = cases();
     let asked: usize = set.cases.iter().map(|c| c.questions.len()).sum();
@@ -222,6 +224,71 @@ async fn upgrade_records_each_phase_and_explains_adr_0025() {
 
 #[cfg(feature = "cli")]
 #[test]
+fn upgrade_requires_consent_before_reading_files_or_running_a_host() {
+    let releases = Releases::new();
+    let started = releases.path("started");
+    let host = releases.script("host", &format!("touch '{}'", started.display()));
+    let run = |extra: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sidepull"))
+            .current_dir(releases.root.path())
+            .args(["validate", "upgrade", "--host-binary"])
+            .arg(&host)
+            .args([
+                "--manifest",
+                "missing",
+                "--model",
+                "absent.gguf",
+                "--out",
+                "record",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    for flags in [
+        &[][..],
+        &["--threads", "8"],
+        &["--allow-cpu", "--allow-gpu"],
+    ] {
+        let out = run(flags);
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("--allow-cpu") && err.contains("--allow-gpu"),
+            "{err}"
+        );
+        assert!(!err.contains("cannot read"), "{err}");
+        assert!(out.stdout.is_empty());
+    }
+    let zero = run(&["--allow-cpu", "--threads", "0"]);
+    assert_eq!(zero.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&zero.stderr).contains("--threads"));
+    let accepted = run(&["--allow-cpu", "--threads", "5", "--repeats", "7"]);
+    let err = String::from_utf8_lossy(&accepted.stderr);
+    for detail in [
+        "validate upgrade",
+        "benchmark",
+        "CPU",
+        "5 CPU inference threads",
+        "7 repeats",
+        "cold",
+        "warm",
+        "fallback",
+        "absent.gguf",
+        "Ctrl+C",
+    ] {
+        assert!(
+            err.find(detail).unwrap() < err.find("cannot read the manifest").unwrap(),
+            "{err}"
+        );
+    }
+    assert!(accepted.stdout.is_empty());
+    assert!(!started.exists());
+    assert!(!releases.path("record").exists());
+}
+
+#[cfg(feature = "cli")]
+#[test]
 fn upgrade_cli_exits_one_only_for_an_unexpected_change() {
     use std::process::{Command, Output};
 
@@ -252,6 +319,7 @@ fn upgrade_cli_exits_one_only_for_an_unexpected_change() {
         let run = [
             "validate",
             "upgrade",
+            "--allow-cpu",
             "--repeats",
             "2",
             "--host-binary",
@@ -265,6 +333,12 @@ fn upgrade_cli_exits_one_only_for_an_unexpected_change() {
         ];
         let done = sidepull(releases.root.path(), &run);
         assert!(done.status.success(), "{done:?}");
+        let err = String::from_utf8_lossy(&done.stderr);
+        assert!(err.contains("2 CPU inference threads"), "{err}");
+        assert!(!String::from_utf8_lossy(&done.stdout).contains("benchmark"));
+        let saved: Record =
+            serde_json::from_slice(&fs::read(releases.path(&out)).unwrap()).unwrap();
+        assert_eq!(saved.settings.threads, 2);
         records.push(out);
     }
     let compare = |candidate: &str, extra: &[&str]| {
@@ -361,7 +435,7 @@ async fn upgrade_refuses_a_run_that_cannot_give_a_sound_record() {
 
     let mut args = releases.args(LEGACY_HOST, releases.legacy(), "c.json");
     args.prepared_binary = Some("parity".into());
-    args.threads = 4;
+    args.context = 4096;
     let err = record(&args).await.unwrap_err();
     assert!(err.message().contains("--prepared-binary needs"));
 
@@ -417,7 +491,11 @@ async fn upgrade_covers_prepared_questions_through_the_release_example() {
         let output = prepared_output(&manifest, &releases.path("model.gguf"), 2).await;
         let (stdin, stdout) = (releases.path("stdin"), releases.path("stdout"));
         fs::write(&stdout, output.to_string()).unwrap();
-        let script = format!("cat > '{}'\ncat '{}'", stdin.display(), stdout.display());
+        let script = format!(
+            "[ \"$1\" = --supports-threads ] && {{ echo --threads; exit 0; }}\n[ \"$*\" = '--allow-cpu --threads 2' ] || exit 3\ncat > '{}'\ncat '{}'",
+            stdin.display(),
+            stdout.display()
+        );
         let mut args = releases.args(host, manifest, &format!("{name}.json"));
         args.prepared_binary = Some(releases.script(&format!("{name}-parity"), &script));
         let record = record(&args).await.unwrap();
@@ -451,6 +529,37 @@ async fn upgrade_covers_prepared_questions_through_the_release_example() {
     };
     let report = compare_records(&records[0], &records[1], DEFAULT_MAX_LOGIT_CHANGE).unwrap();
     assert_eq!(unexpected_fields(&report, "prepared_cold"), ["result"]);
+}
+
+#[tokio::test]
+async fn fixed_thread_parity_requires_explicit_eight_before_host_start() {
+    let releases = Releases::new();
+    let manifest = releases.legacy();
+    let output = prepared_output(&manifest, &releases.path("model.gguf"), 2).await;
+    let data = releases.path("answers");
+    fs::write(&data, output.to_string()).unwrap();
+    let binary = releases.script(
+        "old-parity",
+        &format!(
+            "read -r payload || [ -n \"$payload\" ] || exit 1\n[ \"$1\" = --allow-cpu ] || exit 2\ncat '{}'",
+            data.display()
+        ),
+    );
+    let mut args = releases.args("missing-host", manifest, "old.json");
+    args.prepared_binary = Some(binary);
+    for threads in [NativeConfig::DEFAULT_THREADS, 4] {
+        args.threads = threads;
+        let err = run_upgrade(&args).await.unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.message().contains("--threads 8"), "{err}");
+        assert!(!args.out.exists());
+    }
+
+    args.host_binary = LEGACY_HOST.into();
+    args.threads = 8;
+    let old = run_upgrade(&args).await.unwrap();
+    assert_eq!(old.settings.threads, 8);
+    assert_eq!(old.prepared.status, PreparedStatus::Measured);
 }
 
 fn row(case: &str, hash: &str, tokens: u64, reused: u64, logits: [f64; 2]) -> Row {

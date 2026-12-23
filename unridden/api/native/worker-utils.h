@@ -10,6 +10,8 @@
 
 namespace unridden {
 
+constexpr int DEFAULT_THREADS = 2;
+
 inline size_t prefill_boundary(size_t verified, size_t alignment) {
     if (alignment == 0) throw std::runtime_error("Invalid prefill alignment");
     const size_t prefix = verified - verified % alignment;

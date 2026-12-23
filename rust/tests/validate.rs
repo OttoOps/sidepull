@@ -1363,6 +1363,8 @@ fn parity_compare_and_prepared_verification_rules() {
 async fn parity_fixture_runs_end_to_end_and_rejects_bad_flags() {
     // Missing mode -> Config error (exit 2)
     let err = run_parity(&ParityArgs {
+        threads: NativeConfig::DEFAULT_THREADS,
+        allow_cpu: false,
         fixture: false,
         allow_gpu: false,
         manifest: None,
@@ -1375,6 +1377,8 @@ async fn parity_fixture_runs_end_to_end_and_rejects_bad_flags() {
 
     // --allow-gpu without --manifest/--model -> Config error (exit 2)
     let err = run_parity(&ParityArgs {
+        threads: NativeConfig::DEFAULT_THREADS,
+        allow_cpu: false,
         fixture: false,
         allow_gpu: true,
         manifest: None,
@@ -1387,6 +1391,8 @@ async fn parity_fixture_runs_end_to_end_and_rejects_bad_flags() {
 
     // Missing binary -> Config error (exit 2)
     let err = run_parity(&ParityArgs {
+        threads: NativeConfig::DEFAULT_THREADS,
+        allow_cpu: false,
         fixture: true,
         allow_gpu: false,
         manifest: None,
@@ -1399,6 +1405,8 @@ async fn parity_fixture_runs_end_to_end_and_rejects_bad_flags() {
 
     // Full CPU fixture run
     let summary = run_parity(&ParityArgs {
+        threads: NativeConfig::DEFAULT_THREADS,
+        allow_cpu: false,
         fixture: true,
         allow_gpu: false,
         manifest: None,

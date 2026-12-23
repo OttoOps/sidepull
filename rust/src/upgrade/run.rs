@@ -9,8 +9,11 @@ use super::{
 use crate::{
     CAPABILITY, GLIMMER, NativeConfig, PREPARED_VERSION,
     mapping::best,
-    research::{preflight_gpu_checks, utc_timestamp_compact},
-    validate::{HttpClient, TempDirGuard, ValidateError, digest, parity_payload},
+    research::{benchmark_preflight, utc_timestamp_compact},
+    validate::{
+        HttpClient, TempDirGuard, ValidateError, check_parity_binary, digest, parity_args,
+        parity_payload,
+    },
 };
 use clap::Args;
 use serde_json::{Map, Value, json};
@@ -52,7 +55,8 @@ pub struct UpgradeArgs {
     /// Times to send each request. Two is the least that shows repeat noise.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(2..=20))]
     pub repeats: u8,
-    #[arg(long, default_value_t = 8)]
+    /// CPU inference threads per worker. Legacy parity examples require an explicit 8.
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
     pub threads: usize,
     #[arg(long, default_value_t = 2048)]
     pub context: usize,
@@ -66,7 +70,10 @@ pub struct UpgradeArgs {
     /// Public description of the CPU or GPU, stored in the record.
     #[arg(long)]
     pub hardware: Option<String>,
-    /// Run on the GPU instead of the CPU.
+    /// Authorize a long CPU benchmark, including repeated model loads.
+    #[arg(long, conflicts_with = "allow_gpu")]
+    pub allow_cpu: bool,
+    /// Authorize GPU offload for this benchmark.
     #[arg(long)]
     pub allow_gpu: bool,
     #[arg(long, default_value_t = 1800)]
@@ -497,9 +504,7 @@ async fn prepared(
         &[],
     );
     let mut cmd = command(binary);
-    if args.allow_gpu {
-        cmd.arg("--allow-gpu");
-    }
+    parity_args(&mut cmd, args.allow_gpu, args.threads);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -556,17 +561,33 @@ fn check_args(args: &UpgradeArgs) -> Result<()> {
     }
     let d = NativeConfig::default();
     if args.prepared_binary.is_some()
-        && (args.context, args.batch, args.ubatch, args.threads)
-            != (d.context_size, d.batch_size, d.ubatch_size, d.threads)
+        && (args.context, args.batch, args.ubatch) != (d.context_size, d.batch_size, d.ubatch_size)
     {
         return Err(ValidateError::config(
-            "--prepared-binary needs the default context, batch, ubatch and threads",
+            "--prepared-binary needs the default context, batch and ubatch",
         ));
     }
     Ok(())
 }
 
 pub async fn record(args: &UpgradeArgs) -> Result<Record> {
+    let prepared_phase = if args.prepared_binary.is_some() {
+        ", then prepared cold/warm in a third worker if supported"
+    } else {
+        ""
+    };
+    benchmark_preflight(
+        "validate upgrade",
+        &args.model,
+        args.threads,
+        args.allow_cpu,
+        args.allow_gpu,
+        format_args!(
+            "{} repeats of cold/warm and fallback (two sequential model loads){prepared_phase}",
+            args.repeats
+        ),
+    )
+    .map_err(|err| ValidateError::config(err.to_string()))?;
     check_args(args)?;
     let manifest: Value = fs::read(&args.manifest)
         .map_err(|err| ValidateError::config(format!("cannot read the manifest: {err}")))
@@ -581,11 +602,12 @@ pub async fn record(args: &UpgradeArgs) -> Result<Record> {
         return Err(ValidateError::config("the manifest has no worker digests"));
     };
     let offers_prepared = manifest["prepared_capability"] == CAPABILITY;
-    if args.prepared_binary.is_some() && !offers_prepared {
-        eprintln!("warning: this worker has no prepared questions; ignoring --prepared-binary");
-    }
-    if args.allow_gpu {
-        preflight_gpu_checks().map_err(|err| ValidateError::config(err.to_string()))?;
+    if let Some(binary) = &args.prepared_binary {
+        if offers_prepared {
+            check_parity_binary(binary, "--prepared-binary", args.threads).await?;
+        } else {
+            eprintln!("warning: this worker has no prepared questions; ignoring --prepared-binary");
+        }
     }
     let (name, version) = host_version(&args.host_binary).await?;
     let host = Host {

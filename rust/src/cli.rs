@@ -157,7 +157,7 @@ struct RunArgs {
     /// KV cells a batched worker reserves.
     #[arg(long, default_value_t = 8192)]
     batched_context: usize,
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
     threads: usize,
     #[arg(long, default_value_t = 120.0)]
     request_timeout: f64,
@@ -861,7 +861,7 @@ struct BenchMicroDeliberationArgs {
     #[arg(long, default_value_t = 256)]
     ubatch_size: usize,
     /// CPU threads passed to the native snapshot worker.
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
     threads: usize,
     /// Optional path to write the full JSON benchmark report.
     #[arg(long)]

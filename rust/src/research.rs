@@ -291,6 +291,36 @@ pub(crate) fn utc_timestamp_compact() -> String {
     format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}")
 }
 
+pub(crate) fn benchmark_preflight(
+    command: &str,
+    model: &Path,
+    threads: usize,
+    allow_cpu: bool,
+    allow_gpu: bool,
+    plan: impl fmt::Display,
+) -> Result<()> {
+    if allow_cpu == allow_gpu {
+        return Err(ResearchError::config(format!(
+            "{command} runs a real model benchmark and can sustain high CPU usage. Choose exactly one of --allow-cpu or --allow-gpu. Use --threads N to set inference threads (default {}).",
+            NativeConfig::DEFAULT_THREADS
+        )));
+    }
+    if !(1..=i32::MAX as usize).contains(&threads) {
+        return Err(ResearchError::config(
+            "--threads must be a positive 32-bit integer",
+        ));
+    }
+    let device = if allow_gpu { "GPU" } else { "CPU" };
+    eprintln!(
+        "{command} benchmark | {device} | {threads} CPU inference threads | model {}\n{plan}. This can take a long time. Press Ctrl+C to stop.",
+        model.display()
+    );
+    if allow_gpu {
+        preflight_gpu_checks()?;
+    }
+    Ok(())
+}
+
 /// Run standard GPU preflight checks before starting a real GPU worker.
 pub fn preflight_gpu_checks() -> Result<()> {
     let units = Command::new("systemctl")
@@ -302,7 +332,7 @@ pub fn preflight_gpu_checks() -> Result<()> {
         ])
         .output()
         .map_err(|err| ResearchError::config(format!("failed to run systemctl: {err}")))?;
-    print!("{}", String::from_utf8_lossy(&units.stdout));
+    eprint!("{}", String::from_utf8_lossy(&units.stdout));
     if !units.status.success() {
         return Err(ResearchError::config(format!(
             "systemctl preflight check failed: {}",
@@ -313,7 +343,7 @@ pub fn preflight_gpu_checks() -> Result<()> {
         .args(["--query-gpu=memory.free", "--format=csv"])
         .output()
         .map_err(|err| ResearchError::config(format!("failed to run nvidia-smi: {err}")))?;
-    print!("{}", String::from_utf8_lossy(&smi.stdout));
+    eprint!("{}", String::from_utf8_lossy(&smi.stdout));
     if !smi.status.success() {
         return Err(ResearchError::config(format!(
             "nvidia-smi preflight check failed: {}",
@@ -1881,10 +1911,6 @@ impl SnapshotWorkerClient {
             manifest: bundle.join("build.json"),
             model: model.to_path_buf(),
             gpu,
-            context_size: 2048,
-            batch_size: 256,
-            ubatch_size: 256,
-            threads: 8,
             log: log_path,
             ..NativeConfig::default()
         };

@@ -1567,7 +1567,7 @@ fn build_worker_snapshot_from_source_contracts() {
             "context": 2048,
             "batch": 256,
             "ubatch": 256,
-            "threads": 8,
+            "threads": sidepull::NativeConfig::DEFAULT_THREADS,
             "attention": "causal",
             "swa_full": true,
             "cuda_fusion": true,

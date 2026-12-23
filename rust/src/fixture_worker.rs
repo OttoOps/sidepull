@@ -98,9 +98,7 @@ fn run_bench_snapshot(args: &[String], cfg: &Value) -> Result<(), String> {
     let ubatch_size = arg_opt(args, "--ubatch")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(256);
-    let threads = arg_opt(args, "--threads")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(8);
+    let threads = required_u64(args, "--threads")?;
     let reference = has_flag(args, "--reference");
 
     let hello = json!({

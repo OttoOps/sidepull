@@ -64,7 +64,8 @@ does not load the model or start GPU work.
 See [docs/rust.md](../../docs/rust.md) to embed `sidepull::Engine` directly in
 a Rust process without binding a port (`sidepull::router(Arc<Engine>)` mounts
 the same HTTP routes in an Axum 0.8 host). `NativeConfig` defaults are context
-2048, batch and ubatch 256, 8 threads, at most 32 questions, a 1 MiB HTTP
+2048, batch and ubatch 256, 2 CPU inference threads per worker (`--threads`),
+at most 32 questions, a 1 MiB HTTP
 request, a 4 MiB worker response, a 120 second request timeout, and a 600 second
 startup timeout. `gpu` defaults to `false` and must be opted into explicitly.
 `batched` defaults to `false`; see "Batched evaluation" below.
