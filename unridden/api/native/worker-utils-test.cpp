@@ -15,65 +15,65 @@ static void check(bool condition) {
 
 int main() {
     {
-        check(unridden::prefill_boundary(0, 256) == 0);
-        check(unridden::prefill_boundary(255, 256) == 0);
-        check(unridden::prefill_boundary(256, 256) == 256);
-        check(unridden::prefill_boundary(511, 256) == 256);
-        check(unridden::prefill_boundary(512, 256) == 512);
-        check(unridden::prefill_boundary(513, 192) == 384);
-        check(unridden::prefill_boundary(127, 64) == 0);
-        check(unridden::prefill_boundary(128, 64) == 128);
-        check(unridden::prefill_boundary(193, 1) == 193);
+        check(sidepull::prefill_boundary(0, 256) == 0);
+        check(sidepull::prefill_boundary(255, 256) == 0);
+        check(sidepull::prefill_boundary(256, 256) == 256);
+        check(sidepull::prefill_boundary(511, 256) == 256);
+        check(sidepull::prefill_boundary(512, 256) == 512);
+        check(sidepull::prefill_boundary(513, 192) == 384);
+        check(sidepull::prefill_boundary(127, 64) == 0);
+        check(sidepull::prefill_boundary(128, 64) == 128);
+        check(sidepull::prefill_boundary(193, 1) == 193);
         std::vector<int> head(513, 1);
         std::vector<int> prompt(700, 1);
-        check(unridden::state_prefix_tokens(head, prompt, 256) == 512);
+        check(sidepull::state_prefix_tokens(head, prompt, 256) == 512);
         head.pop_back();
-        check(unridden::state_prefix_tokens(head, prompt, 256) == 256);
-        check(unridden::state_prefix_tokens(head, prompt, 1) == 511);
-        check(unridden::rubric_prefix_tokens(head, prompt) == 511);
+        check(sidepull::state_prefix_tokens(head, prompt, 256) == 256);
+        check(sidepull::state_prefix_tokens(head, prompt, 1) == 511);
+        check(sidepull::rubric_prefix_tokens(head, prompt) == 511);
         prompt[320] = 2;
-        check(unridden::state_prefix_tokens(head, prompt, 256) == 256);
+        check(sidepull::state_prefix_tokens(head, prompt, 256) == 256);
         prompt[255] = 2;
-        check(unridden::state_prefix_tokens(head, prompt, 256) == 0);
-        check(unridden::state_prefix_tokens({}, prompt, 256) == 0);
-        check(unridden::state_prefix_tokens(head, {}, 256) == 0);
+        check(sidepull::state_prefix_tokens(head, prompt, 256) == 0);
+        check(sidepull::state_prefix_tokens({}, prompt, 256) == 0);
+        check(sidepull::state_prefix_tokens(head, {}, 256) == 0);
     }
     {
         const std::vector<int> head{1, 2, 3, 4};
         const std::vector<int> prompt{1, 2, 3, 42, 6};
         const std::vector<int> next_state{1, 2, 3, 8, 7};
         const std::vector<int> changed_template{1, 9, 3, 42, 6};
-        const auto n = unridden::rubric_prefix_tokens(head, prompt);
+        const auto n = sidepull::rubric_prefix_tokens(head, prompt);
         check(n == 3);
         const std::vector<int> cached(prompt.begin(), prompt.begin() + n);
-        check(unridden::exact_prefix(cached, next_state, n));
-        check(!unridden::exact_prefix(cached, changed_template, n));
-        check(!unridden::exact_prefix(cached, prompt, n - 1));
-        check(!unridden::exact_prefix(cached, prompt, n + 1));
-        check(!unridden::exact_prefix(cached, cached, n));
-        check(unridden::rubric_prefix_tokens(head, changed_template) == 0);
-        check(unridden::rubric_prefix_tokens(head, cached) == 0);
-        check(unridden::rubric_prefix_tokens({}, prompt) == 0);
+        check(sidepull::exact_prefix(cached, next_state, n));
+        check(!sidepull::exact_prefix(cached, changed_template, n));
+        check(!sidepull::exact_prefix(cached, prompt, n - 1));
+        check(!sidepull::exact_prefix(cached, prompt, n + 1));
+        check(!sidepull::exact_prefix(cached, cached, n));
+        check(sidepull::rubric_prefix_tokens(head, changed_template) == 0);
+        check(sidepull::rubric_prefix_tokens(head, cached) == 0);
+        check(sidepull::rubric_prefix_tokens({}, prompt) == 0);
     }
     {
-        check(unridden::noul_true({0.0, 0.0}));
-        check(unridden::noul_true({1000.0, -1000.0}));
-        check(!unridden::noul_true({-1000.0, 1000.0}));
+        check(sidepull::noul_true({0.0, 0.0}));
+        check(sidepull::noul_true({1000.0, -1000.0}));
+        check(!sidepull::noul_true({-1000.0, 1000.0}));
         bool rejected = false;
         try {
-            (void) unridden::noul_true({1.0, 0.0, 0.0});
+            (void) sidepull::noul_true({1.0, 0.0, 0.0});
         } catch (const std::runtime_error &) {
             rejected = true;
         }
         check(rejected);
     }
     {
-        const auto probabilities = unridden::stable_softmax({0.0, std::log(3.0)});
+        const auto probabilities = sidepull::stable_softmax({0.0, std::log(3.0)});
         check(close(probabilities.at(0), 0.25));
         check(close(probabilities.at(1), 0.75));
     }
     {
-        const auto probabilities = unridden::stable_softmax(
+        const auto probabilities = sidepull::stable_softmax(
             {10000.0, 9999.0, -10000.0});
         check(close(probabilities.at(0) + probabilities.at(1) + probabilities.at(2), 1.0));
         check(probabilities.at(0) > probabilities.at(1));
@@ -81,18 +81,18 @@ int main() {
     }
     {
         const std::vector<double> vocabulary{0.0, 1.0, 2.0, -1.0};
-        const auto summary = unridden::summarize_vocabulary(vocabulary, {1, 3});
+        const auto summary = sidepull::summarize_vocabulary(vocabulary, {1, 3});
         const double denominator = 1.0 + std::exp(1.0) + std::exp(2.0) + std::exp(-1.0);
         check(close(summary.allowed_mass, (std::exp(1.0) + std::exp(-1.0)) / denominator));
         check(summary.argmax_token_id == 2);
         check(summary.argmax_logit == 2.0);
     }
     {
-        check(unridden::single_suffix_token(
+        check(sidepull::single_suffix_token(
             std::vector<int>{1, 2}, std::vector<int>{1, 2, 7}) == 7);
         bool rejected = false;
         try {
-            (void) unridden::single_suffix_token(
+            (void) sidepull::single_suffix_token(
                 std::vector<int>{1, 2}, std::vector<int>{1, 9, 7});
         } catch (const std::runtime_error &) {
             rejected = true;
@@ -101,17 +101,17 @@ int main() {
     }
     {
         std::vector<float> rows{1.0f, 2.0f, 3.0f, 4.0f};
-        unridden::apply_steering(
-            rows, 2, {10.0f, 100.0f}, 0.5, unridden::steering_scope::all);
+        sidepull::apply_steering(
+            rows, 2, {10.0f, 100.0f}, 0.5, sidepull::steering_scope::all);
         check((rows == std::vector<float>{6.0f, 52.0f, 8.0f, 54.0f}));
     }
     {
         std::vector<float> rows{1.0f, 2.0f, 3.0f, 4.0f};
-        unridden::apply_steering(
-            rows, 2, {10.0f, 100.0f}, 1.0, unridden::steering_scope::last);
+        sidepull::apply_steering(
+            rows, 2, {10.0f, 100.0f}, 1.0, sidepull::steering_scope::last);
         check((rows == std::vector<float>{1.0f, 2.0f, 13.0f, 104.0f}));
-        unridden::apply_steering(
-            rows, 2, {10.0f, 100.0f}, 0.0, unridden::steering_scope::all);
+        sidepull::apply_steering(
+            rows, 2, {10.0f, 100.0f}, 0.0, sidepull::steering_scope::all);
         check((rows == std::vector<float>{1.0f, 2.0f, 13.0f, 104.0f}));
     }
     {
@@ -120,8 +120,8 @@ int main() {
                                  const std::vector<float> & direction, double alpha) {
             const std::vector<float> before = rows;
             try {
-                unridden::apply_steering(
-                    rows, width, direction, alpha, unridden::steering_scope::all);
+                sidepull::apply_steering(
+                    rows, width, direction, alpha, sidepull::steering_scope::all);
             } catch (const std::runtime_error &) {
                 return rows == before;
             }
@@ -134,11 +134,11 @@ int main() {
         check(rejected({1e38f}, 1, {1e38f}, 10.0));
     }
     {
-        const auto chunks = unridden::prefill_chunks(513, 256);
+        const auto chunks = sidepull::prefill_chunks(513, 256);
         check((chunks == std::vector<size_t>{256, 256, 1}));
         bool rejected = false;
         try {
-            (void) unridden::prefill_chunks(0, 256);
+            (void) sidepull::prefill_chunks(0, 256);
         } catch (const std::runtime_error &) {
             rejected = true;
         }
@@ -147,15 +147,15 @@ int main() {
     {
         const std::vector<float> h{3.0f, 4.0f};
         const std::vector<float> gamma{2.0f, 0.5f};
-        const auto normed = unridden::rms_norm(h.data(), gamma.data(), 2, 1e-6f);
+        const auto normed = sidepull::rms_norm(h.data(), gamma.data(), 2, 1e-6f);
         const double inv_rms = 1.0 / std::sqrt((9.0 + 16.0) / 2.0 + 1e-6);
         check(close(normed.at(0), 3.0 * inv_rms * 2.0, 1e-6));
         check(close(normed.at(1), 4.0 * inv_rms * 0.5, 1e-6));
-        check(close(unridden::apply_softcap(0.0, 30.0), 0.0));
-        check(close(unridden::apply_softcap(30.0, 30.0), 30.0 * std::tanh(1.0)));
+        check(close(sidepull::apply_softcap(0.0, 30.0), 0.0));
+        check(close(sidepull::apply_softcap(30.0, 30.0), 30.0 * std::tanh(1.0)));
     }
     {
-        unridden::tuned_lens_model lens;
+        sidepull::tuned_lens_model lens;
         lens.n_embd = 2;
         lens.rms_norm_eps = 1e-6f;
         lens.logit_softcap = 0.0;

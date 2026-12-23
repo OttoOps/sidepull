@@ -72,7 +72,6 @@ then run:
 target/release/sidepull research run-usecase-suites \
   --suites unridden/examples/usecases \
   --out runs/usecase-suites-001 \
-  --worker build/api-worker/build/unridden-worker \
   --manifest build/api-worker/build.json \
   --model-path models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
   --allow-gpu

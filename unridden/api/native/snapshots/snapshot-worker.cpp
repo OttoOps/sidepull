@@ -1,4 +1,4 @@
-// Unridden state-snapshot worker, profile split18-30-v1.
+// Sidepull state-snapshot worker, profile split18-30-v1.
 //
 // One Gemma 4 model, two llama.cpp contexts that share its weights: `lower`
 // executes and owns the K/V of blocks 0-17, `upper` of blocks 18-29 plus the
@@ -163,6 +163,7 @@ settings parse_args(int argc, char ** argv) {
 
 void reject_incompatible_environment() {
     for (const auto * name : {
+             "SIDEPULL_GEMMA4_EXIT_LAYER",
              "UNRIDDEN_GEMMA4_EXIT_LAYER",
              "GGML_CUDA_DISABLE_FUSION",
              "GGML_CUDA_DISABLE_GRAPHS"}) {
@@ -390,7 +391,7 @@ std::vector<float> base64_decode_f32(const std::string & encoded, size_t width) 
     return values;
 }
 
-std::unique_ptr<unridden::tuned_lens_model> load_tuned_lens(
+std::unique_ptr<sidepull::tuned_lens_model> load_tuned_lens(
         const std::string & path,
         const settings & config,
         int expected_n_embd,
@@ -416,7 +417,7 @@ std::unique_ptr<unridden::tuned_lens_model> load_tuned_lens(
             !payload.at("release_gates").value("passed", false)) {
         throw std::runtime_error("Tuned Lens artifact did not pass release gates");
     }
-    auto lens = std::make_unique<unridden::tuned_lens_model>();
+    auto lens = std::make_unique<sidepull::tuned_lens_model>();
     lens->n_embd = static_cast<size_t>(expected_n_embd);
     lens->rms_norm_eps = payload.value("rms_norm_eps", 1e-6f);
     lens->logit_softcap = payload.value(
@@ -472,7 +473,7 @@ using matrix = std::vector<float>;
 
 struct steering_spec {
     double alpha;
-    unridden::steering_scope scope;
+    sidepull::steering_scope scope;
     std::vector<float> direction;  // [n_embd], in raw H18 residual space
 };
 
@@ -595,7 +596,7 @@ public:
         matrix rows;
         rows.reserve((end - begin) * width);
         size_t offset = begin;
-        for (const size_t count : unridden::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
+        for (const size_t count : sidepull::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
             process_tokens(context, tokens, offset, count);
             llama_synchronize(context);
             append_layer_rows(context, static_cast<uint32_t>(n_layer_), count, rows);
@@ -632,7 +633,7 @@ public:
         matrix h30;
         h30.reserve(h18_rows.size());
         size_t offset = 0;
-        for (const size_t count : unridden::prefill_chunks(rows, static_cast<size_t>(config_.batch))) {
+        for (const size_t count : sidepull::prefill_chunks(rows, static_cast<size_t>(config_.batch))) {
             const bool final_chunk = offset + count == rows;
             process_chunk(context, first_pos + static_cast<llama_pos>(offset), count, final_chunk,
                           [&](llama_batch_ext * batch, size_t i) {
@@ -665,7 +666,7 @@ public:
         h18.clear();
         h30.clear();
         size_t offset = 0;
-        for (const size_t count : unridden::prefill_chunks(tokens.size(), static_cast<size_t>(config_.batch))) {
+        for (const size_t count : sidepull::prefill_chunks(tokens.size(), static_cast<size_t>(config_.batch))) {
             process_tokens(context, tokens, offset, count);
             llama_synchronize(context);
             append_layer_rows(context, SPLIT_BLOCK, count, h18);
@@ -686,7 +687,7 @@ public:
         auto * context = reference_.get();
         if (fresh) llama_memory_clear(llama_get_memory(context), true);
         size_t offset = begin;
-        for (const size_t count : unridden::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
+        for (const size_t count : sidepull::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
             process_tokens(context, tokens, offset, count);
             offset += count;
         }
@@ -827,7 +828,7 @@ private:
         matrix rows;
         rows.reserve((end - begin) * static_cast<size_t>(n_embd_));
         size_t offset = begin;
-        for (const size_t count : unridden::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
+        for (const size_t count : sidepull::prefill_chunks(end - begin, static_cast<size_t>(config_.batch))) {
             process_tokens(context, tokens, offset, count);
             llama_synchronize(context);
             append_layer_rows(context, capture, count, rows);
@@ -872,8 +873,8 @@ readout make_readout(const std::vector<double> & vocabulary, const std::vector<i
         for (const int token_id : label_ids) {
             result.label_logits.push_back(vocabulary.at(static_cast<size_t>(token_id)));
         }
-        (void) unridden::stable_softmax(result.label_logits);
-        const auto summary = unridden::summarize_vocabulary(vocabulary, label_ids);
+        (void) sidepull::stable_softmax(result.label_logits);
+        const auto summary = sidepull::summarize_vocabulary(vocabulary, label_ids);
         result.label_token_ids = label_ids;
         result.allowed_mass = summary.allowed_mass;
         result.argmax_token = summary.argmax_token_id;
@@ -911,8 +912,8 @@ readout make_lens_readout(
         lens_logits.begin(),
         lens_logits.begin() + static_cast<std::ptrdiff_t>(label_ids.size()));
     result.label_token_ids = label_ids;
-    (void) unridden::stable_softmax(result.label_logits);
-    const auto all_probs = unridden::stable_softmax(lens_logits);
+    (void) sidepull::stable_softmax(result.label_logits);
+    const auto all_probs = sidepull::stable_softmax(lens_logits);
     double mass = 0.0;
     for (size_t index = 0; index < label_ids.size(); ++index) {
         mass += all_probs[index];
@@ -952,7 +953,7 @@ class worker {
 public:
     worker(const settings & config, llama_model * model, const common_chat_templates * templates,
            std::vector<std::string> labels, std::vector<int> label_ids,
-           std::unique_ptr<unridden::tuned_lens_model> lens)
+           std::unique_ptr<sidepull::tuned_lens_model> lens)
         : config_(config), runtime_(config, model), templates_(templates),
           labels_(std::move(labels)), label_ids_(std::move(label_ids)),
           lens_(std::move(lens)) {}
@@ -1013,9 +1014,9 @@ private:
         if (!std::isfinite(result.alpha)) throw invalid("internal", "Steering alpha is nonfinite");
         const std::string scope = spec.value("scope", std::string("all"));
         if (scope == "all") {
-            result.scope = unridden::steering_scope::all;
+            result.scope = sidepull::steering_scope::all;
         } else if (scope == "last") {
-            result.scope = unridden::steering_scope::last;
+            result.scope = sidepull::steering_scope::last;
         } else {
             throw invalid("internal", "Unknown steering scope");
         }
@@ -1081,7 +1082,7 @@ private:
         std::vector<int> ids;
         for (size_t index = 0; index < labels.size(); ++index) {
             const auto extended = tokenize(runtime_.vocab(), full.prompt + labels.at(index));
-            const int token_id = unridden::single_suffix_token(full.tokens, extended);
+            const int token_id = sidepull::single_suffix_token(full.tokens, extended);
             if (token_id != label_ids_.at(index)) {
                 throw invalid("internal", "Prompt-specific label token mapping changed");
             }
@@ -1344,7 +1345,7 @@ private:
             const matrix * boundary = parent.h18.get();
             if (steering) {
                 steered = *parent.h18;
-                unridden::apply_steering(
+                sidepull::apply_steering(
                     steered, static_cast<size_t>(runtime_.n_embd()),
                     steering->direction, steering->alpha, steering->scope);
                 boundary = &steered;
@@ -1405,7 +1406,7 @@ private:
         // (ADR 0011). A saved child stores these steered rows, so its H18 is
         // exactly what its upper K/V and H30 were computed from.
         if (steering && !whole) {
-            unridden::apply_steering(
+            sidepull::apply_steering(
                 h18_q, static_cast<size_t>(runtime_.n_embd()),
                 steering->direction, steering->alpha, steering->scope);
         }
@@ -1476,7 +1477,7 @@ private:
         matrix h18_q = runtime_.run_lower(full.tokens, n, full.tokens.size());
         const size_t width = static_cast<size_t>(runtime_.n_embd());
         if (steering) {
-            unridden::apply_steering(
+            sidepull::apply_steering(
                 h18_q, width, steering->direction, steering->alpha, steering->scope);
         }
         const float * h18_last = h18_q.data() + h18_q.size() - width;
@@ -2162,7 +2163,7 @@ private:
     const common_chat_templates * templates_;
     std::vector<std::string> labels_;
     std::vector<int> label_ids_;
-    std::unique_ptr<unridden::tuned_lens_model> lens_;
+    std::unique_ptr<sidepull::tuned_lens_model> lens_;
     std::map<std::string, snapshot> snapshots_;
 };
 
@@ -2180,7 +2181,7 @@ std::pair<std::vector<std::string>, std::vector<int>> validate_alphabet(
         const std::string label(1, candidate);
         try {
             const auto extended = tokenize(vocab, prompt + label);
-            const int token_id = unridden::single_suffix_token(prompt_tokens, extended);
+            const int token_id = sidepull::single_suffix_token(prompt_tokens, extended);
             if (std::find(token_ids.begin(), token_ids.end(), token_id) != token_ids.end()) break;
             labels.push_back(label);
             token_ids.push_back(token_id);
@@ -2234,7 +2235,7 @@ int main(int argc, char ** argv) {
         const llama_vocab * vocab = llama_model_get_vocab(model.get());
         auto templates = common_chat_templates_init(model.get(), "");
         auto [labels, token_ids] = validate_alphabet(vocab, templates.get());
-        std::unique_ptr<unridden::tuned_lens_model> lens;
+        std::unique_ptr<sidepull::tuned_lens_model> lens;
         if (!config.tuned_lens_path.empty()) {
             lens = load_tuned_lens(
                 config.tuned_lens_path,

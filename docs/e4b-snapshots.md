@@ -66,8 +66,10 @@ do not pair this binary with a manifest from a downloaded or older bundle.
 
 ## Check the profile
 
-Either route leaves the manifest in the same place. Check it before loading the
-model:
+Either route leaves the manifest in the same place. The v0.5.0 archive keeps
+its historical filename. New builds run `build/sidepull-snapshot-worker`
+inside the bundle. Let `--snapshot-manifest` select the matching executable.
+Check the profile before loading the model.
 
 ```bash
 jq -e '.profiles["full-v1"] == "full"' build/api-snapshot-worker/build.json >/dev/null \
@@ -80,7 +82,6 @@ jq -e '.profiles["full-v1"] == "full"' build/api-snapshot-worker/build.json >/de
 target/release/sidepull serve --gpu --snapshots --no-v1 \
   --snapshot-profile full-v1 \
   --model-path models/gemma-4-E4B-it-UD-Q4_K_XL.gguf \
-  --snapshot-worker build/api-snapshot-worker/build/unridden-snapshot-worker \
   --snapshot-manifest build/api-snapshot-worker/build.json \
   --snapshot-store-dir build/snapshots-e4b-full \
   --host 127.0.0.1 --port 8091

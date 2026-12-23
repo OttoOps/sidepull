@@ -265,7 +265,7 @@ fn write_fake_snapshot_worker_bundle_with_fault(
     let runtime_map = json!({"libfake.so": lib_sha});
     let runtime_bundle_sha = sha256_hex(serde_json::to_string(&runtime_map).unwrap());
 
-    let worker_path = build_dir.join("unridden-snapshot-worker");
+    let worker_path = build_dir.join("sidepull-snapshot-worker");
     support::install_fixture_worker(&worker_path);
     let worker_sha = support::fixture_worker_sha256();
 
@@ -287,7 +287,7 @@ fn write_fake_snapshot_worker_bundle_with_fault(
         "llama_revision": "b29c606e28a01b1bc8c1351026a0fa6e616bf6c4",
         "generated_tokens": 0,
         "callbacks_enabled": false,
-        "executable": "build/unridden-snapshot-worker",
+        "executable": "build/sidepull-snapshot-worker",
         "executable_sha256": worker_sha,
         "runtime_dir": "runtime",
         "runtime_sha256": runtime_map,

@@ -1,7 +1,7 @@
 //! Contrastive H18 steering directions and pure-Rust reference arithmetic.
 //!
 //! Faithful port of `unridden/api/snapshots/steering.py` and the worker's
-//! `unridden::apply_steering` in `unridden/api/native/worker-utils.h` (ADR 0011).
+//! `sidepull::apply_steering` in `unridden/api/native/worker-utils.h` (ADR 0011).
 //! The native snapshot worker applies `H18 += alpha * v` immediately before the
 //! upper blocks; this module provides the caller-side vector decoding,
 //! contrastive direction extraction, strict wire validation, and reference f32
@@ -401,7 +401,7 @@ pub fn make_steering(direction: &[f64], alpha: f64, scope: SteeringScope) -> Res
 
 /// Return a steered copy of `rows`; the input slice is never mutated.
 ///
-/// Mirrors `unridden::apply_steering` in `worker-utils.h`: `All` adds
+/// Mirrors `sidepull::apply_steering` in `worker-utils.h`: `All` adds
 /// `alpha * direction` to every row, `Last` to the final row only. Each
 /// element sum is rounded through IEEE-754 f32 matching the worker's residual
 /// buffers; any nonfinite input or overflow is refused.

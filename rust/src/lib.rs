@@ -40,6 +40,7 @@ pub mod tetris;
 pub mod upgrade;
 #[cfg(feature = "server")]
 pub mod validate;
+mod worker_names;
 
 pub use compiler::{GLIMMER_PROMPT_VERSION, PREPARED_VERSION, PROMPT_VERSION};
 pub use error::{Error, Result};

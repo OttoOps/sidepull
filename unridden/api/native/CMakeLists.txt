@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(unridden_worker LANGUAGES C CXX)
+project(sidepull_worker LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,87 +45,87 @@ endforeach()
 # backend exports DYLD_LIBRARY_PATH in place of LD_LIBRARY_PATH (ADR 0013).
 # ld64 has no DT_RPATH/DT_RUNPATH distinction, so there is no dtags flag.
 if(APPLE)
-    set(UNRIDDEN_BUNDLE_RPATH "@loader_path/../runtime")
+    set(SIDEPULL_BUNDLE_RPATH "@loader_path/../runtime")
 else()
-    set(UNRIDDEN_BUNDLE_RPATH "$ORIGIN/../runtime")
+    set(SIDEPULL_BUNDLE_RPATH "$ORIGIN/../runtime")
 endif()
-function(unridden_relocatable target)
+function(sidepull_relocatable target)
     set_target_properties(${target} PROPERTIES
-        INSTALL_RPATH "${UNRIDDEN_BUNDLE_RPATH}"
+        INSTALL_RPATH "${SIDEPULL_BUNDLE_RPATH}"
         BUILD_WITH_INSTALL_RPATH ON)
     if(NOT APPLE)
         target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
     endif()
 endfunction()
 
-add_executable(unridden-worker
+add_executable(sidepull-worker
     worker.cpp
     "${SHA256_ROOT}/sha256/sha256.c")
-target_include_directories(unridden-worker SYSTEM PRIVATE
+target_include_directories(sidepull-worker SYSTEM PRIVATE
     "${LLAMA_SOURCE}/include"
     "${LLAMA_SOURCE}/src"
     "${LLAMA_SOURCE}/ggml/include"
     "${LLAMA_SOURCE}/common"
     "${LLAMA_SOURCE}/vendor"
     "${SHA256_ROOT}")
-target_link_libraries(unridden-worker PRIVATE
+target_link_libraries(sidepull-worker PRIVATE
     ${LIB_llama-common} ${LIB_llama} ${LIB_ggml} ${LIB_ggml-base})
-target_compile_options(unridden-worker PRIVATE -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations)
-unridden_relocatable(unridden-worker)
+target_compile_options(sidepull-worker PRIVATE -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations)
+sidepull_relocatable(sidepull-worker)
 
 # Competitor benchmarks need arbitrary token sequences scored at arbitrary
 # readout positions on this exact runtime. That is not the worker's protocol,
 # so it is a second, separate binary that shares only the linked libraries and
 # the context configuration.
-add_executable(unridden-so1-probe so1_probe.cpp)
-target_include_directories(unridden-so1-probe SYSTEM PRIVATE
+add_executable(sidepull-so1-probe so1_probe.cpp)
+target_include_directories(sidepull-so1-probe SYSTEM PRIVATE
     "${LLAMA_SOURCE}/include"
     "${LLAMA_SOURCE}/ggml/include"
     "${LLAMA_SOURCE}/vendor")
-target_link_libraries(unridden-so1-probe PRIVATE ${LIB_llama} ${LIB_ggml} ${LIB_ggml-base})
-target_compile_options(unridden-so1-probe PRIVATE -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations)
-unridden_relocatable(unridden-so1-probe)
+target_link_libraries(sidepull-so1-probe PRIVATE ${LIB_llama} ${LIB_ggml} ${LIB_ggml-base})
+target_compile_options(sidepull-so1-probe PRIVATE -O3 -Wall -Wextra -Werror -Wno-deprecated-declarations)
+sidepull_relocatable(sidepull-so1-probe)
 
-add_executable(unridden-worker-utils-test worker-utils-test.cpp)
-target_compile_options(unridden-worker-utils-test PRIVATE -Wall -Wextra -Werror)
+add_executable(sidepull-worker-utils-test worker-utils-test.cpp)
+target_compile_options(sidepull-worker-utils-test PRIVATE -Wall -Wextra -Werror)
 
 enable_testing()
-add_test(NAME worker-utils COMMAND unridden-worker-utils-test)
+add_test(NAME worker-utils COMMAND sidepull-worker-utils-test)
 
-option(UNRIDDEN_CHECK_GLIMMER "Test the linked Muse Glimmer tokenizer" OFF)
-if(UNRIDDEN_CHECK_GLIMMER)
-    add_executable(unridden-glimmer-vocab-test glimmer-vocab-test.cpp)
-    target_include_directories(unridden-glimmer-vocab-test SYSTEM PRIVATE
+option(SIDEPULL_CHECK_GLIMMER "Test the linked Muse Glimmer tokenizer" "${UNRIDDEN_CHECK_GLIMMER}")
+if(SIDEPULL_CHECK_GLIMMER)
+    add_executable(sidepull-glimmer-vocab-test glimmer-vocab-test.cpp)
+    target_include_directories(sidepull-glimmer-vocab-test SYSTEM PRIVATE
         "${LLAMA_SOURCE}/include" "${LLAMA_SOURCE}/ggml/include"
         "${LLAMA_SOURCE}/common" "${LLAMA_SOURCE}/vendor")
-    target_link_libraries(unridden-glimmer-vocab-test PRIVATE
+    target_link_libraries(sidepull-glimmer-vocab-test PRIVATE
         ${LIB_llama-common} ${LIB_llama} ${LIB_ggml-base})
-    add_test(NAME glimmer-vocab COMMAND unridden-glimmer-vocab-test)
+    add_test(NAME glimmer-vocab COMMAND sidepull-glimmer-vocab-test)
 endif()
 
-file(READ "${LLAMA_SOURCE}/include/llama.h" UNRIDDEN_LLAMA_H)
-string(FIND "${UNRIDDEN_LLAMA_H}" "llama_load_mode_from_str" UNRIDDEN_LOAD_MODE_POS)
-if(NOT UNRIDDEN_LOAD_MODE_POS EQUAL -1)
-    target_compile_definitions(unridden-worker PRIVATE UNRIDDEN_HAS_LOAD_MODE=1)
+file(READ "${LLAMA_SOURCE}/include/llama.h" SIDEPULL_LLAMA_H)
+string(FIND "${SIDEPULL_LLAMA_H}" "llama_load_mode_from_str" SIDEPULL_LOAD_MODE_POS)
+if(NOT SIDEPULL_LOAD_MODE_POS EQUAL -1)
+    target_compile_definitions(sidepull-worker PRIVATE SIDEPULL_HAS_LOAD_MODE=1)
 endif()
 
 # The state-snapshot worker needs a base runtime built with
 # patches/gemma4-layer-range.patch; a stock base simply does not get it.
-string(FIND "${UNRIDDEN_LLAMA_H}" "UNRIDDEN PATCH: gemma4 layer range" UNRIDDEN_LAYER_RANGE)
-if(NOT UNRIDDEN_LAYER_RANGE EQUAL -1)
-    add_executable(unridden-snapshot-worker
+string(FIND "${SIDEPULL_LLAMA_H}" "UNRIDDEN PATCH: gemma4 layer range" SIDEPULL_LAYER_RANGE)
+if(NOT SIDEPULL_LAYER_RANGE EQUAL -1)
+    add_executable(sidepull-snapshot-worker
         snapshots/snapshot-worker.cpp
         "${SHA256_ROOT}/sha256/sha256.c")
-    target_include_directories(unridden-snapshot-worker PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_include_directories(unridden-snapshot-worker SYSTEM PRIVATE
+    target_include_directories(sidepull-snapshot-worker PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(sidepull-snapshot-worker SYSTEM PRIVATE
         "${LLAMA_SOURCE}/include"
         "${LLAMA_SOURCE}/src"
         "${LLAMA_SOURCE}/ggml/include"
         "${LLAMA_SOURCE}/common"
         "${LLAMA_SOURCE}/vendor"
         "${SHA256_ROOT}")
-    target_link_libraries(unridden-snapshot-worker PRIVATE
+    target_link_libraries(sidepull-snapshot-worker PRIVATE
         ${LIB_llama-common} ${LIB_llama} ${LIB_ggml} ${LIB_ggml-base})
-    target_compile_options(unridden-snapshot-worker PRIVATE -O3 -Wall -Wextra -Werror)
-    unridden_relocatable(unridden-snapshot-worker)
+    target_compile_options(sidepull-snapshot-worker PRIVATE -O3 -Wall -Wextra -Werror)
+    sidepull_relocatable(sidepull-snapshot-worker)
 endif()

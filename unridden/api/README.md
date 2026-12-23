@@ -39,7 +39,7 @@ target/release/sidepull worker build \
 ```
 
 The result is a bundle that names no path outside itself: the executable at
-`build/api-worker/build/unridden-worker`, a copy of the shared libraries at
+`build/api-worker/build/sidepull-worker`, a copy of the shared libraries at
 `build/api-worker/runtime/`, and `build/api-worker/build.json`, which records
 the worker source, executable, bundled sha256 helper, linked runtime, and
 llama.cpp revision hashes, with the executable and runtime directory relative
@@ -73,12 +73,13 @@ Run a loopback server with the CLI:
 
 ```bash
 target/release/sidepull serve \
-  --worker build/api-worker/build/unridden-worker \
   --manifest build/api-worker/build.json \
   --model-path models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
   --gpu --host 127.0.0.1 --port 8090
 ```
 
+The manifest selects the executable, including for
+[older bundles](../../docs/migration.md#worker-names-and-upgrades).
 `serve` binds a loopback port and runs in the foreground; put it behind a
 process supervisor before any standing use. Validation and batch work need no
 port at all: use the Rust crate or `run` below. With `--gpu` and the default
@@ -214,7 +215,6 @@ when the path does not already exist:
 ```bash
 target/release/sidepull run \
   --input requests.jsonl --output results.jsonl \
-  --worker build/api-worker/build/unridden-worker \
   --manifest build/api-worker/build.json \
   --model-path models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf \
   --gpu --diagnostics

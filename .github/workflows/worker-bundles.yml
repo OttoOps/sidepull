@@ -277,13 +277,20 @@ jobs:
             ./target/debug/sidepull worker "$subcommand" "$@"
             chmod -R a+rX build/api-worker
           ' _ "$subcommand" "${args[@]}"
+          worker="build/sidepull-${{ matrix.kind }}"
+          test -x "build/api-worker/$worker"
+          test ! -L "build/api-worker/$worker"
+          jq -e --arg worker "$worker" '.executable == $worker' build/api-worker/build.json
+          ./target/debug/sidepull bundle verify --directory build/api-worker
 
       - name: Pack the bundle
         id: pack
         if: inputs.tag
         shell: bash
         run: |
-          name="unridden-${{ matrix.kind }}-${{ steps.version.outputs.version }}-linux-x64-${{ matrix.flavor }}.tar.gz"
+          name="$(./target/debug/sidepull bundle info \
+            --version "${{ steps.version.outputs.version }}" \
+            --kind "${{ matrix.kind }}" --flavor "${{ matrix.flavor }}" | jq -er '.asset_name')"
           ./target/debug/sidepull bundle pack \
             --directory build/api-worker --output "dist/${name}"
           echo "name=${name}" >> "$GITHUB_OUTPUT"

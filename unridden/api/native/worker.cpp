@@ -151,6 +151,7 @@ settings parse_args(int argc, char ** argv) {
 
 void reject_incompatible_environment() {
     for (const auto * name : {
+             "SIDEPULL_GEMMA4_EXIT_LAYER",
              "UNRIDDEN_GEMMA4_EXIT_LAYER",
              "GGML_CUDA_DISABLE_FUSION",
              "GGML_CUDA_DISABLE_GRAPHS"}) {
@@ -160,8 +161,8 @@ void reject_incompatible_environment() {
     }
 }
 
-using unridden::render_prompt;
-using unridden::tokenize;
+using sidepull::render_prompt;
+using sidepull::tokenize;
 
 struct control_token_error : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -241,8 +242,8 @@ size_t shared_prefix_tokens(
     const size_t start = prepared.prompt.find(rubric_first ? content : content.substr(0, bytes));
     if (start == std::string::npos) return 0;
     const auto head = tokenize(vocab, prepared.prompt.substr(0, start + bytes));
-    if (rubric_first) return unridden::rubric_prefix_tokens(head, prepared.tokens);
-    return unridden::state_prefix_tokens(head, prepared.tokens, alignment);
+    if (rubric_first) return sidepull::rubric_prefix_tokens(head, prepared.tokens);
+    return sidepull::state_prefix_tokens(head, prepared.tokens, alignment);
 }
 
 prepared_question prepare_question(
@@ -286,14 +287,14 @@ prepared_question prepare_question(
     }
     prepared.prefix_tokens = shared_prefix_tokens(row, vocab, prepared, rubric_first, alignment);
     if (rubric_first && is_muse_glimmer &&
-            unridden::matches_answer_suffix(prepared.tokens, answer_suffix)) {
+            sidepull::matches_answer_suffix(prepared.tokens, answer_suffix)) {
         prepared.label_token_ids.assign(
             supported_token_ids.begin(), supported_token_ids.begin() + prepared.labels.size());
         return prepared;
     }
     for (size_t index = 0; index < prepared.labels.size(); ++index) {
         const auto extended = tokenize(vocab, prepared.prompt + prepared.labels.at(index));
-        const int token_id = unridden::single_suffix_token(prepared.tokens, extended);
+        const int token_id = sidepull::single_suffix_token(prepared.tokens, extended);
         if (token_id != supported_token_ids.at(index)) {
             throw std::runtime_error("Prompt-specific label token mapping changed");
         }
@@ -321,7 +322,7 @@ std::pair<std::vector<std::string>, std::vector<int>> validate_alphabet(
         const std::string label(1, candidate);
         try {
             const auto extended = tokenize(vocab, prompt + label);
-            const int token_id = unridden::single_suffix_token(prompt_tokens, extended);
+            const int token_id = sidepull::single_suffix_token(prompt_tokens, extended);
             if (std::find(token_ids.begin(), token_ids.end(), token_id) != token_ids.end()) {
                 break;
             }
@@ -369,7 +370,7 @@ json evaluate_question(
     // Reuse needs the cached tokens to equal this question's prefix exactly. A
     // longer or shorter match is recomputed, so the prefix is always prefilled
     // in the same chunks and the result does not depend on the siblings.
-    const bool reuse = unridden::exact_prefix(cached_prefix, question.tokens, prefix);
+    const bool reuse = sidepull::exact_prefix(cached_prefix, question.tokens, prefix);
     auto * memory = llama_get_memory(context);
     const bool use_seq_cp = reuse_mode == prefix_reuse_mode::copy_to_seq1;
     if (reuse) {
@@ -392,7 +393,7 @@ json evaluate_question(
     size_t processed = 0;
     const auto prefill_seq0 = [&](size_t begin, size_t end) {
         size_t offset = begin;
-        for (const size_t count : unridden::prefill_chunks(
+        for (const size_t count : sidepull::prefill_chunks(
                  end - begin, static_cast<size_t>(batch_size))) {
             auto batch = llama_batch_get_one(
                 const_cast<llama_token *>(question.tokens.data()) + offset,
@@ -407,7 +408,7 @@ json evaluate_question(
     const auto prefill_seq1 = [&](size_t begin, size_t end) {
         batch_holder holder(batch_size);
         size_t offset = begin;
-        for (const size_t count : unridden::prefill_chunks(
+        for (const size_t count : sidepull::prefill_chunks(
                  end - begin, static_cast<size_t>(batch_size))) {
             llama_batch & batch = holder.batch;
             batch.n_tokens = static_cast<int32_t>(count);
@@ -466,8 +467,8 @@ json evaluate_question(
     for (const int token_id : question.label_token_ids) {
         label_logits.push_back(vocabulary_logits.at(static_cast<size_t>(token_id)));
     }
-    (void) unridden::stable_softmax(label_logits);
-    const auto summary = unridden::summarize_vocabulary(
+    (void) sidepull::stable_softmax(label_logits);
+    const auto summary = sidepull::summarize_vocabulary(
         vocabulary_logits, question.label_token_ids);
     const size_t reused = reuse ? prefix : 0;
     if (processed + reused != question.tokens.size()) {
@@ -510,7 +511,7 @@ size_t batched_prefix_tokens(const std::vector<prepared_question> & questions, s
         while (common < limit && first.at(common) == other.at(common)) ++common;
         prefix = common;
     }
-    return unridden::prefill_boundary(prefix, alignment);
+    return sidepull::prefill_boundary(prefix, alignment);
 }
 
 // KV cells a batched request occupies. The cache is unified, so seq_cp only
@@ -545,7 +546,7 @@ json evaluate_batched(
         // Same chunking as the sequential path, so the prefix itself is
         // prefilled the same way a single-question request would prefill it.
         size_t offset = 0;
-        for (const size_t chunk : unridden::prefill_chunks(
+        for (const size_t chunk : sidepull::prefill_chunks(
                  prefix, static_cast<size_t>(batch_size))) {
             auto batch = llama_batch_get_one(
                 const_cast<llama_token *>(questions.front().tokens.data()) + offset,
@@ -630,8 +631,8 @@ json evaluate_batched(
         for (const int token_id : question.label_token_ids) {
             label_logits.push_back(vocabulary.at(static_cast<size_t>(token_id)));
         }
-        (void) unridden::stable_softmax(label_logits);
-        const auto summary = unridden::summarize_vocabulary(
+        (void) sidepull::stable_softmax(label_logits);
+        const auto summary = sidepull::summarize_vocabulary(
             vocabulary, question.label_token_ids);
         const size_t reused = index == 0 ? 0 : prefix;
         if (processed.at(index) + reused != question.tokens.size()) {
@@ -682,7 +683,7 @@ int main(int argc, char ** argv) {
             buft_overrides.push_back({"per_layer_token_embd", ggml_backend_dev_buffer_type(cpu_dev)});
             buft_overrides.push_back({nullptr, nullptr});
             model_params.tensor_buft_overrides = buft_overrides.data();
-#ifdef UNRIDDEN_HAS_LOAD_MODE
+#ifdef SIDEPULL_HAS_LOAD_MODE
             model_params.load_mode = LLAMA_LOAD_MODE_MMAP;
 #endif
         }
@@ -713,7 +714,7 @@ int main(int argc, char ** argv) {
         const char * extensions = std::getenv("SIDEPULL_WORKER_EXTENSIONS");
         const bool extended = extensions && std::string(extensions) == "1";
         const std::string prompt_version = extended && is_muse_glimmer
-            ? std::string("sidepull-glimmer-choice-") + unridden::GLIMMER_TEMPLATE_DATE + "-v1"
+            ? std::string("sidepull-glimmer-choice-") + sidepull::GLIMMER_TEMPLATE_DATE + "-v1"
             : PROMPT_VERSION;
         if (is_qwen4 && config.batched) {
             throw std::runtime_error("Batched mode is not supported for recurrent architecture qwen4exp");
@@ -782,7 +783,7 @@ int main(int argc, char ** argv) {
         };
         const bool supports_rubric = config.prepared_rubric && is_muse_glimmer && !config.batched;
         const auto answer_suffix = supports_rubric
-            ? unridden::verified_answer_suffix(vocab, ANSWER_PREFIX, labels, token_ids)
+            ? sidepull::verified_answer_suffix(vocab, ANSWER_PREFIX, labels, token_ids)
             : std::vector<llama_token>{};
         if (supports_rubric) hello["prepared_capability"] = "rubric-prefix-v1";
         if (extended && is_muse_glimmer) hello["prompt_version"] = prompt_version;
@@ -899,7 +900,7 @@ int main(int argc, char ** argv) {
                     results.push_back(evaluate_question(
                         context.get(), vocab, question, config.batch,
                         reuse_mode, cached_prefix));
-                    if (first_true && unridden::noul_true(
+                    if (first_true && sidepull::noul_true(
                             results.back().at("label_logits").get<std::vector<double>>())) break;
                 }
             }

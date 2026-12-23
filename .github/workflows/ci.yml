@@ -88,10 +88,10 @@ jobs:
         run: |
           mkdir -p build
           c++ -std=c++17 -Wall -Wextra -Werror -O2 \
-            -o build/unridden-worker-utils-test \
+            -o build/sidepull-worker-utils-test \
             unridden/api/native/worker-utils-test.cpp
       - name: Run worker-utils test
-        run: ./build/unridden-worker-utils-test
+        run: ./build/sidepull-worker-utils-test
 
   snapshot:
     name: Linux snapshot bundle
@@ -111,13 +111,21 @@ jobs:
             --base build/llama-split --output build/snapshot
           ./target/debug/sidepull bundle verify \
             --directory build/snapshot
+      - name: Check the standalone SO1 probe target
+        run: |
+          cmake -S unridden/api/native -B build/probe \
+            -DLLAMA_SOURCE="$PWD/build/llama-split/headers" \
+            -DLLAMA_BUILD="$PWD/build/llama-split/runtime"
+          cmake --build build/probe --target sidepull-so1-probe -j 4
+          test -x build/probe/sidepull-so1-probe
+          test ! -L build/probe/sidepull-so1-probe
       - name: Check library resolution outside the build tree
         run: |
           mv build/llama-split build/hidden-base
           mv build/snapshot "$RUNNER_TEMP/snapshot"
           unset LD_LIBRARY_PATH
           cd "$RUNNER_TEMP/snapshot"
-          ldd build/unridden-snapshot-worker | tee dependencies.txt
+          ldd build/sidepull-snapshot-worker | tee dependencies.txt
           if grep -q 'not found' dependencies.txt; then exit 1; fi
           for lib in llama llama-common ggml ggml-base ggml-cpu; do
             path=$(awk -v name="lib$lib.so." 'index($1, name) == 1 { print $3 }' dependencies.txt)
@@ -136,7 +144,8 @@ jobs:
       - name: Build the image around a stub bundle
         run: |
           mkdir -p dist "$RUNNER_TEMP/stub/build" "$RUNNER_TEMP/stub/runtime"
-          echo '{}' > "$RUNNER_TEMP/stub/build.json"
+          echo '{"executable":"build/sidepull-worker"}' > "$RUNNER_TEMP/stub/build.json"
+          cp /bin/false "$RUNNER_TEMP/stub/build/sidepull-worker"
           tar -C "$RUNNER_TEMP/stub" -czf dist/stub.tar.gz build.json build runtime
           docker build -f docker/Dockerfile \
             --build-arg BUNDLE=dist/stub.tar.gz -t sidepull:ci .
@@ -154,7 +163,7 @@ jobs:
             -t sidepull:ci-prebuilt .
           docker run --rm --user 65534:65534 --entrypoint /bin/sh sidepull:ci-prebuilt -ec '
             test -f build/api-worker/build.json
-            test -d build/api-worker/build
+            test -x build/api-worker/build/sidepull-worker
             test -d build/api-worker/runtime
             sidepull --version >/dev/null
             sidepull-server --version >/dev/null
@@ -178,6 +187,7 @@ jobs:
           docker run --rm sidepull:ci --model-path /models/custom.gguf --help | grep -q -- --model-path
           docker run --rm --user 65534:65534 --entrypoint /bin/sh -e WANT="$version" sidepull:ci -ec '
             test -f build/api-worker/build.json
+            test -x build/api-worker/build/sidepull-worker
             for f in \
               unridden/examples/hello.json \
               unridden/examples/api-v1-cases.json \
@@ -250,9 +260,9 @@ jobs:
         run: |
           mkdir -p build/citest
           c++ -std=c++17 -Wall -Wextra -Werror -O2 \
-            -o build/citest/unridden-worker-utils-test \
+            -o build/citest/sidepull-worker-utils-test \
             unridden/api/native/worker-utils-test.cpp
-          ./build/citest/unridden-worker-utils-test
+          ./build/citest/sidepull-worker-utils-test
       - uses: ./.github/actions/metal-bundle
         with:
           version: 0.0.0-ci

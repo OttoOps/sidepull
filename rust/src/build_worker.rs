@@ -32,11 +32,12 @@ pub const SHA256_HELPER_DIRECTORIES: [&str; 2] =
     ["vendor/hash/sha256", "examples/gguf-hash/deps/sha256"];
 
 pub const SNAPSHOT_PATCH_NAME: &str = "gemma4-layer-range.patch";
-pub const SNAPSHOT_BINARY_NAME: &str = "unridden-snapshot-worker";
+pub const WORKER_BINARY_NAME: &str = "sidepull-worker";
+pub const SNAPSHOT_BINARY_NAME: &str = "sidepull-snapshot-worker";
 pub const SNAPSHOT_EXECUTABLE_RELATIVE: &str = SNAPSHOT_WORKER_RELATIVE;
 pub const SNAPSHOT_PROFILE: &str = "split18-30-v1";
 pub const SNAPSHOT_FULL_PROFILE: &str = "full-v1";
-pub const SNAPSHOT_PROTOCOL: &str = "unridden-snapshot-v1";
+pub use crate::worker_names::SNAPSHOT_PROTOCOL;
 pub const BUILDER_SOURCE_KEY: &str = "build_worker.rs";
 
 const WORKER_SOURCE_FILES: [&str; 5] = [
@@ -329,8 +330,7 @@ pub fn default_source_dir() -> Result<PathBuf> {
         return Ok(resolve_path(&manifest_candidate)?);
     }
     Err(BuildError::invalid(
-        "could not locate native worker source directory (unridden/api/native); \
-         run from the repository root or pass --source",
+        "could not locate Sidepull worker sources. Run from the repository root or pass --source",
     ))
 }
 
@@ -412,7 +412,7 @@ pub fn build_from_source(
         "-DCMAKE_BUILD_TYPE=Release".to_owned(),
     ];
     if check_glimmer {
-        configure_args.push("-DUNRIDDEN_CHECK_GLIMMER=ON".to_owned());
+        configure_args.push("-DSIDEPULL_CHECK_GLIMMER=ON".to_owned());
     }
     if let Some(ref target) = deployment_target {
         configure_args.push(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={target}"));
@@ -449,7 +449,7 @@ pub fn build_from_source(
     if let Some(parent) = executable.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(cmake_dir.join("unridden-worker"), &executable)?;
+    fs::copy(cmake_dir.join(WORKER_BINARY_NAME), &executable)?;
     fs::remove_dir_all(&cmake_dir)?;
 
     let mut source_sha256 = Map::new();
@@ -559,7 +559,7 @@ pub fn build(
 }
 
 /// Build the state-snapshot worker from an explicit native source directory against a
-/// layer-range `base` runtime into `output`, mirroring `unridden/api/native/snapshots/build.py`.
+/// layer-range `base` runtime into `output`.
 pub fn build_snapshot_from_source(
     base: &Path,
     output: &Path,

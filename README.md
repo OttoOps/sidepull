@@ -57,7 +57,7 @@ for integrity checks.
   git clone https://github.com/OttoOps/sidepull.git
   cd sidepull
   cargo build --locked --release --features server,cli --bin sidepull
-  target/release/sidepull worker fetch --version 0.7.0 --output build/api-worker
+  target/release/sidepull worker fetch --output build/api-worker
 
   file=Muse-Glimmer-1.5-30B-NVFP4.gguf
   case "$file" in
@@ -304,7 +304,7 @@ the [whitepaper](docs/whitepaper.md) has the numbers.
 
 ## Gemma 4 setup
 
-For **Gemma 4 E4B**, use the 5.13 GB GGUF and the released v0.7.0 worker
+For **Gemma 4 E4B**, use the 5.13 GB GGUF and the matching release worker
 through the standalone Rust CLI (`sidepull`) - no Python or `uv` is needed.
 See the [matched model comparison](docs/results/gemma4-e4b-vs-26b-usecases.md)
 for the measured speed and accuracy tradeoff. These commands run from the
@@ -323,7 +323,7 @@ cargo build --locked --release --features server,cli --bin sidepull
 #    cuda13, cuda12 or cpu from your NVIDIA driver on Linux, and says which;
 #    --flavor overrides it. Checks SHA256SUMS and, when gh is installed, build
 #    provenance (--require-attestation requires both).
-target/release/sidepull worker fetch --version 0.7.0 --output build/api-worker
+target/release/sidepull worker fetch --output build/api-worker
 
 # 3. Download E4B into models/ (5.13 GB, Apache-2.0, not gated; you can also
 #    use the external third-party huggingface_hub CLI `hf download` if installed).
@@ -426,18 +426,17 @@ all of it loading the model; this is not an E4B timing claim.
 
 The container also defaults to **26B-A4B**. It carries the cuda13 worker and
 expects that GGUF mounted at `/models`, plus the NVIDIA container toolkit and
-a CUDA 13 driver. The first release with the new name will publish
-`ghcr.io/ottoops/sidepull`. For the existing v0.7.0 release, use the
-original image name.
+a CUDA 13 driver. Use the current Sidepull image or pin a release with
+`ghcr.io/ottoops/sidepull:<version>-cuda13` from v0.8.0 onward.
 
 ```bash
 docker run --gpus all -p 8090:8090 -v "$PWD/models:/models:ro" \
-  ghcr.io/ottoops/unridden:0.7.0-cuda13
+  ghcr.io/ottoops/sidepull:latest-cuda13
 ```
 
-The E4B commands override the model path. Both models use the default
-worker (`build/api-worker/build/unridden-worker`) and manifest
-(`build/api-worker/build.json`) defaults; the default model remains
+The E4B commands override the model path. Both models use the worker
+named by `build/api-worker/build.json`. New builds run
+`build/api-worker/build/sidepull-worker`. The default model remains
 `models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf`. Pass `--worker`, `--manifest`
 and `--model-path` to use another layout. `run` accepts one JSON object, a JSON
 array, or JSONL, and `--diagnostics` adds the per-question readout described
@@ -445,6 +444,11 @@ below. The request's `model` field stays `local-gemma-unridden-v1` on either
 GGUF; it names the API contract, not a model-selection switch.
 
 ## Worker verification
+
+The installer defaults to the CLI's release. Use `--version 0.7.0` to
+reproduce the historical Glimmer and Gemma setup. Older releases keep
+their original worker filenames and process names. See
+[upgrading a worker](docs/migration.md#worker-names-and-upgrades).
 
 Downloaded and locally built workers use the same integrity checks.
 Startup re-hashes
@@ -494,7 +498,7 @@ target/release/sidepull worker build \
 commit and records the library hashes in `build.json`. Both workers default
 to the official [llama.cpp v1.2.0 release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)
 at `7b923e60af99`. The old v0.6.0 bundles cannot read
-Glimmer's `inkling2` vocabulary. Fetch the v0.7.0 worker into a fresh
+Glimmer's `inkling2` vocabulary. Fetch a v0.7.0 or newer worker into a fresh
 directory or rebuild both stages above. Add `--check-glimmer` to `sidepull worker build` to test the
 linked tokenizer without weights on a machine with the runtime dependencies.
 
@@ -524,13 +528,18 @@ to start if any differ. It hashes the model too, and refuses a different model
 only when `--model-sha256` pins it or a loaded calibration table was fitted on
 another.
 
-Either route produces the same bundle, and it names no path outside itself:
+New builds and downloads use this relocatable layout.
 
 ```
 build/api-worker/build.json                the manifest, schema 2
-build/api-worker/build/unridden-worker    the executable
+build/api-worker/build/sidepull-worker     the executable
 build/api-worker/runtime/*.so*             the libraries it links and dlopens
 ```
+
+The equivalent snapshot executable is
+`build/api-snapshot-worker/build/sidepull-snapshot-worker`. The separate
+`sidepull-so1-probe` CMake target is a diagnostic tool. Worker bundles
+include only the worker named by their manifest.
 
 `target/release/sidepull bundle pack|unpack` (`pack --directory <dir> --output <archive>`
 and `unpack --archive <archive> --output <dir>`) moves one between machines,

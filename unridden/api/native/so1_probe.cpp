@@ -1,11 +1,11 @@
-// A logits server for competitor benchmarks, on unridden's own runtime.
+// A logits server for competitor benchmarks, on Sidepull's own runtime.
 //
 // The Open Alternative to Jev ("so1") backend contract asks for the score of
 // each label token at arbitrary readout positions of arbitrary token
 // sequences. Its shipped backends are transformers and vLLM, neither of which
-// can load the GGUF unridden is measured on. This helper closes that gap: it
+// can load the GGUF Sidepull is measured on. This helper closes that gap: it
 // loads the same file with the same llama_model_params and the same
-// llama_context_params worker.cpp uses, so a so1 run and a unridden run
+// llama_context_params worker.cpp uses, so a so1 run and a Sidepull run
 // differ only in the prompt bytes and the readout position, never in the
 // weights, the engine or the kernels.
 //
@@ -21,9 +21,9 @@
 //    "sequences":[{"ids":[I],"positions":[I]}]}
 //       -> {"type":"scores","id":S,"scores":[[[F]]],"readouts":[[O]],
 //           "prompt_tokens":[I],"decode_ms":[F],"total_ms":F}
-// Each readout object carries the same two facts unridden's own diagnostics
+// Each readout object carries the same two facts Sidepull's own diagnostics
 // carry at its readout position, `allowed_label_mass` and
-// `full_vocabulary_argmax`, so a competitor row can be read beside a unridden
+// `full_vocabulary_argmax`, so a competitor row can be read beside a Sidepull
 // row without inventing them.
 // A failed request answers {"type":"error","id":S,"error":S} and the helper
 // keeps serving, so one bad case is evidence rather than a lost run.
@@ -58,7 +58,7 @@ struct settings {
     // directory the caller names, not from a path compiled into the binary.
     std::string runtime_dir;
     // worker.cpp's sequential defaults. Only --context is expected to move,
-    // because a packed competitor prompt is longer than a unridden one.
+    // because a packed competitor prompt is longer than a Sidepull one.
     int context = 2048;
     int batch = 256;
     int ubatch = 256;
@@ -118,11 +118,12 @@ settings parse_args(int argc, char ** argv) {
     return result;
 }
 
-// worker.cpp refuses these three, because each one changes the kernels the
+// worker.cpp refuses these settings, because each one changes the kernels the
 // published measurements were taken with. The same refusal here keeps a so1
-// row comparable to a unridden row.
+// row comparable to a Sidepull row.
 void reject_incompatible_environment() {
     for (const auto * name : {
+             "SIDEPULL_GEMMA4_EXIT_LAYER",
              "UNRIDDEN_GEMMA4_EXIT_LAYER",
              "GGML_CUDA_DISABLE_FUSION",
              "GGML_CUDA_DISABLE_GRAPHS"}) {
@@ -244,7 +245,7 @@ json score_sequence(
     json rows = json::array();
     size_t offset = 0;
     size_t next_readout = 0;
-    for (const size_t count : unridden::prefill_chunks(
+    for (const size_t count : sidepull::prefill_chunks(
              sequence.ids.size(), static_cast<size_t>(batch_size))) {
         llama_batch & batch = holder.batch;
         batch.n_tokens = static_cast<int32_t>(count);
@@ -284,7 +285,7 @@ json score_sequence(
             }
             const std::vector<int> allowed(label_ids.begin(), label_ids.end());
             const auto summary =
-                unridden::summarize_vocabulary(vocabulary_logits, allowed);
+                sidepull::summarize_vocabulary(vocabulary_logits, allowed);
             readouts.push_back({
                 {"allowed_label_mass", summary.allowed_mass},
                 {"full_vocabulary_argmax", {

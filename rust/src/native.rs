@@ -1,4 +1,8 @@
-use crate::{CAPABILITY, error::*};
+use crate::{
+    CAPABILITY,
+    error::*,
+    worker_names::{SNAPSHOT_PROTOCOL, executable_kind, manifest_kind},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -145,6 +149,7 @@ fn verify(c: &NativeConfig, snapshot: Option<&str>) -> Result<Install> {
         return Err(config("invalid backend limits"));
     }
     if [
+        "SIDEPULL_GEMMA4_EXIT_LAYER",
         "UNRIDDEN_GEMMA4_EXIT_LAYER",
         "GGML_CUDA_DISABLE_FUSION",
         "GGML_CUDA_DISABLE_GRAPHS",
@@ -175,6 +180,19 @@ fn verify(c: &NativeConfig, snapshot: Option<&str>) -> Result<Install> {
         }
     };
     let worker = member("executable")?;
+    if m["schema_version"] == 2 {
+        let declared = m["executable"].as_str().ok_or_else(bad)?;
+        let resolved = worker.strip_prefix(root).ok().and_then(Path::to_str);
+        if let Some(kind) = executable_kind(declared).or_else(|| resolved.and_then(executable_kind))
+            && (resolved != Some(declared)
+                || manifest_kind(&m) != Some(kind)
+                || (kind == "snapshot-worker") != snapshot.is_some())
+        {
+            return Err(config(
+                "worker executable does not match the manifest path and kind",
+            ));
+        }
+    }
     let runtime = member("runtime_dir")?;
     let revision = m["llama_revision"]
         .as_str()
@@ -199,7 +217,7 @@ fn verify(c: &NativeConfig, snapshot: Option<&str>) -> Result<Install> {
             "full-v1" => "full",
             _ => return Err(bad()),
         };
-        if m["protocol"] != "unridden-snapshot-v1"
+        if m["protocol"] != SNAPSHOT_PROTOCOL
             || !(m["profiles"][profile] == mode
                 || (m["profiles"].is_null()
                     && m["profile"] == profile

@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace unridden {
+namespace sidepull {
 
 inline size_t prefill_boundary(size_t verified, size_t alignment) {
     if (alignment == 0) throw std::runtime_error("Invalid prefill alignment");
@@ -360,4 +360,6 @@ struct tuned_lens_model {
     }
 };
 
-}  // namespace unridden
+}  // namespace sidepull
+
+namespace unridden = sidepull;
