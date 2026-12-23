@@ -23,7 +23,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Standalone HTTP/UDS server (`sidepull-server`, `unridden-server`) & embedded gateway | Rust (`--features server`) | `rust/src/http.rs`, `gateway.rs`, `server.rs`, `main.rs`, `legacy.rs` | Baseline |
 | Native bundle tools (`pack`, `unpack`, `verify`) & worker fetch installer | Rust (merged via PR #88; `--features fetch`, `--features cli` -> `sidepull`) | `rust/src/bundle.rs`, `rust/src/fetch.rs`, `rust/src/cli.rs`, `rust/tests/bundle_fetch.rs` | [#80](https://github.com/OttoOps/sidepull/issues/80) (Phase 1) |
 | Operational CLI (`run`, `serve`), SemIf interchange, native v1/snapshot worker & base builders, page-cache eviction | Rust (merged via PR #89; `semif` in default crate, builders/cache behind `fetch`, `serve` behind `server,cli`) | `rust/src/semif.rs`, `build_worker.rs`, `build_base.rs`, `cache.rs`, `server.rs`, `cli.rs`, `rust/tests/cli_builder.rs` | [#81](https://github.com/OttoOps/sidepull/issues/81) (Phase 2) |
-| Standalone HTTP/UDS upstream gateway, sample systemd units & Inspan transition checks | Rust (merged via PR #90; behind `server`, `sidepull gateway` behind `server,cli`) | `rust/src/harness.rs`, `rust/src/cli.rs`, `rust/tests/harness.rs`, `scripts/unridden/systemd/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
+| Standalone HTTP/UDS upstream gateway, sample systemd units & Inspan transition checks | Rust (merged via PR #90; behind `server`, `sidepull gateway` behind `server,cli`) | `rust/src/harness.rs`, `rust/src/cli.rs`, `rust/tests/harness.rs`, `scripts/sidepull/systemd/` | [#82](https://github.com/OttoOps/sidepull/issues/82) (Phase 3) |
 | Offline calibration fitting, escalation gate & metrics (`fit-calibration`, `evaluate-gate`, `sidepull::gate`) | Rust (merged via PR #91; `gate` in default crate, CLI subcommands behind `cli`) | `rust/src/gate.rs`, `rust/src/calibration.rs`, `rust/src/cli.rs`, `rust/tests/gate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4a) |
 | Validation suites & parity runner (`validate_*`, `rust_parity`) | Rust (merged via PR #93; `#83` **closed** after independent verification on `0eb01ee`: 50/50 controls + 5,144/5,144 historical parity; `validate` behind `server`, `sidepull validate` behind `server,cli`) | `rust/src/validate.rs`, `rust/src/cli.rs`, `rust/tests/validate.rs` | [#83](https://github.com/OttoOps/sidepull/issues/83) (Phase 4b+4c, closed) |
 | Snapshot research library (Tuned Lens `tuned-lens-v1` & two-stage micro-deliberation) | Rust (merged via PR #94 (`500f8ae`) in default crate; served API keeps refusing unvalidated early readout / tuned-lens workers) | `rust/src/snapshots/lens.rs`, `rust/src/snapshots/deliberation.rs`, `rust/tests/snapshots_research.rs` | [#84](https://github.com/OttoOps/sidepull/issues/84) (Phase 5a) |
@@ -32,7 +32,7 @@ All Rust code enforces `#![forbid(unsafe_code)]`, Rust edition `2024`, and MSRV
 | Contract and regression test suites (Python-free Rust suite + full Python coverage audit) | Rust (Phase 6a merged via PR #105 (`536e9a2`); Phase 6b merged via PR #107 (`bffb942`); Phase 6c merged via PR #108 (`2b486a6`), closing `#85` with `/v2` snapshots suite, 422 field-precision fixes, store/serde guards, and full 509-case coverage map; 22 ADR 0020 `test_ai_review.py` tests stay in Python) | `rust/src/fake_worker.rs`, `rust/src/fixture_worker.rs`, `rust/tests/support/`, `rust/tests/fixtures/compare/`, `rust/tests/parity_server.rs`, `rust/tests/api_contracts.rs`, `rust/tests/snapshots_contracts.rs`, `rust/tests/*.rs`, `unridden/tests/` | [#85](https://github.com/OttoOps/sidepull/issues/85) (Phase 6a+6b+6c, closed) |
 | Phase 7a prerequisites (Rust builder provenance off `build.py`, `sidepull changelog-notes`, zero-`.py` Rust suite) | Rust (`build_worker.rs` compile-time provenance, `changelog` in default crate, `sidepull changelog-notes` behind `cli`; all 283+ Rust tests require zero `.py` files on disk) | `rust/src/build_worker.rs`, `rust/src/changelog.rs`, `rust/src/cli.rs`, `rust/tests/cli_builder.rs`, `rust/tests/changelog.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7a) |
 | Reversible Docker, CI & release cutover | Rust (Phase 7b complete: `docker/Dockerfile`, `.dockerignore`, `.github/actions/metal-bundle`, `.github/workflows/release.yml`, and non-Python jobs in `.github/workflows/ci.yml` switched to Rust; Python package, Python CI matrix, and Python parity step preserved until Phase 7c) | `docker/Dockerfile`, `.dockerignore`, `.github/workflows/`, `.github/actions/`, `rust/src/cli.rs`, `rust/src/server.rs` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7b) |
-| Final Python package & script retirement | Complete (Phase 7c: retired the 95 application Python paths including `pyproject.toml`, `uv.lock`, and both `py.typed` markers; archived at tag `v0.9.0`; ADR 0020 AI-review gate and its 22 `unittest` tests stay in Python) | `.github/workflows/ci.yml`, `docs/`, `scripts/unridden/systemd/`, `docs/adr/0021-retire-application-python.md` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7c) |
+| Final Python package & script retirement | Complete (Phase 7c: retired the 95 application Python paths including `pyproject.toml`, `uv.lock`, and both `py.typed` markers; archived at tag `v0.9.0`; ADR 0020 AI-review gate and its 22 `unittest` tests stay in Python) | `.github/workflows/ci.yml`, `docs/`, `scripts/sidepull/systemd/`, `docs/adr/0021-retire-application-python.md` | [#86](https://github.com/OttoOps/sidepull/issues/86) (Phase 7c) |
 
 ### Cargo feature gating
 
@@ -226,16 +226,19 @@ sidepull gateway \
 - Enforces strict JSON body bounds, `StrictModel` validation (rejecting extra fields, nonfinite floats, and chat-template control tokens), bounded FIFO admission queueing (`429 busy` retryable), upstream `429 busy` retries within `--backend-busy-timeout`, cookie-scoped automatic contexts (`unridden_context`, `HttpOnly; SameSite=Strict; Path=/v1`, plus `Secure` over HTTPS), up to 64 questions split across backend-limit batches with `output_tokens: 0`, LRU eviction protecting manual contexts, bounded cleanup debt, background sweeping, and SIGTERM/SIGINT graceful cleanup.
 - Exits with code `2` and `error: ...` on stderr on invalid configuration or bind failure.
 
-### Sample systemd units (`scripts/unridden/systemd/`)
+### Sample systemd units (`scripts/sidepull/systemd/`)
 
 The repository sample units invoke `%h/.cargo/bin/sidepull` while keeping live
 host units untouched until cutover (the legacy Python implementation was
 retired after tag `v0.9.0`):
 
-- `scripts/unridden/systemd/localai-unridden-gateway.service`: runs `%h/.cargo/bin/sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto`, preserving unit name, dependencies, `UMask=0077`, `NoNewPrivileges=true`, and restart policy.
-- `scripts/unridden/systemd/90-private-backend.conf`: drop-in override running `%h/.cargo/bin/sidepull serve --gpu --snapshots --no-v1 --uds %t/unridden-backend/api.sock`, preserving `RuntimeDirectory=unridden-backend`, `RuntimeDirectoryMode=0700`, and `UMask=0077` (when paired with the drop-in, pass `--backend-uds %t/unridden-backend/api.sock` to `sidepull gateway`).
+- `scripts/sidepull/systemd/localai-sidepull-gateway.service` runs the gateway on port 8092 and depends on `localai-sidepull-snapshots.service`.
+- `scripts/sidepull/systemd/90-private-backend.conf` moves the backend to a private socket. Pass `--backend-uds %t/sidepull-backend/api.sock` to the gateway when using that drop-in.
 
-Live host services under `~/.config/systemd/user/` are NOT modified automatically; operators install the compiled `--features server,cli` binary and cut over units explicitly.
+Existing installations can keep their service and socket names. The
+[deployment guide](gateway-deployment.md#sample-systemd-units) covers
+both sets of samples. Operators control the live units under
+`~/.config/systemd/user/`.
 
 ## Phase 4a CLI & Library: `sidepull::gate`, `fit-calibration`, and `evaluate-gate`
 
@@ -312,7 +315,7 @@ sidepull validate parity [--fixture | --allow-gpu --manifest PATH --model PATH] 
   [--binary PATH]
 ```
 
-- **GPU & worker safety guards**: `api-v1`, `api-failures`, and live `parity` require explicit `--allow-gpu` (exiting with code `2` when omitted), run preflight `systemctl --user list-units --state=running unridden-*.service` and `nvidia-smi --query-gpu=memory.free` checks, and route real worker stderr to `/tmp/llama-server.log` (copying newly written lines into `<out>/native-worker.log` and optional `--extra-log`).
+- **GPU & worker safety guards**: `api-v1`, `api-failures`, and live `parity` require explicit `--allow-gpu` (exiting with code `2` when omitted), run preflight `systemctl --user list-units --state=running '*sidepull-*.service' '*unridden-*.service'` and `nvidia-smi --query-gpu=memory.free` checks, and route real worker stderr to `/tmp/llama-server.log` (copying newly written lines into `<out>/native-worker.log` and optional `--extra-log`).
 - **Exit codes**: `0` when all checks pass, `1` when any validation assertion or check fails, and `2` on invalid flags, missing guards, out-of-range parameters (`--pairs` outside `1..=100`), or unreadable config/fixture paths.
 - **Offline tests (`rust/tests/validate.rs`)**: cover pure `/v1` audit/distribution/tolerance/diagnostics helpers, in-process `/v1` and failure-path scenarios against the pure-Rust CPU fixture worker, `/v2` validation on both `split18-30-v1` (30 blocks) and `full-v1` (42 blocks), `harness` (TCP and UDS) and `harness-automatic` end-to-end against real `harness_router`, parity comparison/prepared verification, and CLI help/exit-code smoke tests with zero GPU or network access.
 
@@ -425,7 +428,7 @@ sidepull research steer-guardrail \
 
 - **GPU & worker safety guards**: `qualify-snapshots` and `run-usecase-suites`
   require explicit `--allow-gpu` (exit code `2` when omitted), run preflight
-  `systemctl --user list-units --state=running unridden-*.service` and
+  `systemctl --user list-units --state=running '*sidepull-*.service' '*unridden-*.service'` and
   `nvidia-smi --query-gpu=memory.free` checks, and log native worker stderr to
   `/tmp/llama-server.log`; `steer-guardrail` supports `--dry-run` and refuses
   live GPU calls without `--allow-gpu` or when `/v2/models` omits `h18_steering`.
@@ -897,10 +900,11 @@ so every change remains reversible until Phase 7c:
     Updated `sign-macos` to codesign, notarize, Gatekeeper-assess, and
     quarantine-run both `sidepull-server` and `sidepull`, and documented release
     archive install paths plus the paired `--backend-uds` override in
-    `scripts/unridden/systemd/`.
+    `scripts/unridden/systemd/`. For new installations use
+    [the Sidepull samples](gateway-deployment.md#sample-systemd-units).
   - Dropped `setup-uv` and `uv sync --dev` from the `metal` release job (now
-    self-contained via Rust `./.github/actions/metal-bundle`). Note: this
-    repository has no separate `.github/workflows/worker-bundles.yml` file.
+    self-contained via Rust `./.github/actions/metal-bundle`). The Linux
+    workers now build in `.github/workflows/worker-bundles.yml`.
 - **Reversible deployment and harness docs (`docs/gateway-deployment.md`,
   `docs/context-harness.md`)**:
   - Updated [gateway-deployment.md](gateway-deployment.md) and
@@ -942,7 +946,7 @@ leaving legacy tag `v0.9.0` as the archived reference for application Python:
   intact.
 - **Active docs, templates, and sample systemd units updated**:
   No active instruction in `README.md`, `docs/`, `unridden/api/README.md`,
-  `.github/`, `NOTICE`, or `scripts/unridden/systemd/` requires application
+  `.github/`, `NOTICE`, or `scripts/sidepull/systemd/` requires application
   Python or a `.venv`. Historical results and research reports retain their
   original measurements intact while labeling legacy Python transcripts and
   linking tag `v0.9.0`.

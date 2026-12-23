@@ -406,12 +406,8 @@ pub fn latency_summary(values: &[f64]) -> Value {
 
 fn preflight_gpu_checks() -> Result<(), ValidateError> {
     let units = Command::new("systemctl")
-        .args([
-            "--user",
-            "list-units",
-            "--state=running",
-            "unridden-*.service",
-        ])
+        .args(["--user", "list-units", "--state=running"])
+        .args(crate::worker_names::SERVICE_PATTERNS)
         .output()
         .map_err(|err| ValidateError::config(format!("failed to run systemctl: {err}")))?;
     print!("{}", String::from_utf8_lossy(&units.stdout));
@@ -2413,7 +2409,7 @@ pub async fn run_api_v1_with_config(
         write_json(&opts.out.join("run.json"), &manifest)?;
 
         let server = InProcessServer::start(router(engine.clone()));
-        let client = HttpClient::in_process(server.clone(), "unridden-validation");
+        let client = HttpClient::in_process(server.clone(), "sidepull-validation");
 
         let inner: Result<Value, ValidateError> = async {
             let models = client.get("/v1/models").await?;
@@ -3732,7 +3728,7 @@ pub async fn run_api_failures_scenario(spec: &FailureScenarioSpec) -> Result<Val
             .map_err(|err| ValidateError::failed(format!("Engine::start failed: {err}")))?,
     );
     let server = InProcessServer::start(router(engine.clone()));
-    let client = HttpClient::in_process(server, "unridden-failures");
+    let client = HttpClient::in_process(server, "sidepull-failures");
 
     let mut record = json!({
         "scenario": spec.name,

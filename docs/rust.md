@@ -238,7 +238,9 @@ table. Refit whenever the model, worker bundle or prompt identity changes.
 Build once from the repository root. The server uses the same verified
 worker bundle as the library. It accepts schema 1 absolute and schema 2
 relocatable manifests. A supplied `--worker` must resolve to the manifest
-executable. The default log for native stderr is `/tmp/llama-server.log`.
+executable. New builds run `sidepull-worker` or `sidepull-snapshot-worker`.
+[Existing bundles](migration.md#worker-names-and-upgrades) run their original
+executables. The default log for native stderr is `/tmp/llama-server.log`.
 
 ```sh
 cargo build --locked --release --features server

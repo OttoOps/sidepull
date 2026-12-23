@@ -1,0 +1,19 @@
+[Unit]
+Description=Sidepull application gateway (local context and typed decision API)
+Requires=localai-sidepull-snapshots.service
+After=localai-sidepull-snapshots.service
+PartOf=localai-sidepull-snapshots.service
+StartLimitBurst=3
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/sidepull gateway --backend-url http://127.0.0.1:8091 --port 8092 --snapshot-policy auto
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -49,7 +49,7 @@ Unix socket (replacing `--backend-url` with the mutually exclusive
 sidepull gateway --backend-url http://127.0.0.1:8091 --port 8093
 
 # Paired with a Unix-socket backend (absolute path required):
-sidepull gateway --backend-uds /run/user/1000/unridden-backend/api.sock --port 8092 --snapshot-policy auto
+sidepull gateway --backend-uds /run/user/1000/sidepull-backend/api.sock --port 8092 --snapshot-policy auto
 ```
 
 **Working-directory behavior for relative paths:**
@@ -63,13 +63,12 @@ sidepull gateway --backend-uds /run/user/1000/unridden-backend/api.sock --port 8
   `--snapshot-store-dir build/snapshots`). When running `sidepull serve` outside
   a repository checkout (for example from an extracted release archive), pass
   explicit absolute paths to `--model-path`, `--snapshot-manifest`, and
-  `--snapshot-store-dir` (plus `--snapshot-worker` if outside the manifest
-  directory).
+  `--snapshot-store-dir`. The manifest selects the snapshot worker.
 
 Sample user systemd units live in
-`scripts/unridden/systemd/localai-unridden-gateway.service` and
-`scripts/unridden/systemd/90-private-backend.conf`; they are not installed
-automatically on a host. See [gateway-deployment.md](gateway-deployment.md)
+`scripts/sidepull/systemd/localai-sidepull-gateway.service` and
+`scripts/sidepull/systemd/90-private-backend.conf`. Installation is manual.
+See [gateway-deployment.md](gateway-deployment.md)
 before installing or starting user units.
 
 The Rust gateway exposes only `GET /health`, `GET /v1/models`,
@@ -353,27 +352,26 @@ contexts on exit).
 (`bench harness` also defaults `--guardrail-suite` to
 `unridden/examples/usecases/guardrail-policy-gates.json`, and
 `validate harness-automatic` defaults `--output` to
-`outputs/harness-check/automatic-live-check.json`). Invoking them from an
-extracted release archive directory outside a checkout without explicit fixture
-paths currently exits with code `2` (`cannot read unridden/examples/hello.json`).
-Until clean-install example packaging lands, either run from the repository
-root or pass explicit fixture and output paths:
+`outputs/harness-check/automatic-live-check.json`). Current server archives
+ship the fixtures at the same paths as the checkout. When running from
+another directory, point the commands to the extracted examples.
 
 ```bash
+examples=/path/to/sidepull/unridden/examples
 sidepull validate harness-automatic \
   --front http://127.0.0.1:8092 --backend http://127.0.0.1:8091 \
-  --hello /path/to/sidepull/unridden/examples/hello.json \
+  --hello "$examples/hello.json" \
   --output ./automatic-live-check.json
 
 sidepull validate harness \
   --front http://127.0.0.1:8092 --backend http://127.0.0.1:8091 \
-  --hello /path/to/sidepull/unridden/examples/hello.json \
+  --hello "$examples/hello.json" \
   --pairs 12 --output ./manual-latest.json
 
 sidepull bench harness \
   --front http://127.0.0.1:8092 --backend http://127.0.0.1:8091 \
-  --hello /path/to/sidepull/unridden/examples/hello.json \
-  --guardrail-suite /path/to/sidepull/unridden/examples/usecases/guardrail-policy-gates.json \
+  --hello "$examples/hello.json" \
+  --guardrail-suite "$examples/usecases/guardrail-policy-gates.json" \
   --mode automatic --output ./tcp-automatic-matched.json
 ```
 
