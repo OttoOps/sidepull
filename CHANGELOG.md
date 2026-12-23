@@ -11,6 +11,25 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/OttoOps/sidepull/compare/v0.10.3...v0.11.0) - 2026-12-23
+
+### Added
+
+- compare Glimmer across releases
+
+### Fixed
+
+- compare every repeat in upgrade records
+- address review round 1 findings
+
+### Other
+
+- clarify the upgrade comparison rules
+- explain the upgrade comparison
+- let fixture releases share one model
+- add Glimmer calibration refit steps
+- refuse stale Glimmer calibration tables
+
 ## [0.10.3](https://github.com/OttoOps/sidepull/compare/v0.10.2...v0.10.3) - 2026-12-22
 
 ### Fixed
