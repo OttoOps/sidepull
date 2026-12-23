@@ -556,7 +556,11 @@ fn create_worker_fixture() -> (TempDir, PathBuf, PathBuf, String) {
 #[cfg(unix)]
 #[test]
 fn sidepull_run_handles_single_array_jsonl_diagnostics_and_guards() {
-    let (dir, manifest, model, model_hash) = create_worker_fixture();
+    let (dir, manifest, model, _) = create_worker_fixture();
+    let trace = dir.path().join("trace.jsonl");
+    let settings = json!({"model_id": GEMMA, "echo_path": trace}).to_string();
+    fs::write(&model, &settings).unwrap();
+    let model_hash = sha256_bytes(settings.as_bytes());
     let req1 = json!({
         "state": "first",
         "questions": {
@@ -599,6 +603,7 @@ fn sidepull_run_handles_single_array_jsonl_diagnostics_and_guards() {
         "stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert!(out.stderr.is_empty() && out.stdout.is_empty());
     let lines: Vec<String> = fs::read_to_string(&single_out)
         .unwrap()
         .lines()
@@ -625,7 +630,14 @@ fn sidepull_run_handles_single_array_jsonl_diagnostics_and_guards() {
         .arg(&manifest)
         .arg("--model-path")
         .arg(&model)
-        .args(["--model-sha256", "", "--diagnostics", "--input"])
+        .args([
+            "--model-sha256",
+            "",
+            "--threads",
+            "5",
+            "--diagnostics",
+            "--input",
+        ])
         .arg(&array_in)
         .arg("--output")
         .arg(&array_out)
@@ -673,6 +685,14 @@ fn sidepull_run_handles_single_array_jsonl_diagnostics_and_guards() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(fs::read_to_string(&jsonl_out).unwrap().lines().count(), 2);
+    let threads: Vec<_> = fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "hello")
+        .map(|event| event["threads"].as_u64().unwrap())
+        .collect();
+    assert_eq!(threads, [2, 5, 2]);
 
     // 4. --probe without --diagnostics is refused BEFORE starting worker
     let bogus_manifest = dir.path().join("does-not-exist.json");
@@ -1224,6 +1244,10 @@ fn build_worker_validate_base_and_full_build_contracts() {
     assert_eq!(manifest["executable"], WORKER_RELATIVE);
     assert_eq!(manifest["runtime_dir"], RUNTIME_RELATIVE);
     assert_eq!(manifest["prepared_capability"], CAPABILITY);
+    assert_eq!(
+        manifest["runtime_config"]["threads"],
+        sidepull::NativeConfig::DEFAULT_THREADS
+    );
     assert_eq!(manifest["callbacks_enabled"], false);
     assert_eq!(manifest["generated_tokens"], 0);
     assert_eq!(manifest["execution_mode"], "full");
@@ -1580,7 +1604,7 @@ fn build_worker_snapshot_from_source_contracts() {
             "context": 2048,
             "batch": 256,
             "ubatch": 256,
-            "threads": 8,
+            "threads": sidepull::NativeConfig::DEFAULT_THREADS,
             "attention": "causal",
             "swa_full": true,
             "cuda_fusion": true,

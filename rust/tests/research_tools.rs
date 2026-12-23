@@ -2272,8 +2272,14 @@ async fn qualify_snapshots_refuses_without_allow_gpu() {
     let err = run_qualify_snapshots(&options).await.unwrap_err();
     assert_eq!(err.exit_code(), 2);
     assert!(err.to_string().contains("--allow-gpu"));
-    assert!(err.to_string().contains("sidepull-*.service"));
-    assert!(err.to_string().contains("unridden-*.service"));
+    for name in [
+        "sidepull",
+        "localai-sidepull",
+        "unridden",
+        "localai-unridden",
+    ] {
+        assert!(err.to_string().contains(&format!("'{name}-*.service'")));
+    }
 
     let bad_profile = QualifySnapshotsOptions {
         profile: "invalid-profile".to_owned(),
@@ -2331,8 +2337,10 @@ async fn qualify_snapshots_offline_protocol_split_and_full_42() {
             bundle: bundle.clone(),
             model: model.clone(),
             cases: repo_root().join("examples/api-v1-cases.json"),
+            threads: sidepull::NativeConfig::DEFAULT_THREADS,
             gpu: false,
-            allow_gpu: true,
+            allow_cpu: true,
+            allow_gpu: false,
             profile: profile.to_owned(),
             limit: 1,
             out: dir.path().join(format!("out-{profile}")),
@@ -2445,8 +2453,10 @@ async fn qualify_snapshots_hardened_handshake_evaluate_promote_and_disk_restore(
             bundle: bundle.clone(),
             model,
             cases: repo_root().join("examples/api-v1-cases.json"),
+            threads: sidepull::NativeConfig::DEFAULT_THREADS,
             gpu: false,
-            allow_gpu: true,
+            allow_cpu: true,
+            allow_gpu: false,
             profile: profile.to_owned(),
             limit: 1,
             out: dir.path().join(format!("out-{tag}")),
@@ -3083,14 +3093,13 @@ fn usecase_suite_validation_rejects_bad_suites() {
 }
 
 #[tokio::test]
-async fn usecase_suites_allow_gpu_guard_and_offline_cpu_worker_runner() {
+async fn usecase_suites_consent_and_offline_cpu_worker_runner() {
     let dir = tempdir().unwrap();
     let suites_dir = dir.path().join("suites");
     fs::create_dir(&suites_dir).unwrap();
     let suite_path = suites_dir.join("fixture.json");
     fs::write(&suite_path, sample_suite_doc().to_string()).unwrap();
 
-    // Missing --allow-gpu refused before creating output directory
     let out_blocked = dir.path().join("out-blocked");
     let blocked_opts = UseCaseSuitesOptions {
         suites: vec![suites_dir.clone()],

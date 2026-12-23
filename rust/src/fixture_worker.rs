@@ -98,10 +98,16 @@ fn run_bench_snapshot(args: &[String], cfg: &Value) -> Result<(), String> {
     let ubatch_size = arg_opt(args, "--ubatch")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(256);
-    let threads = arg_opt(args, "--threads")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(8);
+    let threads = required_u64(args, "--threads")?;
     let reference = has_flag(args, "--reference");
+    append_trace(
+        cfg["startup_trace"].as_str(),
+        &json!({
+            "threads": threads,
+            "gpu": has_flag(args, "--gpu"),
+            "cuda": std::env::var("CUDA_VISIBLE_DEVICES").ok()
+        }),
+    )?;
 
     let hello = json!({
         "type": "hello",

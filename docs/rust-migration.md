@@ -283,11 +283,19 @@ external crates) ports all six validation and parity drivers from
 oracle. The `sidepull validate` subcommand group is built into `--features
 server,cli` (leaving lean `--features cli` free of `axum` and `hyper`):
 
+Local model benchmarks and validations require exactly one of
+`--allow-cpu` or `--allow-gpu`. They print the model, device, inference
+thread count and planned work to stderr before hashing or loading the
+model. The default is two CPU inference threads per worker, including
+GPU runs. Override it with `--threads N`. Press Ctrl+C to stop a
+foreground run. Clients of a running service announce the requests
+they will send. The service controls the device and threads.
+
 ```sh
 # /v1 API conformance, isolation, contamination, fallback, overlap, and scaling
-# (in-process router, no port bound; requires explicit --allow-gpu)
+# (in-process router, no port bound)
 sidepull validate api-v1 \
-  --model PATH --worker PATH --manifest PATH --out DIR --allow-gpu \
+  --model PATH --worker PATH --manifest PATH --out DIR --allow-cpu [--threads N] \
   [--cases examples/api-v1-cases.json] [--extra-log PATH] \
   [--batched] [--batched-context 8192]
 
@@ -295,9 +303,9 @@ sidepull validate api-v1 \
 # covers both split18-30-v1 and full-v1 without hardcoding block 30)
 sidepull validate api-v2 [--url http://127.0.0.1:18090] [--uds PATH]
 
-# /v1 timeout (408) and worker SIGKILL (500 -> reaped + 529) checks (requires --allow-gpu)
+# /v1 timeout (408) and worker SIGKILL (500 -> reaped + 529) checks
 sidepull validate api-failures \
-  --model PATH --worker PATH --manifest PATH --out DIR --allow-gpu \
+  --model PATH --worker PATH --manifest PATH --out DIR --allow-cpu [--threads N] \
   [--extra-log PATH]
 
 # Explicit gateway lifecycle and paired HTTP/UDS hop timing
@@ -311,11 +319,18 @@ sidepull validate harness-automatic \
   [--backend-uds PATH] [--output outputs/harness-check/automatic-live-check.json] [--hello PATH]
 
 # Muse Glimmer ordinary + cold/warm/reversed prepared parity checks
-sidepull validate parity [--fixture | --allow-gpu --manifest PATH --model PATH] \
-  [--binary PATH]
+sidepull validate parity --fixture [--binary PATH]
+sidepull validate parity --allow-cpu --manifest PATH --model PATH \
+  [--binary PATH] [--threads N]
 ```
 
-- **GPU & worker safety guards**: `api-v1`, `api-failures`, and live `parity` require explicit `--allow-gpu` (exiting with code `2` when omitted), run preflight `systemctl --user list-units --state=running '*sidepull-*.service' '*unridden-*.service'` and `nvidia-smi --query-gpu=memory.free` checks, and route real worker stderr to `/tmp/llama-server.log` (copying newly written lines into `<out>/native-worker.log` and optional `--extra-log`).
+- GPU runs check both Sidepull and legacy services with `systemctl --user`
+  and free memory with
+  `nvidia-smi`. CPU runs skip those checks. Native worker stderr goes to
+  `/tmp/llama-server.log`. The API validators also copy new log lines into
+  `<out>/native-worker.log` and optional `--extra-log`.
+- See [upgrade comparison](upgrade-comparison.md) for `validate upgrade`
+  and the explicit eight-thread setting required for old parity binaries.
 - **Exit codes**: `0` when all checks pass, `1` when any validation assertion or check fails, and `2` on invalid flags, missing guards, out-of-range parameters (`--pairs` outside `1..=100`), or unreadable config/fixture paths.
 - **Offline tests (`rust/tests/validate.rs`)**: cover pure `/v1` audit/distribution/tolerance/diagnostics helpers, in-process `/v1` and failure-path scenarios against the pure-Rust CPU fixture worker, `/v2` validation on both `split18-30-v1` (30 blocks) and `full-v1` (42 blocks), `harness` (TCP and UDS) and `harness-automatic` end-to-end against real `harness_router`, parity comparison/prepared verification, and CLI help/exit-code smoke tests with zero GPU or network access.
 
@@ -366,7 +381,7 @@ with zero new external crates (`Cargo.lock` untouched) while keeping the Python
 scripts intact as the reference oracle:
 
 - **`sidepull::snapshots::steering`** (default crate): pure-Rust port of
-  `unridden/api/snapshots/steering.py` and `unridden::apply_steering` in
+  `unridden/api/snapshots/steering.py` and `sidepull::apply_steering` in
   `worker-utils.h`: `decode_rows`, `decode_rows_value`, `contrastive_direction`,
   `make_steering`, `apply_steering` (`all` vs `last` scope with IEEE-754 f32
   rounding and non-finite/overflow rejection), plus strict `SteeringVector`,
@@ -407,16 +422,15 @@ sidepull research train-tuned-lens \
   --output LENS.json [--model MODEL.gguf] [--summary-output SUMMARY.json]
 
 # Native snapshot worker qualification for split18-30-v1 (7 gates) and full-v1
-# (dynamic block discovery from handshake; requires --allow-gpu; lean --features cli)
+# (dynamic block discovery from handshake, lean --features cli)
 sidepull research qualify-snapshots \
-  --bundle build/api-snapshot-worker --model MODEL.gguf --allow-gpu \
-  [--gpu] [--profile split18-30-v1|full-v1] [--limit N] [--out outputs/snapshots]
+  --bundle build/api-snapshot-worker --model MODEL.gguf --allow-cpu \
+  [--threads N] [--profile split18-30-v1|full-v1] [--limit N] [--out outputs/snapshots]
 
-# Use-case suite runner and scorer (reuses Engine + gate metrics; requires --allow-gpu;
-# lean --features cli)
+# Use-case suite runner and scorer (lean --features cli)
 sidepull research run-usecase-suites \
   --suites examples/usecases --out outputs/usecase-suites --allow-gpu \
-  [--manifest build/api-worker/build.json] [--model-path MODEL.gguf] [--batched]
+  [--threads N] [--manifest build/api-worker/build.json] [--model-path MODEL.gguf] [--batched]
 
 # Contrastive H18 guardrail steering evaluation against a running /v2 server
 # (requires --features server,cli; supports --dry-run and requires --allow-gpu)
@@ -426,17 +440,15 @@ sidepull research steer-guardrail \
   [--out OUT.json] [--dry-run | --allow-gpu]
 ```
 
-- **GPU & worker safety guards**: `qualify-snapshots` and `run-usecase-suites`
-  require explicit `--allow-gpu` (exit code `2` when omitted), run preflight
-  `systemctl --user list-units --state=running '*sidepull-*.service' '*unridden-*.service'` and
-  `nvidia-smi --query-gpu=memory.free` checks, and log native worker stderr to
-  `/tmp/llama-server.log`; `steer-guardrail` supports `--dry-run` and refuses
+- `qualify-snapshots` and `run-usecase-suites` accept `--allow-cpu` or
+  `--allow-gpu`. The older `--gpu` switch still requires `--allow-gpu`.
+  `steer-guardrail` supports `--dry-run` and refuses
   live GPU calls without `--allow-gpu` or when `/v2/models` omits `h18_steering`.
 - **Offline tests (`rust/tests/research_tools.rs`)**: CPU-only, zero-network
   coverage for `snapshots::steering`, all three `compare` drivers (including
   Python parity), `train-tuned-lens` end-to-end against a synthetic GGUF fixture,
   `steer-guardrail` against a mock Axum `/v2` router (`--features server`),
-  `qualify-snapshots` pure gate tolerances and `--allow-gpu` guard,
+  `qualify-snapshots` pure gate tolerances and device consent,
   `run-usecase-suites` deterministic scoring/summary and offline CPU fixture
   execution, and CLI `--help` smoke checks across all new subcommands.
 
@@ -452,8 +464,8 @@ untouched):
 - **`sidepull::bench` & `sidepull bench`**:
   - `sidepull bench snapshots` (lean `--features cli`): faithful port of
     `scripts/unridden/bench_snapshots.py`. Reuses `research` snapshot worker and
-    context/decision prompt helpers, enforces `--allow-gpu` + GPU preflight
-    checks, discovers `final_block` and `split_block` dynamically from the
+    context/decision prompt helpers, requires explicit device consent,
+    discovers `final_block` and `split_block` dynamically from the
     worker handshake (no hardcoded block `30`; supports both `split18-30-v1` and
     `full-v1`), and computes **nearest-index percentiles with ties rounded to
     even** (`snapshot_percentile`), preserving historical parity with the Python
@@ -471,7 +483,7 @@ untouched):
     `snapshots::deliberation` and `research` suite loading/scoring across all 5
     arms (`single_pass`, `discrete_state_eval`, `discrete_context_instr`,
     `micro_rider_8`, `micro_rider_16`), supports `--dry-run` on CPU without
-    touching a model or GPU, enforces `--allow-gpu` + GPU preflight checks for
+    touching a model or GPU, requires `--allow-cpu` or `--allow-gpu` for
     live runs, and cleanly handles empty arms and cases where reversals exceed
     rescues (`net_gain_vs_single < 0`).
   - Pure offline summary helpers (`snapshot_percentile`, `snapshot_stats`,
@@ -480,10 +492,10 @@ untouched):
     default crate and are always callable without `server` or GPU.
 
 ```sh
-# Snapshot cost & restore benchmark (lean --features cli; requires --allow-gpu)
+# Snapshot cost & restore benchmark (lean --features cli)
 sidepull bench snapshots \
-  --bundle build/api-snapshot-worker --model MODEL.gguf --allow-gpu \
-  [--gpu] [--profile split18-30-v1|full-v1] [--repeats 20] \
+  --bundle build/api-snapshot-worker --model MODEL.gguf --allow-cpu \
+  [--threads N] [--profile split18-30-v1|full-v1] [--repeats 20] \
   [--prefix-tokens 128 512 1024 1800] [--out outputs/snapshots]
 
 # Paired gateway-vs-direct benchmark (requires --features server,cli)
@@ -496,7 +508,7 @@ sidepull bench harness \
 sidepull bench micro-deliberation \
   [--suites SUITE ...] [--manifest build/api-snapshot-worker/build.json] \
   [--model MODEL.gguf] [--profile full-v1|split18-30-v1] \
-  [--out REPORT.json] [--dry-run | --allow-gpu]
+  [--out REPORT.json] [--threads N] [--dry-run | --allow-cpu | --allow-gpu]
 ```
 
 - **`sidepull::tetris` & `sidepull play-tetris`**:
@@ -571,6 +583,11 @@ with zero new external crates:
   (`llama_cpp_logits_at_so1_readout_position_v1`), charges packed sequence
   input tokens once per case, and emits `run.json`, `observations.jsonl`,
   `summary.json`, and `so1-extras.json`.
+
+Launching the native SO1 probe requires `--allow-cpu` or `--allow-gpu`
+(also spelled `--gpu`). It defaults to two CPU inference threads and
+accepts `--threads N`. The probe prints its preflight on stderr and
+keeps stdout for JSONL. Importing saved responses needs no device flag.
 
 ```sh
 # Kev benchmark: --dry-run or offline replay in lean `--features cli`;

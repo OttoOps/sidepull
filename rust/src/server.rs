@@ -78,7 +78,7 @@ pub struct ServerArgs {
     pub batch: usize,
     #[arg(long, default_value_t = 256)]
     pub ubatch: usize,
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = NativeConfig::DEFAULT_THREADS)]
     pub threads: usize,
     #[arg(long)]
     pub batched: bool,
@@ -197,6 +197,13 @@ mod tests {
     struct TestCli {
         #[command(flatten)]
         server: ServerArgs,
+    }
+
+    #[test]
+    fn server_inherits_the_native_thread_budget_unless_overridden() {
+        let parse = |args: &[&str]| TestCli::try_parse_from(args).unwrap().server.threads;
+        assert_eq!(parse(&["sidepull-server"]), NativeConfig::default().threads);
+        assert_eq!(parse(&["sidepull-server", "--threads", "5"]), 5);
     }
 
     #[test]

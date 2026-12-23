@@ -3,12 +3,22 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace sidepull {
+
+constexpr int DEFAULT_THREADS = 2;
+
+inline void configure_cuda_visibility(bool gpu) {
+    if (!gpu && setenv("CUDA_VISIBLE_DEVICES", "", 1) != 0) {
+        throw std::runtime_error("Cannot disable CUDA for CPU inference");
+    }
+}
 
 inline size_t prefill_boundary(size_t verified, size_t alignment) {
     if (alignment == 0) throw std::runtime_error("Invalid prefill alignment");
@@ -45,6 +55,64 @@ bool exact_prefix(
         size_t prefix) {
     return prefix > 0 && prefix < prompt.size() && cached.size() == prefix &&
         std::equal(cached.begin(), cached.end(), prompt.begin());
+}
+
+struct probe_settings {
+    std::string model_path;
+    std::string runtime_dir;
+    int context = 2048;
+    int batch = 256;
+    int ubatch = 256;
+    int threads = DEFAULT_THREADS;
+    bool gpu = false;
+};
+
+inline int probe_positive(const std::string & text, const std::string & name) {
+    size_t consumed = 0;
+    const int value = std::stoi(text, &consumed);
+    if (consumed != text.size() || value <= 0) {
+        throw std::runtime_error(name + " must be a positive integer");
+    }
+    return value;
+}
+
+inline probe_settings parse_probe_args(int argc, const char * const * argv) {
+    probe_settings result;
+    bool allow_cpu = false;
+    bool allow_gpu = false;
+    for (int index = 1; index < argc; ++index) {
+        const std::string flag = argv[index];
+        if (flag == "--allow-cpu") {
+            allow_cpu = true;
+        } else if (flag == "--allow-gpu" || flag == "--gpu") {
+            allow_gpu = true;
+        } else if (index + 1 >= argc) {
+            throw std::runtime_error("Unknown or incomplete argument: " + flag);
+        } else if (flag == "--model") {
+            result.model_path = argv[++index];
+        } else if (flag == "--runtime-dir") {
+            result.runtime_dir = argv[++index];
+        } else if (flag == "--context") {
+            result.context = probe_positive(argv[++index], "context");
+        } else if (flag == "--batch") {
+            result.batch = probe_positive(argv[++index], "batch");
+        } else if (flag == "--ubatch") {
+            result.ubatch = probe_positive(argv[++index], "ubatch");
+        } else if (flag == "--threads") {
+            result.threads = probe_positive(argv[++index], "threads");
+        } else {
+            throw std::runtime_error("Unknown argument: " + flag);
+        }
+    }
+    if (allow_cpu == allow_gpu) {
+        throw std::runtime_error(
+            "The SO1 benchmark loads a real model. Choose exactly one of "
+            "--allow-cpu or --allow-gpu (--gpu). Set CPU inference threads with --threads N.");
+    }
+    if (result.model_path.empty()) throw std::runtime_error("--model is required");
+    if (result.runtime_dir.empty()) throw std::runtime_error("--runtime-dir is required");
+    result.gpu = allow_gpu;
+    return result;
 }
 
 struct vocabulary_summary {

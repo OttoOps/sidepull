@@ -61,7 +61,7 @@ pub const CANONICAL_WORKER_LOG: &str = "/tmp/llama-server.log";
 /// from qualification gate failures (exit 1).
 #[derive(Debug)]
 pub enum ResearchError {
-    /// Invalid CLI arguments, missing `--allow-gpu`, malformed fixture, or I/O error (exit 2).
+    /// Invalid CLI arguments, missing consent, malformed fixture, or I/O error (exit 2).
     Config(String),
     /// A qualification release gate failed (exit 1).
     Failed(String),
@@ -291,6 +291,56 @@ pub(crate) fn utc_timestamp_compact() -> String {
     format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}")
 }
 
+pub(crate) fn check_benchmark_threads(threads: usize) -> Result<()> {
+    if !(1..=i32::MAX as usize).contains(&threads) {
+        return Err(ResearchError::config(
+            "--threads must be a positive 32-bit integer",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn gpu_consent_hint(reason: &str) -> String {
+    let patterns = crate::worker_names::SERVICE_PATTERNS.join("' '");
+    format!(
+        "{reason}. Before passing --allow-gpu, check `systemctl --user list-units --state=running '{patterns}'` and `nvidia-smi --query-gpu=memory.free --format=csv`."
+    )
+}
+
+pub(crate) fn benchmark_preflight(
+    command: &str,
+    model: &Path,
+    threads: usize,
+    allow_cpu: bool,
+    allow_gpu: bool,
+    plan: impl fmt::Display,
+) -> Result<()> {
+    if allow_cpu == allow_gpu {
+        return Err(ResearchError::config(format!(
+            "{command} runs a real model benchmark and can sustain high CPU usage. Choose exactly one of --allow-cpu or --allow-gpu. Use --threads N to set inference threads (default {}).",
+            NativeConfig::DEFAULT_THREADS
+        )));
+    }
+    check_benchmark_threads(threads)?;
+    let device = if allow_gpu { "GPU" } else { "CPU" };
+    let unit = if threads == 1 { "thread" } else { "threads" };
+    eprintln!(
+        "{command} benchmark | {device} | {threads} CPU inference {unit} | model {}\n{plan}. This can take a long time. Press Ctrl+C to stop.",
+        model.display()
+    );
+    if allow_gpu {
+        preflight_gpu_checks()?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn service_preflight(command: &str, plan: impl fmt::Display) {
+    eprintln!(
+        "{command} | live model service | {plan}\nThe service controls CPU/GPU use and inference threads. Press Ctrl+C to stop sending requests."
+    );
+}
+
 /// Run standard GPU preflight checks before starting a real GPU worker.
 pub fn preflight_gpu_checks() -> Result<()> {
     let units = Command::new("systemctl")
@@ -298,7 +348,7 @@ pub fn preflight_gpu_checks() -> Result<()> {
         .args(crate::worker_names::SERVICE_PATTERNS)
         .output()
         .map_err(|err| ResearchError::config(format!("failed to run systemctl: {err}")))?;
-    print!("{}", String::from_utf8_lossy(&units.stdout));
+    eprint!("{}", String::from_utf8_lossy(&units.stdout));
     if !units.status.success() {
         return Err(ResearchError::config(format!(
             "systemctl preflight check failed: {}",
@@ -309,7 +359,7 @@ pub fn preflight_gpu_checks() -> Result<()> {
         .args(["--query-gpu=memory.free", "--format=csv"])
         .output()
         .map_err(|err| ResearchError::config(format!("failed to run nvidia-smi: {err}")))?;
-    print!("{}", String::from_utf8_lossy(&smi.stdout));
+    eprint!("{}", String::from_utf8_lossy(&smi.stdout));
     if !smi.status.success() {
         return Err(ResearchError::config(format!(
             "nvidia-smi preflight check failed: {}",
@@ -1318,19 +1368,21 @@ pub async fn run_steer_guardrail(options: &SteerGuardrailOptions) -> Result<Opti
     for &alpha in &options.alphas {
         variants.push(format_alpha_variant(alpha));
     }
-    println!(
+    let plan = format!(
         "plan: extract on {extract_len} cases, evaluate {eval_len} cases x variants {variants:?}, scope={}",
         options.scope
     );
     if options.dry_run {
+        println!("{plan}");
         println!("dry run: no network or GPU use");
         return Ok(None);
     }
     if !options.allow_gpu {
-        return Err(ResearchError::config(
-            "refused: this drives the shared GPU via the running service. Check `systemctl --user list-unit-files '*sidepull-*.service' '*unridden-*.service'` and `nvidia-smi memory.used` first, then pass --allow-gpu.",
-        ));
+        return Err(ResearchError::config(gpu_consent_hint(
+            "This command uses the GPU through the running service",
+        )));
     }
+    service_preflight("research steer-guardrail", plan);
     let timeout = std::time::Duration::from_secs_f64(options.timeout_secs);
     let client = HttpClient::from_origin(&options.url, options.uds.as_deref(), timeout)?;
     let report = run_steer_guardrail_client(&client, &cases, options).await?;
@@ -1653,7 +1705,9 @@ pub struct QualifySnapshotsOptions {
     pub bundle: PathBuf,
     pub model: PathBuf,
     pub cases: PathBuf,
+    pub threads: usize,
     pub gpu: bool,
+    pub allow_cpu: bool,
     pub allow_gpu: bool,
     pub profile: String,
     pub limit: usize,
@@ -1666,7 +1720,9 @@ impl Default for QualifySnapshotsOptions {
             bundle: PathBuf::from("build/api-snapshot-worker"),
             model: PathBuf::from("models/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"),
             cases: PathBuf::from("examples/api-v1-cases.json"),
+            threads: NativeConfig::DEFAULT_THREADS,
             gpu: false,
+            allow_cpu: false,
             allow_gpu: false,
             profile: SPLIT_PROFILE.to_owned(),
             limit: 0,
@@ -1860,6 +1916,7 @@ impl SnapshotWorkerClient {
         model: &Path,
         profile: &str,
         gpu: bool,
+        threads: usize,
         reference: bool,
         log_path: PathBuf,
     ) -> Result<Self> {
@@ -1877,10 +1934,7 @@ impl SnapshotWorkerClient {
             manifest: bundle.join("build.json"),
             model: model.to_path_buf(),
             gpu,
-            context_size: 2048,
-            batch_size: 256,
-            ubatch_size: 256,
-            threads: 8,
+            threads,
             log: log_path,
             ..NativeConfig::default()
         };
@@ -2396,7 +2450,7 @@ struct PersistedCase {
     expected: Vec<Vec<f64>>,
 }
 
-/// Core qualification driver usable with either a real GPU worker or a CPU fixture worker.
+/// Qualify a caller-selected worker using two sequential model loads.
 pub async fn run_qualify_snapshots_inner(
     options: &QualifySnapshotsOptions,
     use_gpu: bool,
@@ -2452,6 +2506,7 @@ pub async fn run_qualify_snapshots_inner(
             &model,
             &options.profile,
             use_gpu,
+            options.threads,
             !full,
             log_path.clone(),
         )
@@ -2871,6 +2926,7 @@ pub async fn run_qualify_snapshots_inner(
             &model,
             &options.profile,
             use_gpu,
+            options.threads,
             false,
             log_path,
         )
@@ -2966,7 +3022,7 @@ pub async fn run_qualify_snapshots_inner(
     }))
 }
 
-/// Entry point for `sidepull research qualify-snapshots` with `--allow-gpu` guard and GPU preflight.
+/// Entry point for `sidepull research qualify-snapshots`.
 pub async fn run_qualify_snapshots(options: &QualifySnapshotsOptions) -> Result<Value> {
     if options.profile != SPLIT_PROFILE && options.profile != FULL_PROFILE {
         return Err(ResearchError::config(format!(
@@ -2974,15 +3030,33 @@ pub async fn run_qualify_snapshots(options: &QualifySnapshotsOptions) -> Result<
             options.profile, SPLIT_PROFILE, FULL_PROFILE
         )));
     }
-    if !options.allow_gpu {
-        return Err(ResearchError::config(
-            "refused: qualify-snapshots drives the shared GPU. Check `systemctl --user list-units --state=running '*sidepull-*.service' '*unridden-*.service'` and `nvidia-smi --query-gpu=memory.free` first, then pass --allow-gpu.",
-        ));
+    if options.gpu && !options.allow_gpu {
+        return Err(ResearchError::config(gpu_consent_hint(
+            "--gpu requires --allow-gpu",
+        )));
     }
-    preflight_gpu_checks()?;
-    let use_gpu = options.gpu || options.allow_gpu;
-    let result =
-        run_qualify_snapshots_inner(options, use_gpu, PathBuf::from(CANONICAL_WORKER_LOG)).await?;
+    benchmark_preflight(
+        "research qualify-snapshots",
+        &options.model,
+        options.threads,
+        options.allow_cpu,
+        options.allow_gpu,
+        format_args!(
+            "Qualify {} and restore in a fresh worker (two model loads, {} plus the long case)",
+            options.profile,
+            match options.limit {
+                0 => "all cases".into(),
+                1 => "one case".into(),
+                limit => format!("up to {limit} cases"),
+            }
+        ),
+    )?;
+    let result = run_qualify_snapshots_inner(
+        options,
+        options.allow_gpu,
+        PathBuf::from(CANONICAL_WORKER_LOG),
+    )
+    .await?;
     fs::create_dir_all(&options.out)?;
     let report_path = options
         .out
@@ -4107,7 +4181,9 @@ pub struct UseCaseSuitesOptions {
     pub batched: bool,
     pub batched_context: usize,
     pub extra_log: Option<PathBuf>,
+    pub threads: usize,
     pub gpu: bool,
+    pub allow_cpu: bool,
     pub allow_gpu: bool,
 }
 
@@ -4126,7 +4202,9 @@ impl Default for UseCaseSuitesOptions {
             batched: false,
             batched_context: defaults.batched_context,
             extra_log: None,
+            threads: NativeConfig::DEFAULT_THREADS,
             gpu: false,
+            allow_cpu: false,
             allow_gpu: false,
         }
     }
@@ -4449,23 +4527,33 @@ pub async fn run_usecase_suites_with_config(
     outcome
 }
 
-/// Entry point for `sidepull research run-usecase-suites` with `--allow-gpu` guard and GPU preflight.
+/// Entry point for `sidepull research run-usecase-suites`.
 pub async fn run_usecase_suites(options: &UseCaseSuitesOptions) -> Result<Value> {
-    if !options.allow_gpu {
-        return Err(ResearchError::config("Explicit --allow-gpu is required"));
+    if options.gpu && !options.allow_gpu {
+        return Err(ResearchError::config(gpu_consent_hint(
+            "--gpu requires --allow-gpu",
+        )));
     }
     if options.suites.is_empty() {
         return Err(ResearchError::config(
             "at least one --suites path is required",
         ));
     }
-    preflight_gpu_checks()?;
+    benchmark_preflight(
+        "research run-usecase-suites",
+        &options.model_path,
+        options.threads,
+        options.allow_cpu,
+        options.allow_gpu,
+        "Run and score all cases in the selected suites once",
+    )?;
     let config = NativeConfig {
         manifest: options.manifest.clone(),
         worker: options.worker.clone(),
         model: options.model_path.clone(),
         shard: options.shard.clone(),
-        gpu: options.gpu || options.allow_gpu,
+        gpu: options.allow_gpu,
+        threads: options.threads,
         batch_size: options.batch_size,
         ubatch_size: options.batch_size,
         share_prefix: !options.no_share_prefix,

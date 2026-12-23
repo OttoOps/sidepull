@@ -15,12 +15,48 @@ struct Input {
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let mut device = None;
+    let mut threads = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--supports-threads" if device.is_none() && threads.is_none() && args.len() == 0 => {
+                println!("--threads");
+                return Ok(());
+            }
+            "--allow-cpu" | "--allow-gpu" if device.is_none() => {
+                device = Some(arg == "--allow-gpu");
+            }
+            "--threads" if threads.is_none() => {
+                let n = args
+                    .next()
+                    .ok_or("missing --threads value")?
+                    .parse::<i32>()?;
+                if n <= 0 {
+                    return Err("--threads must be positive".into());
+                }
+                threads = Some(n as usize);
+            }
+            _ => return Err(format!("unexpected or conflicting argument {arg}").into()),
+        }
+    }
+    let gpu = device.ok_or("parity requires --allow-cpu or --allow-gpu")?;
+    let threads = threads.unwrap_or(NativeConfig::DEFAULT_THREADS);
     let input: Input = serde_json::from_reader(io::stdin().lock())?;
+    let unit = if threads == 1 { "thread" } else { "threads" };
+    eprintln!(
+        "parity benchmark | {} | {threads} CPU inference {unit} | model {}\nOrdinary requests = {}, prepared states = {} (cold, warm and reversed). Press Ctrl+C to stop.",
+        if gpu { "GPU" } else { "CPU" },
+        input.model.display(),
+        input.requests.len(),
+        input.states.len()
+    );
     let engine = Engine::start(NativeConfig {
         manifest: input.manifest,
         model: input.model,
         model_sha256: Some(input.model_sha256),
-        gpu: std::env::args().nth(1).as_deref() == Some("--allow-gpu"),
+        gpu,
+        threads,
         ..Default::default()
     })
     .await?;

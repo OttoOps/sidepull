@@ -47,7 +47,7 @@ struct settings {
     int context = 2048;
     int batch = 256;
     int ubatch = 256;
-    int threads = 8;
+    int threads = sidepull::DEFAULT_THREADS;
     int max_questions = 32;
     bool gpu = false;
     bool prepared_rubric = false;
@@ -666,6 +666,7 @@ int main(int argc, char ** argv) {
     try {
         const settings config = parse_args(argc, argv);
         reject_incompatible_environment();
+        sidepull::configure_cuda_visibility(config.gpu);
         ggml_backend_load_all_from_path(config.runtime_dir.c_str());
         if (config.gpu && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
             throw std::runtime_error("GPU opt-in requested but no GPU backend is available");
