@@ -121,8 +121,10 @@ class GateTest(unittest.TestCase):
             "This PR improves handling of HTTP 429 Too Many Requests",
             "## Pull request overview\n\nUsage limits are now configurable.",
             "Rate limit exceeded errors now trigger retries.",
-            "The quota limit message now reads "
-            "'Copilot was unable to review this pull request'.",
+            (
+                "The quota limit message now reads "
+                "'Copilot was unable to review this pull request'."
+            ),
         ):
             with self.subTest(body=body):
                 self.reviews = [dict(review(COPILOT, "COMMENTED"), body=body)]
@@ -134,11 +136,15 @@ class GateTest(unittest.TestCase):
             "Usage limit reached",
             "Rate limit exceeded.",
             "429 Too Many Requests",
-            f"{prefix} because the requester has insufficient remaining quota."
-            "\n\nSee billing help.",
+            (
+                f"{prefix} because the requester has insufficient remaining quota."
+                "\n\nSee billing help."
+            ),
             "Copilot couldn't review this pull request due to insufficient quota.",
-            f"{prefix} because the user who requested the review "
-            "has reached their quota limit.",
+            (
+                f"{prefix} because the user who requested the review "
+                "has reached their quota limit."
+            ),
             "GitHub Copilot couldn’t review any files because you exceeded your quota.",
         ):
             with self.subTest(body=body):
@@ -153,10 +159,14 @@ class GateTest(unittest.TestCase):
         self.pr["body"] = LINE
         for body in (
             "Copilot was unable to review this pull request due to a temporary error.",
-            "Copilot encountered an error and was unable to review this pull request. "
-            "You can try again.",
-            "Copilot wasn't able to review this pull request because it exceeds "
-            "the maximum number of files (300).",
+            (
+                "Copilot encountered an error and was unable to review this pull request. "
+                "You can try again."
+            ),
+            (
+                "Copilot wasn't able to review this pull request because it exceeds "
+                "the maximum number of files (300)."
+            ),
             "Copilot wasn’t able to review any files.",
             "Copilot could not review any files. See the usage limit documentation.",
             "Copilot could not review this pull request. See the usage limit guide.",
