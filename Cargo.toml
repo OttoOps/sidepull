@@ -112,6 +112,11 @@ path = "rust/tests/parity_server.rs"
 required-features = ["server"]
 
 [[test]]
+name = "upgrade"
+path = "rust/tests/upgrade.rs"
+required-features = ["server"]
+
+[[test]]
 name = "api_contracts"
 path = "rust/tests/api_contracts.rs"
 required-features = ["server"]
