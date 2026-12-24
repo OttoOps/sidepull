@@ -5,7 +5,7 @@ pub const PROMPT_VERSION: &str = "unridden-gemma-choice-v1";
 pub const GLIMMER_PROMPT_VERSION: &str = "sidepull-glimmer-choice-2026-12-21-v1";
 pub const PREPARED_VERSION: &str = "unridden-rubric-first-v1";
 const SYSTEM: &str = "Use the supplied state to answer one finite decision question. Select exactly one listed label. Do not explain or produce other text.";
-const REPLY: &str = "\n\nReply with one option label only.";
+pub(crate) const REPLY: &str = "\n\nReply with one option label only.";
 pub const ANSWER: &str = "Answer:\n";
 
 pub(crate) fn fields<'a>(

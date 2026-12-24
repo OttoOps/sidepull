@@ -175,6 +175,29 @@ prefix. This embedded API requires sequential, shared-prefix Glimmer,
 without shards or calibration. The server, batch CLI and snapshot routes
 keep their existing behavior. See [ADR 0031](adr/0031-prepared-adapter.md).
 
+### Verify an adapted replay against frozen prompts
+
+Use [the frozen choice reader](adr/0035-frozen-choice-layout.md) when an adapter depends on formatting after the raw note. Prepare a trusted `ChoiceLayout` and one `FrozenPrompt` per case with an independent renderer before collection. Protect that manifest and the case-to-state mapping locally. A real worker run still requires [a plan and consent](adr/0029-inference-threads-and-benchmark-consent.md).
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoiceLayout, FrozenPrompt};
+
+let layout: ChoiceLayout = serde_json::from_slice(&layout_bytes)?;
+let expected: FrozenPrompt = serde_json::from_slice(&case_bytes)?;
+let reader = layout.prepare(&engine, "offline-study", question)?;
+let row = reader.capture(&raw_note, &expected).await?;
+let score = trial.compare(&row.readout)?;
+reader.invalidate().await?;
+```
+
+The layout carries `source`, ordered `label_token_ids` and `state_suffix`. For plain states use the empty string. A reminder starts with two newlines. Hash the exact compact UTF-8 JSON array below with SHA-256, using literal Unicode and no extra whitespace or final newline. `ChoiceLayout::sha256` implements that encoding. Freeze its result with each independently rendered case.
+
+```text
+["sidepull-frozen-choice-v1",model_sha256,runtime_sha256,adapter_sha256,rubric_sha256,prompt_version,renderer_version,keys,label_token_ids,"\n",state_suffix,"\n\nReply with one option label only.","Answer:\n"]
+```
+
+Set `layout_sha256` to that fingerprint. Hash the raw state bytes into `state_sha256`. Hash the full rendered prompt including the model template and answer prefix into `prompt_sha256`. Set `prompt_tokens` to the full input length including any beginning-of-sequence token. Keep leading and trailing whitespace. Pass the undecorated state to `capture`, which adds the suffix once and requests a single diagnostic. A mismatch returns an error. Keep `row.layout_sha256` with the readout when collecting multiple layouts. The returned record omits states and per-case hashes. Logits and keys may still be sensitive.
+
 ### Compare a display rule on cached adapted choices
 
 Capture the compact readout with the engine and the live adapted handle that made the decision. Do this before invalidation. The engine checks the handle generation. Capture checks the model, runtime and exact token mapping against the engine profile. Pair the diagnostic with its actual request at collection time. Keep the readout private.

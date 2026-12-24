@@ -1,3 +1,5 @@
+mod layout;
+pub use layout::{ChoiceLayout, FrozenPrompt, PreparedChoice, VerifiedChoice};
 mod panel;
 mod rate;
 pub use panel::{
@@ -28,6 +30,30 @@ pub struct ChoiceSource {
 }
 
 impl ChoiceSource {
+    fn prepared(engine: &Engine, handle: &PreparedDecision) -> Result<Self, GateError> {
+        let invalid = || GateError::invalid("expected a valid adapted choice handle");
+        engine.validate(handle).map_err(|_| invalid())?;
+        if handle.question.kind != "choice" {
+            return Err(invalid());
+        }
+        let adapter = handle.adapter_sha256().ok_or_else(invalid)?;
+        Ok(Self {
+            model_sha256: engine.profile()["model_sha256"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .into(),
+            runtime_sha256: engine.profile()["runtime_sha256"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .into(),
+            prompt_version: PREPARED_VERSION.into(),
+            renderer_version: engine.prompt_version().into(),
+            adapter_sha256: adapter.into(),
+            rubric_sha256: handle.rubric_sha256(),
+            keys: handle.question.keys.clone(),
+        })
+    }
+
     fn validate(&self) -> Result<(), GateError> {
         let keys = &self.keys;
         if ![
@@ -89,16 +115,14 @@ impl ChoiceReadout {
         diagnostic: &Value,
     ) -> Result<Self, GateError> {
         let invalid = || GateError::invalid("expected an adapted prepared choice diagnostic");
-        let adapter = handle.adapter_sha256().ok_or_else(invalid)?;
+        let source = ChoiceSource::prepared(engine, handle)?;
         let tokens = diagnostic["token_mapping"]
             .as_object()
             .ok_or_else(invalid)?;
         let profile = engine.profile();
-        engine.validate(handle).map_err(|_| invalid())?;
         let labels = &handle.question.labels;
-        if handle.question.kind != "choice"
-            || diagnostic["model_sha256"] != profile["model_sha256"]
-            || diagnostic["runtime_sha256"] != profile["runtime_sha256"]
+        if diagnostic["model_sha256"] != source.model_sha256
+            || diagnostic["runtime_sha256"] != source.runtime_sha256
             || diagnostic["execution_mode"] != "full"
             || tokens.len() != labels.len()
             || !labels.iter().enumerate().all(|(i, label)| {
@@ -109,7 +133,7 @@ impl ChoiceReadout {
                     .is_some_and(|id| profile["label_token_ids"][i] == id)
             })
             || diagnostic["prompt_version"] != PREPARED_VERSION
-            || diagnostic["adapter_sha256"] != adapter
+            || diagnostic["adapter_sha256"] != source.adapter_sha256
             || diagnostic["generated_tokens"] != 0
             || diagnostic["callbacks_enabled"] != false
             || diagnostic["conditional_score_semantics"]
@@ -118,21 +142,6 @@ impl ChoiceReadout {
         {
             return Err(invalid());
         }
-        let source = ChoiceSource {
-            model_sha256: diagnostic["model_sha256"]
-                .as_str()
-                .ok_or_else(invalid)?
-                .into(),
-            runtime_sha256: diagnostic["runtime_sha256"]
-                .as_str()
-                .ok_or_else(invalid)?
-                .into(),
-            prompt_version: PREPARED_VERSION.into(),
-            renderer_version: engine.prompt_version().into(),
-            adapter_sha256: adapter.into(),
-            rubric_sha256: handle.rubric_sha256(),
-            keys: handle.question.keys.clone(),
-        };
         let logits = diagnostic["raw_label_logits"]
             .as_array()
             .ok_or_else(invalid)?
