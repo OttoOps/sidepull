@@ -1,4 +1,4 @@
-use super::{ChoiceReadout, ChoiceSource, GateError, is_sha256_hex};
+use super::{ChoiceReadout, ChoiceSource, FrozenExcerpt, GateError, RankedExcerpt, is_sha256_hex};
 use crate::{
     Engine, Error, Options, PreparedDecision, Result,
     compiler::{ANSWER, REPLY, clean},
@@ -46,7 +46,7 @@ fn mismatch() -> Error {
     )
 }
 
-fn valid_text(text: &str) -> bool {
+pub(super) fn valid_text(text: &str) -> bool {
     !text.trim().is_empty()
         && clean(text).is_ok()
         && !["<|", "|>", "<image>", "<video>", "\0", REPLY.trim()]
@@ -154,6 +154,22 @@ impl PreparedChoice<'_> {
             layout_sha256: self.layout_sha256.clone(),
             readout,
         })
+    }
+
+    pub async fn capture_excerpt(
+        &self,
+        flat: &str,
+        plan: &RankedExcerpt,
+        expected: &FrozenExcerpt,
+    ) -> Result<VerifiedChoice> {
+        if flat.len() > self.engine.config.max_request_bytes
+            || (!self.suffix.is_empty() && flat.trim() == self.suffix.trim())
+            || plan.sha256(flat).map_err(|_| mismatch())? != expected.projection_sha256
+        {
+            return Err(mismatch());
+        }
+        let state = plan.render(flat).map_err(|_| mismatch())?;
+        self.capture(&state, &expected.prompt).await
     }
 
     pub async fn invalidate(&self) -> Result<()> {

@@ -1,3 +1,5 @@
+mod excerpt;
+pub use excerpt::{FrozenExcerpt, RankedExcerpt};
 mod layout;
 pub use layout::{ChoiceLayout, FrozenPrompt, PreparedChoice, VerifiedChoice};
 mod panel;

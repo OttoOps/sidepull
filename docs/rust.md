@@ -198,6 +198,25 @@ The layout carries `source`, ordered `label_token_ids` and `state_suffix`. For p
 
 Set `layout_sha256` to that fingerprint. Hash the raw state bytes into `state_sha256`. Hash the full rendered prompt including the model template and answer prefix into `prompt_sha256`. Set `prompt_tokens` to the full input length including any beginning-of-sequence token. Keep leading and trailing whitespace. Pass the undecorated state to `capture`, which adds the suffix once and requests a single diagnostic. A mismatch returns an error. Keep `row.layout_sha256` with the readout when collecting multiple layouts. The returned record omits states and per-case hashes. Logits and keys may still be sensitive.
 
+### Replay one bounded excerpt
+
+When the caller has the full, already redacted note, [ranked excerpts](adr/0036-ranked-excerpts.md) let the same reader verify what a character budget kept and discarded. Prepare a single flat line with one ASCII space between pieces. Include at most 128 pieces. Each entry in `ends` is an exclusive UTF-8 **byte** offset before a separating space, except the last, which equals the byte length. `priority` lists each zero-based piece index once, highest first. `limit_chars` counts Unicode scalar values, including gap markers. Bind the ranking code, settings and any learned parameters into `selector_sha256`.
+
+```rust,ignore
+use sidepull::research::choice_replay::{RankedExcerpt, FrozenExcerpt};
+let plan: RankedExcerpt = serde_json::from_slice(&recipe_bytes)?;
+let expected: FrozenExcerpt = serde_json::from_slice(&manifest_bytes)?;
+let result = reader.capture_excerpt(&flat_note, &plan, &expected).await?;
+```
+
+Freeze `projection_sha256` from this compact JSON array using the encoding above. The nested `prompt` is a `FrozenPrompt` for the selected text. Prepare both independently of the worker output.
+
+```text
+["sidepull-ranked-excerpt-v1",sha256_of_flat_source,selector_sha256,limit_chars,ends,priority,"..."]
+```
+
+The renderer tries each piece once in priority order. It keeps a piece if the total after insertion fits, with retained text in original order and one `...` for each consecutive gap. It rejects invalid boundaries, repeated or missing indices, hidden control tokens and budgets that admit no piece. A changed omitted word invalidates the projection even when the final state is identical. Use `plan.render(&flat_note)` for fixture checks. No text is redacted by this function.
+
 ### Compare a display rule on cached adapted choices
 
 Capture the compact readout with the engine and the live adapted handle that made the decision. Do this before invalidation. The engine checks the handle generation. Capture checks the model, runtime and exact token mapping against the engine profile. Pair the diagnostic with its actual request at collection time. Keep the readout private.
