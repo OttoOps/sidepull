@@ -11,6 +11,8 @@
 //! `--features cli` stays clean. HTTP-backed `steer_guardrail` is gated behind
 //! `#[cfg(feature = "server")]` and reuses `crate::validate::HttpClient`.
 
+pub mod choice_replay;
+
 use crate::{
     Engine, NativeConfig, Options,
     compiler::{ANSWER, Question, render},

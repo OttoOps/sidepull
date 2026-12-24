@@ -1,4 +1,5 @@
 #![cfg(unix)]
+mod choice_replay;
 mod evidence;
 mod support;
 

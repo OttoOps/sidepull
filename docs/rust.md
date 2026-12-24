@@ -175,6 +175,24 @@ prefix. This embedded API requires sequential, shared-prefix Glimmer,
 without shards or calibration. The server, batch CLI and snapshot routes
 keep their existing behavior. See [ADR 0031](adr/0031-prepared-adapter.md).
 
+### Compare a display rule on cached adapted choices
+
+For a prepared choice made with diagnostics enabled, save the compact readout with its own handle. The record contains ordered option keys, raw logits and source pins. Keep it private. For the responding handle, the rubric and key order come from the handle and the execution pins come from the diagnostic. Pair them at collection time.
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoiceReadout, ChoiceTrial};
+
+let saved = ChoiceReadout::capture(&handle, &response["diagnostics"][id])?;
+let private_record = serde_json::to_vec(&saved)?;
+let readout: ChoiceReadout = serde_json::from_slice(&private_record)?;
+let trial: ChoiceTrial = serde_json::from_slice(&trial_bytes)?;
+let scores = trial.compare(&readout)?;
+```
+
+The trial must carry its own expected `source`. Pin the model, runtime, adapter, exact rubric, prepared prompt version and ordered keys when fitting the trial. Reject a different source. The alternative uses `softmax(logit_scale * logits + offsets)` in key order. Both comparisons use the same `minimum_probability` and `minimum_margin`, inclusive. Winning `abstain_key` or missing either threshold yields `displayed: None`. A caller can compare the two displayed choices to its references without a worker.
+
+This research helper has no persistence, serving or routing side effects. [ADR 0032](adr/0032-offline-prepared-choice-replay.md) describes the limits of offline replay.
+
 ## Refit calibration for a new prompt identity
 
 A calibration table binds to `model_sha256`, `runtime_sha256` and
