@@ -10,6 +10,7 @@ extern "C" {
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -36,6 +37,10 @@ constexpr const char * ANSWER_PREFIX = "Answer:\n";
 constexpr const char * LABEL_CANDIDATES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 struct settings {
+    std::string adapter_path;
+    std::string adapter_sha256;
+    std::string rubric_sha256;
+    int adapter_labels = 0;
     std::string model_path;
     std::string shard_path;
     std::string model_sha256;
@@ -87,7 +92,8 @@ settings parse_args(int argc, char ** argv) {
     const std::set<std::string> valued{
         "--model", "--shard", "--model-sha256", "--runtime-sha256", "--runtime-dir",
         "--context", "--batch", "--ubatch", "--threads", "--max-questions",
-        "--batched-context",
+        "--batched-context", "--prepared-adapter", "--adapter-sha256",
+        "--adapter-rubric-sha256", "--adapter-labels",
     };
     for (int index = 1; index < argc; ++index) {
         const std::string key(argv[index]);
@@ -146,6 +152,25 @@ settings parse_args(int argc, char ** argv) {
             throw std::runtime_error("batched-context is below the context size");
         }
     }
+    const auto parts = values.count("--prepared-adapter") + values.count("--adapter-sha256") +
+        values.count("--adapter-rubric-sha256") + values.count("--adapter-labels");
+    if (parts != 0) {
+        if (parts != 4 || !prepared_rubric || batched || !result.shard_path.empty()) {
+            throw std::runtime_error("Expected a pinned adapter on a sequential prepared worker");
+        }
+        result.adapter_path = values.at("--prepared-adapter");
+        result.adapter_sha256 = values.at("--adapter-sha256");
+        result.rubric_sha256 = values.at("--adapter-rubric-sha256");
+        result.adapter_labels = parse_positive(values.at("--adapter-labels"), "adapter-labels");
+        if (result.adapter_path.empty() || !sidepull::is_sha256(result.adapter_sha256) ||
+                !sidepull::is_sha256(result.rubric_sha256) ||
+                result.adapter_labels < 2 || result.adapter_labels > 26) {
+            throw std::runtime_error("Invalid prepared adapter");
+        }
+#ifndef SIDEPULL_HAS_LORA_FILE
+        throw std::runtime_error("Runtime lacks verified adapter loading");
+#endif
+    }
     return result;
 }
 
@@ -195,18 +220,58 @@ void require_single_bos(
     }
 }
 
-std::string sha256_hex(const std::string & value) {
-    unsigned char digest[SHA256_DIGEST_SIZE];
-    sha256_hash(
-        digest,
-        reinterpret_cast<const unsigned char *>(value.data()),
-        value.size());
+std::string digest_hex(const unsigned char (&digest)[SHA256_DIGEST_SIZE]) {
     std::ostringstream stream;
     stream << std::hex << std::setfill('0');
     for (const unsigned char byte : digest) {
         stream << std::setw(2) << static_cast<unsigned int>(byte);
     }
     return stream.str();
+}
+
+std::string sha256_hex(const std::string & value) {
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    sha256_hash(digest, reinterpret_cast<const unsigned char *>(value.data()), value.size());
+    return digest_hex(digest);
+}
+
+#ifdef SIDEPULL_HAS_LORA_FILE
+llama_adapter_lora * load_adapter(llama_model * model, const settings & config) {
+    std::unique_ptr<FILE, int (*)(FILE *)> file(
+        std::fopen(config.adapter_path.c_str(), "rb"), std::fclose);
+    if (!file) throw std::runtime_error("Cannot open prepared adapter");
+    sha256_t hash;
+    sha256_init(&hash);
+    unsigned char buffer[65536];
+    while (const auto n = std::fread(buffer, 1, sizeof(buffer), file.get())) {
+        sha256_update(&hash, buffer, n);
+    }
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    sha256_final(&hash, digest);
+    if (std::ferror(file.get()) || digest_hex(digest) != config.adapter_sha256 ||
+            std::fseek(file.get(), 0, SEEK_SET) != 0) {
+        throw std::runtime_error("Prepared adapter verification failed");
+    }
+    auto * adapter = llama_adapter_lora_init_from_file_ptr(model, file.get());
+    if (!adapter) throw std::runtime_error("Cannot load prepared adapter");
+    return adapter;
+}
+#endif
+
+void validate_adapter_row(const json & row, const settings & config) {
+    const auto & messages = row.at("messages");
+    if (row.size() != 6 || !messages.is_array() || messages.size() != 1 || messages.at(0).size() != 2 ||
+            messages.at(0).at("role") != "user" ||
+            row.at("labels").size() != static_cast<size_t>(config.adapter_labels) ||
+            !row.at("shared_prefix_bytes").is_number_unsigned()) {
+        throw std::runtime_error("Invalid prepared adapter input");
+    }
+    const auto & content = messages.at(0).at("content").get_ref<const std::string &>();
+    const auto bytes = row.at("shared_prefix_bytes").get<size_t>();
+    if (!sidepull::matches_rubric_message(content, bytes) ||
+            sha256_hex(content.substr(0, bytes)) != config.rubric_sha256) {
+        throw std::runtime_error("Unexpected prepared adapter rubric");
+    }
 }
 
 bool read_bounded_line(std::istream & stream, std::string & line, size_t limit) {
@@ -790,6 +855,21 @@ int main(int argc, char ** argv) {
         if (extended && is_muse_glimmer) hello["prompt_version"] = prompt_version;
         const bool supports_first_true = extended && !config.batched;
         if (supports_first_true) hello["first_true"] = true;
+        llama_adapter_lora * adapter = nullptr;
+        bool attached = false;
+#ifdef SIDEPULL_HAS_LORA_FILE
+        if (!config.adapter_path.empty()) {
+            if (!supports_rubric || !extended || static_cast<size_t>(config.adapter_labels) > labels.size()) {
+                throw std::runtime_error("Prepared adapter requires Glimmer and matching labels");
+            }
+            adapter = load_adapter(model.get(), config);
+            hello["prepared_adapter"] = {
+                {"sha256", config.adapter_sha256},
+                {"rubric_sha256", config.rubric_sha256},
+                {"label_count", config.adapter_labels},
+            };
+        }
+#endif
         std::string resident_id;
         std::vector<llama_token> resident;
         auto clear_resident = [&]() {
@@ -806,13 +886,19 @@ int main(int argc, char ** argv) {
             std::vector<prepared_question> questions;
             std::string prepared_id;
             bool first_true = false;
+            bool adapt = false;
             try {
                 const json request = json::parse(line);
                 correlation_id = request.at("id").get<std::string>();
+                adapt = request.contains("adapter_sha256");
+                if (adapt && (!adapter || request.at("adapter_sha256") != config.adapter_sha256 ||
+                        request.at("type") != "evaluate" || !request.contains("prepared_id") ||
+                        request.size() != 5)) {
+                    throw std::runtime_error("Invalid prepared adapter request");
+                }
                 if (request.contains("prepared_id")) {
                     prepared_id = request.at("prepared_id").get<std::string>();
-                    if (!supports_rubric || correlation_id.empty() || prepared_id.size() != 64 ||
-                            prepared_id.find_first_not_of("0123456789abcdef") != std::string::npos) {
+                    if (!supports_rubric || correlation_id.empty() || !sidepull::is_sha256(prepared_id)) {
                         throw std::runtime_error("Invalid prepared rubric");
                     }
                     if (request.at("type") == "invalidate") {
@@ -836,6 +922,7 @@ int main(int argc, char ** argv) {
                 }
                 std::set<std::string> ids;
                 for (const auto & row : rows) {
+                    if (adapt) validate_adapter_row(row, config);
                     auto prepared = prepare_question(
                         row, vocab, templates.get(), labels, token_ids,
                         config.context, is_muse_glimmer, alignment, prompt_version,
@@ -864,6 +951,16 @@ int main(int argc, char ** argv) {
                 continue;
             }
             json results = json::array();
+            if (adapt != attached) {
+                resident.clear();
+                resident_id.clear();
+                llama_memory_clear(llama_get_memory(context.get()), true);
+                float scale = 1.0f;
+                if (llama_set_adapters_lora(context.get(), &adapter, adapt ? 1 : 0, &scale) != 0) {
+                    throw std::runtime_error("Cannot switch prepared adapter");
+                }
+                attached = adapt;
+            }
             if (resident_id != prepared_id) clear_resident();
             if (!prepared_id.empty()) {
                 const auto & question = questions.front();
@@ -920,6 +1017,7 @@ int main(int argc, char ** argv) {
                 response["prepared_id"] = prepared_id;
                 response["prefix_tokens"] = resident.size();
             }
+            if (attached) response["adapter_sha256"] = config.adapter_sha256;
             const std::string serialized = response.dump();
             if (serialized.size() > MAX_PROTOCOL_BYTES) {
                 throw std::runtime_error("Protocol response exceeds size limit");
