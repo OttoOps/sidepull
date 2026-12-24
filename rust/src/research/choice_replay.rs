@@ -1,5 +1,5 @@
 use crate::{
-    PREPARED_VERSION, PreparedDecision,
+    Engine, GLIMMER_PROMPT_VERSION, PREPARED_VERSION, PreparedDecision,
     gate::{GateError, is_sha256_hex, probability_margin, stable_softmax},
     mapping::best,
 };
@@ -15,6 +15,7 @@ pub struct ChoiceSource {
     pub adapter_sha256: String,
     pub rubric_sha256: String,
     pub prompt_version: String,
+    pub renderer_version: String,
     pub keys: Vec<String>,
 }
 
@@ -30,6 +31,7 @@ impl ChoiceSource {
         .iter()
         .all(|s| is_sha256_hex(s))
             || self.prompt_version != PREPARED_VERSION
+            || self.renderer_version != GLIMMER_PROMPT_VERSION
             || !(2..=26).contains(&keys.len())
             || keys.iter().any(String::is_empty)
             || keys.iter().collect::<HashSet<_>>().len() != keys.len()
@@ -73,23 +75,30 @@ pub struct ChoiceComparison {
 }
 
 impl ChoiceReadout {
-    pub fn capture(handle: &PreparedDecision, diagnostic: &Value) -> Result<Self, GateError> {
+    pub fn capture(
+        engine: &Engine,
+        handle: &PreparedDecision,
+        diagnostic: &Value,
+    ) -> Result<Self, GateError> {
         let invalid = || GateError::invalid("expected an adapted prepared choice diagnostic");
         let adapter = handle.adapter_sha256().ok_or_else(invalid)?;
         let tokens = diagnostic["token_mapping"]
             .as_object()
             .ok_or_else(invalid)?;
-        let mut ids = HashSet::new();
+        let profile = engine.profile();
+        engine.validate(handle).map_err(|_| invalid())?;
         let labels = &handle.question.labels;
         if handle.question.kind != "choice"
+            || diagnostic["model_sha256"] != profile["model_sha256"]
+            || diagnostic["runtime_sha256"] != profile["runtime_sha256"]
             || diagnostic["execution_mode"] != "full"
             || tokens.len() != labels.len()
-            || !labels.iter().all(|label| {
+            || !labels.iter().enumerate().all(|(i, label)| {
                 label
                     .as_str()
                     .and_then(|name| tokens.get(name))
                     .and_then(Value::as_u64)
-                    .is_some_and(|id| ids.insert(id))
+                    .is_some_and(|id| profile["label_token_ids"][i] == id)
             })
             || diagnostic["prompt_version"] != PREPARED_VERSION
             || diagnostic["adapter_sha256"] != adapter
@@ -111,6 +120,7 @@ impl ChoiceReadout {
                 .ok_or_else(invalid)?
                 .into(),
             prompt_version: PREPARED_VERSION.into(),
+            renderer_version: engine.prompt_version().into(),
             adapter_sha256: adapter.into(),
             rubric_sha256: handle.rubric_sha256(),
             keys: handle.question.keys.clone(),

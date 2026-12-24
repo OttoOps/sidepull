@@ -8,6 +8,7 @@ fn fixture_scores() -> (ChoiceReadout, ChoiceTrial) {
         adapter_sha256: hash("adapter"),
         rubric_sha256: hash("rubric"),
         prompt_version: sidepull::PREPARED_VERSION.into(),
+        renderer_version: sidepull::GLIMMER_PROMPT_VERSION.into(),
         keys: ["I", "T", "R", "W", "F", "U"].map(str::to_owned).to_vec(),
     };
     let readout = ChoiceReadout {
@@ -39,9 +40,10 @@ async fn capture_retains_only_provenance_and_logits() {
         .unwrap();
     let d = &response["diagnostics"]["request-one"];
     let original = response.clone();
-    assert!(ChoiceReadout::capture(&bare, d).is_err());
-    let capture = ChoiceReadout::capture(&handle, d).unwrap();
+    assert!(ChoiceReadout::capture(&engine, &bare, d).is_err());
+    let capture = ChoiceReadout::capture(&engine, &handle, d).unwrap();
     assert_eq!(capture.source.keys, ["z", "a"]);
+    assert_eq!(capture.source.renderer_version, engine.prompt_version());
     assert_eq!(capture.source.adapter_sha256, pins.sha256);
     assert_eq!(capture.source.rubric_sha256, pins.rubric_sha256);
     let row = serde_json::to_string(&capture).unwrap();
@@ -67,12 +69,23 @@ async fn capture_retains_only_provenance_and_logits() {
         ("adapter_sha256", json!(hash("mismatch"))),
         ("raw_label_logits", json!([1.0])),
         ("model_sha256", Value::Null),
+        ("model_sha256", json!(hash("different model"))),
+        ("runtime_sha256", json!(hash("different runtime"))),
+        (
+            "token_mapping",
+            json!({"A": d["token_mapping"]["B"], "B": d["token_mapping"]["A"]}),
+        ),
         ("conditional_score_semantics", Value::Null),
     ] {
         let mut wrong = d.clone();
         wrong[key] = bad;
-        assert!(ChoiceReadout::capture(&handle, &wrong).is_err(), "{key}");
+        assert!(
+            ChoiceReadout::capture(&engine, &handle, &wrong).is_err(),
+            "{key}"
+        );
     }
+    engine.invalidate(&handle).await.unwrap();
+    assert!(ChoiceReadout::capture(&engine, &handle, d).is_err());
     engine.close().await;
     let saved: ChoiceReadout = serde_json::from_str(&row).unwrap();
     let trial = ChoiceTrial {
@@ -140,6 +153,7 @@ fn reject_mismatched_bindings_and_malformed_trials() {
         "runtime_sha256",
         "rubric_sha256",
         "prompt_version",
+        "renderer_version",
     ] {
         let mut value = json!(&trial);
         value["source"][key] = json!(hash("wrong"));
@@ -232,4 +246,36 @@ fn reject_incomparable_or_invalid_baselines_and_alternatives() {
     }
     row.logits.pop();
     assert!(row.compare_trials(&trial, &trial).is_err());
+}
+
+#[test]
+fn reject_an_unbound_or_incompatible_template_even_when_both_sides_agree() {
+    let (mut row, mut trial) = fixture_scores();
+    let mut old = json!(&row);
+    old["source"]
+        .as_object_mut()
+        .unwrap()
+        .remove("renderer_version");
+    assert!(serde_json::from_value::<ChoiceReadout>(old).is_err());
+    row.source.renderer_version = "different-date".into();
+    trial.source = row.source.clone();
+    assert!(trial.compare(&row).is_err());
+}
+
+#[tokio::test]
+async fn capture_checks_worker_generation_even_when_the_pins_match() {
+    let (_dir, config, pins) = adapter_fixture("").await;
+    let first = Engine::start_with_adapter(config.clone(), pins.clone())
+        .await
+        .unwrap();
+    let handle = first.prepare_adapted("demo", question()).unwrap();
+    let reply = first
+        .decide_prepared(&handle, "q", json!("example"), DIAG)
+        .await
+        .unwrap();
+    first.close().await;
+    let other = Engine::start_with_adapter(config, pins).await.unwrap();
+    let d = &reply["diagnostics"]["q"];
+    assert!(ChoiceReadout::capture(&other, &handle, d).is_err());
+    other.close().await;
 }

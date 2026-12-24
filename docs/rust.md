@@ -177,19 +177,21 @@ keep their existing behavior. See [ADR 0031](adr/0031-prepared-adapter.md).
 
 ### Compare a display rule on cached adapted choices
 
-For a prepared choice made with diagnostics enabled, save the compact readout with its own handle. The record contains ordered option keys, raw logits and source pins. Keep it private. For the responding handle, the rubric and key order come from the handle and the execution pins come from the diagnostic. Pair them at collection time.
+Capture the compact readout with the engine and the live adapted handle that made the decision. Do this before invalidation. The engine checks the handle generation. Capture checks the model, runtime and exact token mapping against the engine profile. Pair the diagnostic with its actual request at collection time. Keep the readout private.
 
 ```rust,ignore
 use sidepull::research::choice_replay::{ChoiceReadout, ChoiceTrial};
 
-let saved = ChoiceReadout::capture(&handle, &response["diagnostics"][id])?;
+let saved = ChoiceReadout::capture(&engine, &handle, &response["diagnostics"][id])?;
 let private_record = serde_json::to_vec(&saved)?;
 let readout: ChoiceReadout = serde_json::from_slice(&private_record)?;
 let trial: ChoiceTrial = serde_json::from_slice(&trial_bytes)?;
 let scores = trial.compare(&readout)?;
 ```
 
-The trial must carry its own expected `source`. Pin the model, runtime, adapter, exact rubric, prepared prompt version and ordered keys when fitting the trial. Reject a different source. The alternative uses `softmax(logit_scale * logits + offsets)` in key order. Both comparisons use the same `minimum_probability` and `minimum_margin`, inclusive. Winning `abstain_key` or missing either threshold yields `displayed: None`. A caller can compare the two displayed choices to its references without a worker.
+The trial must carry its own expected `source`. Pin the model, runtime, adapter, exact rubric, prepared prompt version, renderer version and ordered keys when fitting the trial. Reject a different source. The alternative uses `softmax(logit_scale * logits + offsets)` in key order. Both comparisons use the same `minimum_probability` and `minimum_margin`, inclusive. Winning `abstain_key` or missing either threshold yields `displayed: None`. A caller can compare the two displayed choices to its references without a worker.
+
+The two version fields have separate meanings. `prompt_version` identifies the prepared layout (`unridden-rubric-first-v1`). `renderer_version` identifies the worker template (`sidepull-glimmer-choice-2026-12-21-v1`), which includes the fixed Glimmer date. A rule fitted under a different date can change decisions even with the same prepared layout. The offline reader rejects earlier research records without a renderer version. Recover provenance from the exact worker receipt or recapture the readout before fitting a new trial. Never fill a missing field from the current build.
 
 When the display thresholds also change, use `readout.compare_trials(&baseline, &candidate)?`. Each trial applies its own scale, offsets, minimum probability and minimum margin. The two trials must refer to the same readout source and designate the same abstention key. The first score is the transformed baseline. For an unchanged baseline use scale one, zero offsets and the original display thresholds.
 
