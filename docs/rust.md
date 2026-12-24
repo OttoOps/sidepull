@@ -262,6 +262,12 @@ For each changed display without a trusted vote the panel tries every allowed re
 
 `unresolved` counts only changed cases without a trusted reference. Duplicate, unknown and out-of-rubric votes fail even on unchanged rows. `score` and `effects` still require every changed display to have a reference.
 
+### Check how many reference corrections matter
+
+Use `panel.revision_bounds(&votes, k, cost)` to ask what the paired difference could be if at most `k` of the supplied votes changed. Each missing vote is independently free and does not consume a correction. The output still reports how many changed displays have no vote. Revisions on unchanged displays never affect the result. Zero revisions gives the same bounds as `panel.bounds(&votes, cost)`.
+
+For each supplied vote on a changed display the method finds the smallest and largest possible paired effects over the rubric. The lower endpoint takes the `k` largest decreases from observed effects. The upper endpoint takes the `k` largest increases. Each endpoint is attainable because cases can be revised independently. For example, a cost interval strictly below zero after two revisions means any two corrections still leave the alternative cheaper on that panel. This sensitivity calculation assigns no likelihood to a mistake. A shared reference error affecting several cases consumes one revision per affected case.
+
 ## Refit calibration for a new prompt identity
 
 A calibration table binds to `model_sha256`, `runtime_sha256` and

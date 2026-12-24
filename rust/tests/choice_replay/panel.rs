@@ -358,3 +358,72 @@ fn bounds_fix_one_value_per_outcome_and_widen_before_subtracting() {
     let extreme = i64::from(u32::MAX) * bounds.changed as i64;
     assert_eq!((bounds.lower, bounds.upper), (-extreme, extreme));
 }
+
+#[test]
+fn revisions_match_exhaustive_relabeling_for_every_partial_panel() {
+    let (ids, tests, rows) = sample();
+    let panel = compare(&ids, &tests, &rows).unwrap();
+    let initial = ["T", "R", "W", "U", "F", "I"];
+    let keys = &tests[0].source.keys;
+    let mut table = Vec::new();
+    for mut choice in 0..keys.len().pow(4) {
+        let mut edits = 0_u32;
+        let mut votes = Vec::new();
+        for i in 0..4 {
+            let key = &keys[choice % keys.len()];
+            choice /= keys.len();
+            if key != initial[i] {
+                edits |= 1 << i;
+            }
+            votes.push((ids[i].clone(), key.clone()));
+        }
+        let d = panel.score(&votes).unwrap();
+        table.push((edits, 2 * d.wrong + d.missed));
+    }
+    for mask in 0..16_u32 {
+        let known: Vec<_> = (0..6)
+            .filter(|&i| i >= 4 || mask & (1 << i) != 0)
+            .map(|i| (ids[i].clone(), initial[i].to_owned()))
+            .collect();
+        let base = panel.bounds(&known, badge_cost).unwrap();
+        assert_eq!(panel.revision_bounds(&known, 0, badge_cost).unwrap(), base);
+        for budget in [0, 1, 2, 3, 4, usize::MAX] {
+            let got = panel.revision_bounds(&known, budget, badge_cost).unwrap();
+            assert_eq!(
+                (got.changed, got.unresolved),
+                (4, 4 - mask.count_ones() as usize)
+            );
+            let allowed = table
+                .iter()
+                .filter(|(edits, _)| (edits & mask).count_ones() as usize <= budget)
+                .map(|(_, v)| *v);
+            assert_eq!(got.lower, allowed.clone().min().unwrap());
+            assert_eq!(got.upper, allowed.max().unwrap());
+        }
+    }
+}
+
+#[test]
+fn revisions_validate_even_decoys_and_widen_before_arithmetic() {
+    let (ids, tests, rows) = sample();
+    let panel = compare(&ids, &tests, &rows).unwrap();
+    let mut refs: Vec<_> = ids.iter().map(|k| (k.clone(), "T".to_owned())).collect();
+    let calls = std::cell::Cell::new(0);
+    let r = panel
+        .revision_bounds(&refs, usize::MAX, |outcome| {
+            calls.set(calls.get() + 1);
+            if badge_cost(outcome) == 0 {
+                i32::MIN
+            } else {
+                i32::MAX
+            }
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 5);
+    let span = i64::from(u32::MAX) * 4;
+    assert_eq!((r.lower, r.upper, r.unresolved), (-span, span, 0));
+    refs[5].1 = "not a key".into();
+    assert!(panel.revision_bounds(&refs, 4, badge_cost).is_err());
+    refs[5] = refs[4].clone();
+    assert!(panel.revision_bounds(&refs, 4, badge_cost).is_err());
+}

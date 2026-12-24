@@ -210,8 +210,19 @@ impl ChoicePanel {
         trusted: &[(String, String)],
         value: impl Fn(ChoiceOutcome) -> i32,
     ) -> Result<ChoiceBounds, GateError> {
+        self.revision_bounds(trusted, 0, value)
+    }
+
+    pub fn revision_bounds(
+        &self,
+        references: &[(String, String)],
+        max_revisions: usize,
+        value: impl Fn(ChoiceOutcome) -> i32,
+    ) -> Result<ChoiceBounds, GateError> {
         use ChoiceOutcome::*;
-        let votes = self.votes(trusted)?;
+        let votes = self.votes(references)?;
+        let mut downward = Vec::new();
+        let mut upward = Vec::new();
         let [hit, blank, missed, spurious, swap] =
             [Hit, CorrectBlank, Missed, Spurious, Swap].map(|outcome| i64::from(value(outcome)));
         let weight = |outcome| match outcome {
@@ -233,18 +244,34 @@ impl ChoicePanel {
                 let effect = change.effect(key, &self.abstain);
                 weight(effect.alternative) - weight(effect.original)
             };
-            let (lo, hi) = if let Some(key) = votes.get(&change.index) {
-                let exact = delta(key);
-                (exact, exact)
-            } else {
-                result.unresolved += 1;
+            let free = || {
                 self.keys
                     .iter()
                     .map(|key| delta(key))
                     .fold((i64::MAX, i64::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)))
             };
+            let (lo, hi) = if let Some(key) = votes.get(&change.index) {
+                let exact = delta(key);
+                if max_revisions > 0 {
+                    let (min, max) = free();
+                    downward.push(min - exact);
+                    upward.push(max - exact);
+                }
+                (exact, exact)
+            } else {
+                result.unresolved += 1;
+                free()
+            };
             result.lower = result.lower.checked_add(lo).ok_or_else(overflow)?;
             result.upper = result.upper.checked_add(hi).ok_or_else(overflow)?;
+        }
+        downward.sort_unstable();
+        upward.sort_unstable();
+        for change in downward.into_iter().take(max_revisions) {
+            result.lower = result.lower.checked_add(change).ok_or_else(overflow)?;
+        }
+        for change in upward.into_iter().rev().take(max_revisions) {
+            result.upper = result.upper.checked_add(change).ok_or_else(overflow)?;
         }
         Ok(result)
     }
