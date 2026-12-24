@@ -1,5 +1,5 @@
 mod panel;
-pub use panel::{ChoiceDelta, ChoicePanel, ChoiceRun};
+pub use panel::{ChoiceDelta, ChoiceEffect, ChoiceOutcome, ChoicePanel, ChoiceRun};
 
 use crate::{
     Engine, GLIMMER_PROMPT_VERSION, PREPARED_VERSION, PreparedDecision,

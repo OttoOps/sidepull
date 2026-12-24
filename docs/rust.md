@@ -213,6 +213,7 @@ let panel = ChoicePanel::compare(
 )?;
 let positions = panel.changed_rows().collect::<Vec<_>>();
 let delta = panel.score(&references)?;
+let effects = panel.effects(&references)?;
 ```
 
 The zero-based positions index the frozen manifest, independent of collection order. A vote pairs the local key with a rubric key. Obtain a vote for every changed display, including changes to or from a blank. Unchanged rows can serve as decoys. Score each judge separately. If a blank replaces a wrong visible activity on an active case, the wrong and swap counts decrease by one and the miss count increases by one. Equal displays cancel, including two suppressed winners. These differences do not identify either system's absolute accuracy. See [ADR 0033](adr/0033-paired-choice-panel.md).
@@ -424,3 +425,7 @@ target/release/sidepull validate parity --allow-gpu \
 
 CPU fixtures check protocol and orchestration. Hardware equivalence and
 task accuracy require separate validation with the deployed weights.
+
+Use `effects` when an aggregate gain might hide a regression. It returns one row per changed display in manifest order. Each row carries its zero-based index and two outcomes. `Hit` and `CorrectBlank` are correct. `Spurious` is a visible badge on an unclear case. `Swap` is the wrong badge on an active case and counts in both wrong and swap totals. `Missed` is a blank on an active case.
+
+For sender-level analysis, join these positions to private groups locally. Give unchanged rows zero paired effect and retain their groups and denominators. Run this for each judge independently before averaging. A hit becoming a swap under one judge can look like a swap becoming a hit under the other. Both matter even when the totals cancel. The types carry no text, class names, case keys or sender IDs. A row position can still link back to a private record through its manifest.

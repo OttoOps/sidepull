@@ -188,3 +188,50 @@ fn exhaustive_deltas_match_full_labels_even_for_two_suppressed_winners() {
         }
     }
 }
+
+#[test]
+fn panel_keeps_opposing_votes_separate_by_manifest_position() {
+    use sidepull::research::choice_replay::{ChoiceEffect, ChoiceOutcome::*};
+
+    let (ids, tests, rows) = sample();
+    let panel = compare(&ids, &tests, &rows).unwrap();
+    let mut first: Vec<_> = ids
+        .iter()
+        .cloned()
+        .zip(["T", "U", "T", "U", "W", "I"].map(str::to_owned))
+        .collect();
+    first.reverse();
+    let effects = panel.effects(&first).unwrap();
+    let expected = [
+        (Missed, Hit),
+        (Spurious, CorrectBlank),
+        (Hit, Swap),
+        (CorrectBlank, Spurious),
+    ];
+    for (index, (original, alternative)) in expected.into_iter().enumerate() {
+        assert_eq!(
+            effects[index],
+            ChoiceEffect {
+                index,
+                original,
+                alternative,
+            }
+        );
+    }
+    assert_eq!(effects.len(), 4);
+    let mut second = first[2..].to_vec();
+    second[1].1 = "R".into();
+    let other = panel.effects(&second).unwrap();
+    assert_eq!(other[2].original, Swap);
+    assert_eq!(other[2].alternative, Hit);
+    assert_eq!(panel.effects(&first).unwrap(), effects);
+    let json = serde_json::to_value(effects).unwrap();
+    assert_eq!(
+        json[2],
+        serde_json::json!({"index": 2, "original": "hit", "alternative": "swap"})
+    );
+    second.pop();
+    assert!(panel.effects(&second).is_err());
+    first.push(first[0].clone());
+    assert!(panel.effects(&first).is_err());
+}

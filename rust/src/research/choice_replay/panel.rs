@@ -19,6 +19,48 @@ pub struct ChoiceDelta {
     pub missed: i64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceOutcome {
+    Hit,
+    CorrectBlank,
+    Missed,
+    Spurious,
+    Swap,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct ChoiceEffect {
+    pub index: usize,
+    pub original: ChoiceOutcome,
+    pub alternative: ChoiceOutcome,
+}
+
+impl ChoiceOutcome {
+    fn classify(displayed: Option<&str>, truth: &str, abstain: &str) -> Self {
+        match displayed {
+            None if truth == abstain => Self::CorrectBlank,
+            None => Self::Missed,
+            Some(key) if key == truth => Self::Hit,
+            Some(_) if truth == abstain => Self::Spurious,
+            Some(_) => Self::Swap,
+        }
+    }
+
+    fn add(self, delta: &mut ChoiceDelta, sign: i64) {
+        match self {
+            Self::Hit => delta.hits += sign,
+            Self::CorrectBlank => {}
+            Self::Missed => delta.missed += sign,
+            Self::Spurious => delta.wrong += sign,
+            Self::Swap => {
+                delta.wrong += sign;
+                delta.swaps += sign;
+            }
+        }
+    }
+}
+
 struct Change {
     index: usize,
     before: Option<String>,
@@ -109,7 +151,17 @@ impl ChoicePanel {
         self.changes.iter().map(|c| c.index)
     }
 
-    pub fn score(&self, references: &[(String, String)]) -> Result<ChoiceDelta, GateError> {
+    pub fn effects(&self, references: &[(String, String)]) -> Result<Vec<ChoiceEffect>, GateError> {
+        let mut effects = Vec::with_capacity(self.changes.len());
+        self.for_each_effect(references, |effect| effects.push(effect))?;
+        Ok(effects)
+    }
+
+    fn for_each_effect(
+        &self,
+        references: &[(String, String)],
+        mut visit: impl FnMut(ChoiceEffect),
+    ) -> Result<(), GateError> {
         let invalid = || GateError::invalid("invalid or incomplete panel references");
         let mut votes = HashMap::new();
         for (id, vote) in references {
@@ -118,6 +170,19 @@ impl ChoicePanel {
                 return Err(invalid());
             }
         }
+        for change in &self.changes {
+            let &truth = votes.get(&change.index).ok_or_else(invalid)?;
+            let outcome = |display| ChoiceOutcome::classify(display, truth, &self.abstain);
+            visit(ChoiceEffect {
+                index: change.index,
+                original: outcome(change.before.as_deref()),
+                alternative: outcome(change.after.as_deref()),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn score(&self, references: &[(String, String)]) -> Result<ChoiceDelta, GateError> {
         let mut result = ChoiceDelta {
             cases: self.rows.len(),
             changed: self.changes.len(),
@@ -128,21 +193,10 @@ impl ChoicePanel {
             swaps: 0,
             missed: 0,
         };
-        for change in &self.changes {
-            let &truth = votes.get(&change.index).ok_or_else(invalid)?;
-            let active = truth != self.abstain;
-            for (prediction, sign) in [(&change.before, -1), (&change.after, 1)] {
-                match prediction {
-                    Some(choice) if choice == truth => result.hits += sign,
-                    Some(_) => {
-                        result.wrong += sign;
-                        result.swaps += sign * i64::from(active);
-                    }
-                    None if active => result.missed += sign,
-                    None => {}
-                }
-            }
-        }
+        self.for_each_effect(references, |effect| {
+            effect.original.add(&mut result, -1);
+            effect.alternative.add(&mut result, 1);
+        })?;
         Ok(result)
     }
 }
