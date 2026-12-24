@@ -67,6 +67,159 @@ fn configure_worker(config: &mut NativeConfig, model: Value) {
     config.model_sha256 = Some(hash(data));
 }
 
+async fn adapter_fixture(fault: &str) -> (TempDir, NativeConfig, sidepull::PreparedAdapter) {
+    let (dir, mut c) = fixture(true);
+    configure_worker(
+        &mut c,
+        json!({
+            "model_id": GLIMMER, "prompt_version": sidepull::GLIMMER_PROMPT_VERSION,
+            "fail_mode": fault
+        }),
+    );
+    let base = Engine::start(c.clone()).await.unwrap();
+    let handle = base.prepare("fixture", question()).unwrap();
+    assert!(base.prepare_adapted("fixture", question()).is_err());
+    let path = dir.path().join("local adapter");
+    fs::write(&path, b"test delta").unwrap();
+    let adapter = sidepull::PreparedAdapter {
+        path,
+        sha256: hash(b"test delta"),
+        model_sha256: c.model_sha256.clone().unwrap(),
+        runtime_sha256: base.profile()["runtime_sha256"].as_str().unwrap().into(),
+        rubric_sha256: handle.rubric_sha256(),
+        label_count: 2,
+    };
+    base.close().await;
+    (dir, c, adapter)
+}
+
+#[tokio::test]
+async fn prepared_adapter_is_explicit_and_does_not_leak() {
+    let (_dir, c, pins) = adapter_fixture("").await;
+    let e = Engine::start_with_adapter(c, pins.clone()).await.unwrap();
+    let ordinary = e.decide(request("ordinary"), DIAG).await.unwrap();
+    let bare = e.prepare("same", question()).unwrap();
+    let tuned = e.prepare_adapted("same", question()).unwrap();
+    assert_eq!(tuned.adapter_sha256(), Some(pins.sha256.as_str()));
+    assert_eq!(bare.adapter_sha256(), None);
+    assert_eq!(tuned.rubric_sha256(), bare.rubric_sha256());
+    assert_ne!(tuned.identity(), bare.identity());
+    let reversed = json!({"type":"choice", "criteria":{"a":"Two","z":"One"}});
+    let mut changed = question();
+    changed["instructions"] = json!("change");
+    for q in [reversed, changed] {
+        assert!(e.prepare("same", q.clone()).is_ok());
+        assert_eq!(
+            e.prepare_adapted("same", q).err().unwrap().code,
+            "capability_unavailable"
+        );
+    }
+    let mut rows = vec![];
+    for (handle, id, warm) in [
+        (&tuned, "a", false),
+        (&tuned, "b", true),
+        (&bare, "b", false),
+        (&tuned, "c", false),
+    ] {
+        let response = e
+            .decide_prepared(handle, id, json!("α"), DIAG)
+            .await
+            .unwrap();
+        let d = &response["diagnostics"][id];
+        assert_eq!(response["usage"]["output_tokens"], 0);
+        assert_eq!(d["generated_tokens"], 0);
+        assert_eq!(d["callbacks_enabled"], false);
+        assert_eq!(d["adapter_sha256"].as_str(), handle.adapter_sha256());
+        assert_eq!(d["reused_tokens"].as_u64().unwrap() > 0, warm);
+        rows.push((d["prompt_sha256"].clone(), d["raw_label_logits"].clone()));
+    }
+    assert_eq!(rows[0], rows[1]);
+    assert_eq!(rows[0].0, rows[2].0);
+    assert_ne!(rows[0].1, rows[2].1);
+    assert_eq!(rows[0], rows[3]);
+    let again = e.decide(request("renamed"), DIAG).await.unwrap();
+    assert_eq!(ordinary["answers"]["ordinary"], again["answers"]["renamed"]);
+    assert!(
+        again["diagnostics"]["renamed"]
+            .get("adapter_sha256")
+            .is_none()
+    );
+    e.invalidate(&tuned).await.unwrap();
+    assert_eq!(
+        e.decide_prepared(&tuned, "q", json!("note"), DIAG)
+            .await
+            .unwrap_err()
+            .code,
+        "stale_prepared"
+    );
+    e.close().await;
+}
+
+#[tokio::test]
+async fn prepared_adapter_rejects_bad_bindings() {
+    let (_dir, c, pins) = adapter_fixture("").await;
+    for field in [
+        "sha256", "model", "runtime", "rubric", "labels", "batched", "prefix",
+    ] {
+        let mut a = pins.clone();
+        let mut config = c.clone();
+        match field {
+            "sha256" => a.sha256 = hash("another delta"),
+            "model" => a.model_sha256 = hash("another model"),
+            "runtime" => a.runtime_sha256 = hash("another runtime"),
+            "rubric" => a.rubric_sha256 = "invalid".into(),
+            "labels" => a.label_count = 1,
+            "batched" => config.batched = true,
+            "prefix" => config.share_prefix = false,
+            _ => unreachable!(),
+        }
+        assert!(
+            Engine::start_with_adapter(config, a).await.is_err(),
+            "{field}"
+        );
+    }
+    for field in ["count", "question"] {
+        let mut a = pins.clone();
+        if field == "count" {
+            a.label_count = 3;
+        } else {
+            a.rubric_sha256 = hash("another question");
+        }
+        let e = Engine::start_with_adapter(c.clone(), a).await.unwrap();
+        assert!(e.prepare_adapted("other", question()).is_err());
+        e.close().await;
+    }
+    fs::write(&pins.path, b"changed").unwrap();
+    assert!(Engine::start_with_adapter(c, pins).await.is_err());
+}
+
+#[tokio::test]
+async fn prepared_adapter_requires_worker_confirmation() {
+    let (_dir, c, pins) = adapter_fixture("ignore-adapter").await;
+    assert!(Engine::start_with_adapter(c, pins).await.is_err());
+    for mode in ["omit-adapter", "wrong-adapter", "unexpected"] {
+        let fault = if mode == "unexpected" {
+            "wrong-adapter"
+        } else {
+            mode
+        };
+        let (_dir, c, pins) = adapter_fixture(fault).await;
+        let e = Engine::start_with_adapter(c, pins).await.unwrap();
+        let h = if mode == "unexpected" {
+            e.prepare("fixture", question())
+        } else {
+            e.prepare_adapted("fixture", question())
+        }
+        .unwrap();
+        let error = e
+            .decide_prepared(&h, "id", json!("note"), DIAG)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "internal_error");
+        assert!(e.health().is_err());
+    }
+}
+
 #[tokio::test]
 async fn native_workers_report_the_selected_inference_threads() {
     let (_dir, mut config) = fixture(false);

@@ -143,6 +143,38 @@ semantics, ordered rubric, rendered template inputs, model, runtime, worker
 and numeric settings in the cache policy. Avoid durable answer reuse when
 those inputs cannot be established.
 
+### Opt in to one local Glimmer adapter
+
+Use a worker rebuilt with support for loading LoRA from a file handle.
+Keep the model, runtime, adapter, rubric hashes and label count together
+in the trusted training record. Verify the rubric digest with
+`handle.rubric_sha256()` on a plain prepared handle. Reordering the
+options, changing whitespace or changing an instruction changes that hash.
+
+```rust
+let adapter = sidepull::PreparedAdapter {
+    path: adapter_path,
+    sha256: adapter_pin,
+    model_sha256: model_pin,
+    runtime_sha256: runtime_pin,
+    rubric_sha256: rubric_pin,
+    label_count: option_count,
+};
+let engine = sidepull::Engine::start_with_adapter(config, adapter).await?;
+let handle = engine.prepare_adapted(owner, question)?;
+let result = engine.decide_prepared(&handle, id, state, options).await?;
+engine.close().await;
+```
+
+Only an adapted handle opts in. Ordinary calls and plain `prepare` handles
+use the base model even when the rubric matches. A changed rubric fails
+at preparation. A receipt mismatch closes the worker. Include the digest
+from `handle.adapter_sha256()` or the per-question diagnostics in any
+stored decision key. Switching between base and adapted handles evicts the
+prefix. This embedded API requires sequential, shared-prefix Glimmer,
+without shards or calibration. The server, batch CLI and snapshot routes
+keep their existing behavior. See [ADR 0031](adr/0031-prepared-adapter.md).
+
 ## Refit calibration for a new prompt identity
 
 A calibration table binds to `model_sha256`, `runtime_sha256` and
