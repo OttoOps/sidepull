@@ -218,6 +218,28 @@ let effects = panel.effects(&references)?;
 
 The zero-based positions index the frozen manifest, independent of collection order. A vote pairs the local key with a rubric key. Obtain a vote for every changed display, including changes to or from a blank. Unchanged rows can serve as decoys. Score each judge separately. If a blank replaces a wrong visible activity on an active case, the wrong and swap counts decrease by one and the miss count increases by one. Equal displays cancel, including two suppressed winners. These differences do not identify either system's absolute accuracy. See [ADR 0033](adr/0033-paired-choice-panel.md).
 
+Use `effects` when an aggregate gain might hide a regression. It returns one row per changed display in manifest order. Each row carries its zero-based index and two outcomes. `Hit` and `CorrectBlank` are correct. `Spurious` is a visible badge on an unclear case. `Swap` is the wrong badge on an active case and counts in both wrong and swap totals. `Missed` is a blank on an active case.
+
+For sender-level analysis, join these positions to private groups locally. Give unchanged rows zero paired effect and retain their groups and denominators. Run this for each judge independently before averaging. A hit becoming a swap under one judge can look like a swap becoming a hit under the other. Both matter even when the totals cancel. The types carry no text, class names, case keys or sender IDs. A row position can still link back to a private record through its manifest.
+
+### Bound the impact of uncertain references
+
+Use `bounds` to see whether an unresolved case could reverse the comparison. Pass only the trusted votes and one integer value per outcome. This example reports the change in total cost, with lower values preferred.
+
+```rust,ignore
+use sidepull::research::choice_replay::ChoiceOutcome;
+
+let range = panel.bounds(&trusted, |outcome| match outcome {
+    ChoiceOutcome::Hit | ChoiceOutcome::CorrectBlank => 0,
+    ChoiceOutcome::Missed => 1,
+    ChoiceOutcome::Spurious | ChoiceOutcome::Swap => 2,
+})?;
+```
+
+For each changed display without a trusted vote the panel tries every allowed reference, including the blank. Both runs share that reference. It takes the smallest and largest alternative-minus-original difference on that case, then sums the endpoints. A badge becoming a blank contributes between -2 and +1. A blank becoming a badge contributes between -1 and +2. Different notes can have different references. The range is exact under those assumptions. It says nothing about sampling uncertainty or the reliability of the trusted votes.
+
+`unresolved` counts only changed cases without a trusted reference. Duplicate, unknown and out-of-rubric votes fail even on unchanged rows. `score` and `effects` still require every changed display to have a reference.
+
 ## Refit calibration for a new prompt identity
 
 A calibration table binds to `model_sha256`, `runtime_sha256` and
@@ -425,7 +447,3 @@ target/release/sidepull validate parity --allow-gpu \
 
 CPU fixtures check protocol and orchestration. Hardware equivalence and
 task accuracy require separate validation with the deployed weights.
-
-Use `effects` when an aggregate gain might hide a regression. It returns one row per changed display in manifest order. Each row carries its zero-based index and two outcomes. `Hit` and `CorrectBlank` are correct. `Spurious` is a visible badge on an unclear case. `Swap` is the wrong badge on an active case and counts in both wrong and swap totals. `Missed` is a blank on an active case.
-
-For sender-level analysis, join these positions to private groups locally. Give unchanged rows zero paired effect and retain their groups and denominators. Run this for each judge independently before averaging. A hit becoming a swap under one judge can look like a swap becoming a hit under the other. Both matter even when the totals cancel. The types carry no text, class names, case keys or sender IDs. A row position can still link back to a private record through its manifest.

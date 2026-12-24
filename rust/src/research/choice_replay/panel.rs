@@ -30,6 +30,14 @@ pub enum ChoiceOutcome {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct ChoiceBounds {
+    pub changed: usize,
+    pub unresolved: usize,
+    pub lower: i64,
+    pub upper: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct ChoiceEffect {
     pub index: usize,
     pub original: ChoiceOutcome,
@@ -65,6 +73,16 @@ struct Change {
     index: usize,
     before: Option<String>,
     after: Option<String>,
+}
+
+impl Change {
+    fn effect(&self, truth: &str, abstain: &str) -> ChoiceEffect {
+        ChoiceEffect {
+            index: self.index,
+            original: ChoiceOutcome::classify(self.before.as_deref(), truth, abstain),
+            alternative: ChoiceOutcome::classify(self.after.as_deref(), truth, abstain),
+        }
+    }
 }
 
 pub struct ChoicePanel {
@@ -157,11 +175,10 @@ impl ChoicePanel {
         Ok(effects)
     }
 
-    fn for_each_effect(
+    fn votes<'a>(
         &self,
-        references: &[(String, String)],
-        mut visit: impl FnMut(ChoiceEffect),
-    ) -> Result<(), GateError> {
+        references: &'a [(String, String)],
+    ) -> Result<HashMap<usize, &'a str>, GateError> {
         let invalid = || GateError::invalid("invalid or incomplete panel references");
         let mut votes = HashMap::new();
         for (id, vote) in references {
@@ -170,16 +187,66 @@ impl ChoicePanel {
                 return Err(invalid());
             }
         }
+        Ok(votes)
+    }
+
+    fn for_each_effect(
+        &self,
+        references: &[(String, String)],
+        mut visit: impl FnMut(ChoiceEffect),
+    ) -> Result<(), GateError> {
+        let votes = self.votes(references)?;
         for change in &self.changes {
-            let &truth = votes.get(&change.index).ok_or_else(invalid)?;
-            let outcome = |display| ChoiceOutcome::classify(display, truth, &self.abstain);
-            visit(ChoiceEffect {
-                index: change.index,
-                original: outcome(change.before.as_deref()),
-                alternative: outcome(change.after.as_deref()),
-            });
+            let truth = votes
+                .get(&change.index)
+                .ok_or_else(|| GateError::invalid("invalid or incomplete panel references"))?;
+            visit(change.effect(truth, &self.abstain));
         }
         Ok(())
+    }
+
+    pub fn bounds(
+        &self,
+        trusted: &[(String, String)],
+        value: impl Fn(ChoiceOutcome) -> i32,
+    ) -> Result<ChoiceBounds, GateError> {
+        use ChoiceOutcome::*;
+        let votes = self.votes(trusted)?;
+        let [hit, blank, missed, spurious, swap] =
+            [Hit, CorrectBlank, Missed, Spurious, Swap].map(|outcome| i64::from(value(outcome)));
+        let weight = |outcome| match outcome {
+            Hit => hit,
+            CorrectBlank => blank,
+            Missed => missed,
+            Spurious => spurious,
+            Swap => swap,
+        };
+        let mut result = ChoiceBounds {
+            changed: self.changes.len(),
+            unresolved: 0,
+            lower: 0,
+            upper: 0,
+        };
+        let overflow = || GateError::invalid("panel value exceeds i64 range");
+        for change in &self.changes {
+            let delta = |key: &str| {
+                let effect = change.effect(key, &self.abstain);
+                weight(effect.alternative) - weight(effect.original)
+            };
+            let (lo, hi) = if let Some(key) = votes.get(&change.index) {
+                let exact = delta(key);
+                (exact, exact)
+            } else {
+                result.unresolved += 1;
+                self.keys
+                    .iter()
+                    .map(|key| delta(key))
+                    .fold((i64::MAX, i64::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)))
+            };
+            result.lower = result.lower.checked_add(lo).ok_or_else(overflow)?;
+            result.upper = result.upper.checked_add(hi).ok_or_else(overflow)?;
+        }
+        Ok(result)
     }
 
     pub fn score(&self, references: &[(String, String)]) -> Result<ChoiceDelta, GateError> {

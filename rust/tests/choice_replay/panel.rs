@@ -235,3 +235,126 @@ fn panel_keeps_opposing_votes_separate_by_manifest_position() {
     first.push(first[0].clone());
     assert!(panel.effects(&first).is_err());
 }
+
+fn badge_cost(outcome: sidepull::research::choice_replay::ChoiceOutcome) -> i32 {
+    use sidepull::research::choice_replay::ChoiceOutcome::*;
+    match outcome {
+        Hit | CorrectBlank => 0,
+        Missed => 1,
+        Swap | Spurious => 2,
+    }
+}
+
+#[test]
+fn unknown_labels_preserve_the_shared_reference_for_both_arms() {
+    let (ids, trials, rows) = sample();
+    let panel = compare(&ids, &trials, &rows).unwrap();
+    let refs = |v: &[&str]| {
+        ids.iter()
+            .cloned()
+            .zip(v.iter().map(|s| s.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let votes = refs(&["T", "U", "T", "U"]);
+    let exact = panel.score(&votes).unwrap();
+    let fixed = panel.bounds(&votes, badge_cost).unwrap();
+    assert_eq!((fixed.changed, fixed.unresolved), (4, 0));
+    assert_eq!(fixed.lower, exact.wrong * 2 + exact.missed);
+    assert_eq!(fixed.lower, fixed.upper);
+    let some = &votes[..3];
+    assert!(panel.score(some).is_err());
+    let uncertain = panel.bounds(some, badge_cost).unwrap();
+    assert_eq!(uncertain.unresolved, 1);
+    assert_eq!(
+        (uncertain.lower, uncertain.upper),
+        (fixed.lower - 3, fixed.upper)
+    );
+    let no_hits = |effect| {
+        i32::from(matches!(
+            effect,
+            sidepull::research::choice_replay::ChoiceOutcome::Hit
+        ))
+    };
+    let hits = panel.bounds(some, no_hits).unwrap();
+    assert_eq!((hits.lower, hits.upper), (exact.hits, exact.hits + 1));
+    let mut first = some.to_vec();
+    first.push((ids[5].clone(), "U".into()));
+    assert_eq!(panel.bounds(&first, badge_cost).unwrap(), uncertain);
+    first.push(first[3].clone());
+    assert!(panel.bounds(&first, badge_cost).is_err());
+    assert!(
+        panel
+            .bounds(&[(hash("other"), "U".into())], badge_cost)
+            .is_err()
+    );
+    assert!(
+        panel
+            .bounds(&[(ids[5].clone(), "other".into())], badge_cost)
+            .is_err()
+    );
+}
+
+#[test]
+fn bounds_match_exhaustive_judging_for_all_known_subsets() {
+    let (ids, tests, rows) = sample();
+    let panel = compare(&ids, &tests, &rows).unwrap();
+    let keys = &tests[0].source.keys;
+    for mask in 0..16 {
+        let trusted: Vec<_> = (0..4)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| (ids[i].clone(), keys[i].clone()))
+            .collect();
+        let bounds = panel.bounds(&trusted, badge_cost).unwrap();
+        let mut exact = vec![];
+        for mut assignment in 0..keys.len().pow(bounds.unresolved as u32) {
+            let mut labels = trusted.clone();
+            for (i, id) in ids.iter().take(4).enumerate() {
+                if mask & (1 << i) == 0 {
+                    labels.push((id.clone(), keys[assignment % keys.len()].clone()));
+                    assignment /= keys.len();
+                }
+            }
+            let result = panel.score(&labels).unwrap();
+            exact.push(2 * result.wrong + result.missed);
+        }
+        assert_eq!(bounds.lower, *exact.iter().min().unwrap());
+        assert_eq!(bounds.upper, *exact.iter().max().unwrap());
+    }
+}
+
+#[test]
+fn equal_displays_have_zero_effect_without_references() {
+    let (ids, tests, rows) = sample();
+    let same = [rows[0].clone(), rows[0].clone()];
+    let panel = compare(&ids, &[tests[0].clone(), tests[0].clone()], &same).unwrap();
+    let limits = panel.bounds(&[], badge_cost).unwrap();
+    assert_eq!(
+        (
+            limits.changed,
+            limits.unresolved,
+            limits.lower,
+            limits.upper
+        ),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn bounds_fix_one_value_per_outcome_and_widen_before_subtracting() {
+    let (ids, tests, rows) = sample();
+    let panel = compare(&ids, &tests, &rows).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let bounds = panel
+        .bounds(&[], |outcome| {
+            calls.set(calls.get() + 1);
+            if badge_cost(outcome) == 0 {
+                i32::MIN
+            } else {
+                i32::MAX
+            }
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 5);
+    let extreme = i64::from(u32::MAX) * bounds.changed as i64;
+    assert_eq!((bounds.lower, bounds.upper), (-extreme, extreme));
+}
