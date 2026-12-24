@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sidepull::research::choice_replay::{
-    ChoiceOutcome, ChoicePanel, ChoiceReadout, ChoiceRun, ChoiceTrial,
+    ChoiceOutcome, ChoicePanel, ChoiceRanks, ChoiceReadout, ChoiceRun, ChoiceTrial,
 };
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -38,20 +38,39 @@ fn compare(mode: &str, trials: [&ChoiceTrial; 2], input: Inputs) -> Result<Value
         trial: trials[1],
         rows: &input.alternative,
     };
-    let panel = ChoicePanel::compare(&input.manifest, original, alternative)
-        .map_err(|_| "incompatible trials, manifest or readouts")?;
-    if mode == "changes" {
-        if !input.references.is_empty() || input.max_revisions != 0 {
-            return Err("remove all references and revision budgets before selection");
+    if matches!(mode, "changes" | "rank-changes")
+        && (!input.references.is_empty() || input.max_revisions != 0)
+    {
+        return Err("remove all references and revision budgets before selection");
+    }
+    let selection =
+        |indices: Vec<usize>| Ok(json!({"cases":input.manifest.len(),"changed_rows":indices}));
+    match mode {
+        "changes" | "score" => {
+            let panel = ChoicePanel::compare(&input.manifest, original, alternative)
+                .map_err(|_| "incompatible trials, manifest or readouts")?;
+            if mode == "changes" {
+                return selection(panel.changed_rows().collect());
+            }
+            score(&panel, &input)
         }
-        return Ok(json!({
-            "cases": input.manifest.len(),
-            "changed_rows": panel.changed_rows().collect::<Vec<_>>(),
-        }));
+        "rank-changes" | "rank-score" => {
+            let ranks = ChoiceRanks::compare(&input.manifest, original, alternative)
+                .map_err(|_| "incompatible inputs or ambiguous display ranking")?;
+            if mode == "rank-changes" {
+                return selection(ranks.changed_rows().into_iter().collect());
+            }
+            Ok(json!({
+                "observed": score(&ranks.observed, &input)?,
+                "at_original_count": score(&ranks.at_original_count, &input)?,
+                "at_alternative_count": score(&ranks.at_alternative_count, &input)?,
+            }))
+        }
+        _ => Err("unknown comparison mode"),
     }
-    if mode != "score" {
-        return Err("expected changes or score");
-    }
+}
+
+fn score(panel: &ChoicePanel, input: &Inputs) -> Result<Value> {
     let invalid = |_| "invalid panel references";
     let refs = &input.references;
     let budget = input.max_revisions;
@@ -73,12 +92,12 @@ fn compare(mode: &str, trials: [&ChoiceTrial; 2], input: Inputs) -> Result<Value
 }
 
 fn run(args: &[std::ffi::OsString], source: impl Read) -> Result<Value> {
-    let usage = "usage: choice-panel changes|score ORIGINAL_TRIAL ALTERNATIVE_TRIAL < panel.json";
+    let usage = "usage: choice-panel changes|score|rank-changes|rank-score ORIGINAL_TRIAL ALTERNATIVE_TRIAL < panel.json";
     let [mode, original, alternative] = args else {
         return Err(usage);
     };
     let mode = mode.to_str().ok_or(usage)?;
-    if !matches!(mode, "changes" | "score") {
+    if !matches!(mode, "changes" | "score" | "rank-changes" | "rank-score") {
         return Err(usage);
     }
     let trial = |path: &std::ffi::OsStr| -> Result<ChoiceTrial> {
@@ -173,6 +192,37 @@ mod tests {
         assert_eq!(robust["hit_delta"]["lower"], 0);
         let output = robust.to_string();
         assert!(!output.contains("active") && !output.contains(&"0".repeat(64)));
+    }
+
+    #[test]
+    fn blind_rank_selection_covers_votes_needed_at_either_count() {
+        let ([a, b], mut input) = example();
+        let read = |mode, data: &Value| process(mode, [&a, &b], data.to_string().as_bytes());
+        input["alternative"][1][1]["logits"][0] = json!(0.);
+        input["alternative"][2][1]["logits"][0] = json!(1.);
+        let observed = read("changes", &input).unwrap();
+        assert_eq!(observed["changed_rows"], json!([0]));
+        let matched = read("rank-changes", &input).unwrap();
+        assert_eq!(matched, json!({"cases":3,"changed_rows":[0,1]}));
+        input["references"] = json!([[input["manifest"][0], "active"]]);
+        assert!(read("rank-changes", &input).is_err());
+        let partial = read("rank-score", &input).unwrap();
+        assert_eq!(partial["observed"], read("score", &input).unwrap());
+        assert_eq!(partial["at_original_count"]["cost_delta"]["unresolved"], 1);
+        assert!(partial["at_original_count"]["observed_delta"].is_null());
+        assert_eq!(
+            partial["at_alternative_count"]["cost_delta"]["unresolved"],
+            0
+        );
+        let extra = json!([input["manifest"][1], "unclear"]);
+        input["references"].as_array_mut().unwrap().push(extra);
+        let full = read("rank-score", &input).unwrap();
+        assert_eq!(full["at_original_count"]["cost_delta"]["upper"], -3);
+        assert_eq!(full["at_alternative_count"]["cost_delta"]["upper"], 0);
+        assert!(!full.to_string().contains(&"1".repeat(64)));
+        input["alternative"][2][1]["logits"][0] = json!(0.);
+        assert!(read("score", &input).is_ok());
+        assert!(read("rank-score", &input).is_err());
     }
 
     #[test]

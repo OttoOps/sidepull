@@ -244,6 +244,28 @@ Use `effects` when an aggregate gain might hide a regression. It returns one row
 
 For sender-level analysis, join these positions to private groups locally. Give unchanged rows zero paired effect and retain their groups and denominators. Run this for each judge independently before averaging. A hit becoming a swap under one judge can look like a swap becoming a hit under the other. Both matter even when the totals cancel. The types carry no text, class names, case keys or sender IDs. A row position can still link back to a private record through its manifest.
 
+### Compare rankings at the same display count
+
+Suppose one trial displays 24 badges and the other displays 20. Compare both at 24 and both at 20 before deciding how much of a quality change comes from selecting better rows. Keep the original comparison as well.
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoiceRanks, ChoiceRun};
+
+let ranks = ChoiceRanks::compare(
+    &manifest,
+    ChoiceRun { trial: &direct, rows: &first },
+    ChoiceRun { trial: &refit, rows: &second },
+)?;
+let positions = ranks.changed_rows();
+let observed = ranks.observed.score(&references)?;
+let at_first = ranks.at_original_count.score(&references)?;
+let at_second = ranks.at_alternative_count.score(&references)?;
+```
+
+Collect votes on the union returned by `changed_rows()`. A row can enter this set even when both gates originally agreed. For each trial, rank by the largest active probability after scale and offsets, keeping the abstention key in the denominator. At its own count the ranked selection must reproduce the trial's actual displays. A nonmonotone margin gate can fail this check. A tie across a cutoff or between a selected row's best active keys also fails. Ties completely inside or outside a selected group are fine when selected keys are unique.
+
+The example below also accepts `rank-changes` and `rank-score`. The first returns the union for blinded selection. The second returns three standard score objects under `observed`, `at_original_count` and `at_alternative_count`. Missing votes affect only comparisons where the row changed. Read the bounds separately. This diagnostic uses the entire batch to set counts. Use `match_display_count` on a separate calibration sample to fit a fixed intercept. See [ADR 0034](adr/0034-paired-display-counts.md).
+
 ### Bound the impact of uncertain references
 
 Use `bounds` to see whether an unresolved case could reverse the comparison. Pass only the trusted votes and one integer value per outcome. This example reports the change in total cost, with lower values preferred.

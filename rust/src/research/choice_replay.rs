@@ -1,6 +1,8 @@
 mod panel;
 mod rate;
-pub use panel::{ChoiceBounds, ChoiceDelta, ChoiceEffect, ChoiceOutcome, ChoicePanel, ChoiceRun};
+pub use panel::{
+    ChoiceBounds, ChoiceDelta, ChoiceEffect, ChoiceOutcome, ChoicePanel, ChoiceRanks, ChoiceRun,
+};
 
 pub use rate::ChoiceRateFit;
 
@@ -205,10 +207,13 @@ impl ChoiceTrial {
     }
 
     fn score(&self, logits: &[f64]) -> Result<ReplayScore, GateError> {
-        let p = stable_softmax(logits)?;
-        let i = best(&p);
+        self.gate(&stable_softmax(logits)?)
+    }
+
+    fn gate(&self, p: &[f64]) -> Result<ReplayScore, GateError> {
+        let i = best(p);
         let winner = self.source.keys[i].clone();
-        let margin = probability_margin(&p)?;
+        let margin = probability_margin(p)?;
         let displayed = (winner != self.abstain_key
             && p[i] >= self.minimum_probability
             && margin >= self.minimum_margin)

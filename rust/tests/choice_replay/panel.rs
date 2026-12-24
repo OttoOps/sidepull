@@ -1,3 +1,5 @@
+mod rank;
+
 use super::{ChoiceReadout, ChoiceTrial, fixture_scores, hash};
 use sidepull::research::choice_replay::{ChoiceDelta, ChoicePanel, ChoiceRun};
 

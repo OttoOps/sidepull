@@ -1,6 +1,9 @@
+mod rank;
+pub use rank::ChoiceRanks;
+
 use super::{ChoiceReadout, ChoiceTrial, GateError, is_sha256_hex};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::{collections::HashMap, sync::Arc};
 
 pub struct ChoiceRun<'a> {
     pub trial: &'a ChoiceTrial,
@@ -86,7 +89,7 @@ impl Change {
 }
 
 pub struct ChoicePanel {
-    rows: HashMap<String, usize>,
+    rows: Arc<HashMap<String, usize>>,
     keys: Vec<String>,
     abstain: String,
     changes: Vec<Change>,
@@ -95,22 +98,31 @@ pub struct ChoicePanel {
 }
 
 impl ChoiceRun<'_> {
-    fn display(&self, rows: &HashMap<String, usize>) -> Result<Vec<Option<String>>, GateError> {
+    fn aligned<T>(
+        &self,
+        rows: &HashMap<String, usize>,
+        mut map: impl FnMut(&ChoiceTrial, &ChoiceReadout) -> Result<T, GateError>,
+    ) -> Result<Vec<T>, GateError> {
         let error = || GateError::invalid("expected one readout per panel row");
         if self.rows.len() != rows.len() {
             return Err(error());
         }
-        let mut seen = HashSet::new();
-        let mut result = vec![None; rows.len()];
+        let mut values: Vec<_> = std::iter::repeat_with(|| None).take(rows.len()).collect();
         for (id, reading) in self.rows {
             let &index = rows.get(id).ok_or_else(error)?;
-            if !seen.insert(index) {
+            if values[index].is_some() {
                 return Err(error());
             }
             reading.validate()?;
-            result[index] = self.trial.evaluate(reading)?.displayed;
+            values[index] = Some(map(self.trial, reading)?);
         }
-        Ok(result)
+        values.into_iter().collect::<Option<_>>().ok_or_else(error)
+    }
+
+    fn display(&self, rows: &HashMap<String, usize>) -> Result<Vec<Option<String>>, GateError> {
+        self.aligned(rows, |trial, reading| {
+            Ok(trial.evaluate(reading)?.displayed)
+        })
     }
 }
 
@@ -120,6 +132,17 @@ impl ChoicePanel {
         original: ChoiceRun<'_>,
         alternative: ChoiceRun<'_>,
     ) -> Result<Self, GateError> {
+        let rows = Self::manifest(manifest, &original, &alternative)?;
+        let a = original.display(&rows)?;
+        let b = alternative.display(&rows)?;
+        Ok(Self::paired(rows, original.trial, a, b))
+    }
+
+    fn manifest(
+        manifest: &[String],
+        original: &ChoiceRun<'_>,
+        alternative: &ChoiceRun<'_>,
+    ) -> Result<Arc<HashMap<String, usize>>, GateError> {
         let mut compatible = original.trial.source.clone();
         compatible
             .adapter_sha256
@@ -139,8 +162,15 @@ impl ChoicePanel {
         {
             return Err(GateError::invalid("expected unique opaque panel keys"));
         }
-        let a = original.display(&rows)?;
-        let b = alternative.display(&rows)?;
+        Ok(Arc::new(rows))
+    }
+
+    fn paired(
+        rows: Arc<HashMap<String, usize>>,
+        trial: &ChoiceTrial,
+        a: Vec<Option<String>>,
+        b: Vec<Option<String>>,
+    ) -> Self {
         let original_shown = a.iter().flatten().count();
         let alternative_shown = b.iter().flatten().count();
         let changes = a
@@ -155,14 +185,14 @@ impl ChoicePanel {
                 })
             })
             .collect();
-        Ok(Self {
+        Self {
             rows,
-            keys: original.trial.source.keys.clone(),
-            abstain: original.trial.abstain_key.clone(),
+            keys: trial.source.keys.clone(),
+            abstain: trial.abstain_key.clone(),
             changes,
             original_shown,
             alternative_shown,
-        })
+        }
     }
 
     pub fn changed_rows(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
