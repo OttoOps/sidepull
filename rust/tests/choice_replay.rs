@@ -1,4 +1,5 @@
 mod panel;
+mod rate;
 
 use super::*;
 use sidepull::research::choice_replay::{ChoiceReadout, ChoiceSource, ChoiceTrial};

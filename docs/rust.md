@@ -199,6 +199,28 @@ For example, an Activity study charges two for a wrong displayed class and one f
 
 This research helper has no persistence, serving or routing side effects. [ADR 0032](adr/0032-offline-prepared-choice-replay.md) describes the limits of offline replay.
 
+### Match the number of visible choices
+
+Use a separate calibration sample when one rule shows substantially fewer badges. Fix the target count with the baseline on those same cases. This fit uses no reference labels. Each readout supplied to the method must belong to one pinned source.
+
+```rust,ignore
+let fit = candidate.match_display_count(&calibration, baseline_displays)?;
+let trial = &fit.trial;
+let comparison = held_out.compare_trials(&candidate, trial)?;
+```
+
+Freeze the fitted trial before evaluating held-out cases. The target is a count on the calibration sample. It does not impose a quota on future requests. Record `requested`, `matched`, `available` and `samples`. The fitted `adjustment` adds to the existing abstention offset after logit scaling. The active ranking, probability floor and minimum margin stay fixed. This rule changes a display score and makes no probability calibration claim.
+
+A probability floor `p` strictly between 0.5 and 1 guarantees a gap of at least `2p - 1` to the runner-up. The method rejects a stricter gap. Let `w` be the best active key and `u` the abstention key. After applying the trial, the highest additional offset that can display `w` is
+
+```text
+z[w] - z[u] + ln((1 - p) / p - sum(exp(z[j] - z[w]) for j != w, u))
+```
+
+A nonpositive logarithm argument means another active choice already takes too much probability mass. Such cases do not contribute to `available`. Equal cutoffs stay together. Pick the nearest attainable count, preferring fewer on a tie. Keep zero adjustment if the trial already attains that count. Otherwise use a midpoint between the adjacent cutoffs, or one logit outside the range at an extreme. Replay the calibration sample and reject a count that cannot be reproduced.
+
+Use a new fit for each adapter and prompt identity. Keep any analysis combining held-out scores from separately trained folds in the experiment's own provenance ledger. The library rejects mixed adapters even if the label order is identical.
+
 ### Compare two sets of saved decisions
 
 Freeze a manifest before collecting either run. Give each case an independent random 256-bit hex key and use it only for this comparison. Keep the keys local. Avoid hashes of text, user identifiers and other guessable inputs. Each row is a pair of that key and its own compact readout. Pin each trial separately, including the adapter expected for that run. Preserve the association between raw cases and any caller-side formatting in your own private collection record.

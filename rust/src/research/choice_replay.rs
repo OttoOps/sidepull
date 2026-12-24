@@ -1,5 +1,8 @@
 mod panel;
+mod rate;
 pub use panel::{ChoiceBounds, ChoiceDelta, ChoiceEffect, ChoiceOutcome, ChoicePanel, ChoiceRun};
+
+pub use rate::ChoiceRateFit;
 
 use crate::{
     Engine, GLIMMER_PROMPT_VERSION, PREPARED_VERSION, PreparedDecision,
@@ -175,6 +178,10 @@ impl ChoiceTrial {
     }
 
     fn evaluate(&self, readout: &ChoiceReadout) -> Result<ReplayScore, GateError> {
+        self.score(&self.transformed(readout)?)
+    }
+
+    fn transformed(&self, readout: &ChoiceReadout) -> Result<Vec<f64>, GateError> {
         if self.source != readout.source {
             return Err(GateError::invalid("prepared choice source mismatch"));
         }
@@ -194,7 +201,7 @@ impl ChoiceTrial {
             .zip(&self.offsets)
             .map(|(value, bias)| value * self.logit_scale + bias)
             .collect();
-        self.score(&shifted)
+        Ok(shifted)
     }
 
     fn score(&self, logits: &[f64]) -> Result<ReplayScore, GateError> {
