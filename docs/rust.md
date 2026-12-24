@@ -199,6 +199,24 @@ For example, an Activity study charges two for a wrong displayed class and one f
 
 This research helper has no persistence, serving or routing side effects. [ADR 0032](adr/0032-offline-prepared-choice-replay.md) describes the limits of offline replay.
 
+### Compare two sets of saved decisions
+
+Freeze a manifest before collecting either run. Give each case an independent random 256-bit hex key and use it only for this comparison. Keep the keys local. Avoid hashes of text, user identifiers and other guessable inputs. Each row is a pair of that key and its own compact readout. Pin each trial separately, including the adapter expected for that run. Preserve the association between raw cases and any caller-side formatting in your own private collection record.
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoicePanel, ChoiceRun};
+
+let panel = ChoicePanel::compare(
+    &manifest,
+    ChoiceRun { trial: &direct, rows: &first },
+    ChoiceRun { trial: &refit, rows: &second },
+)?;
+let positions = panel.changed_rows().collect::<Vec<_>>();
+let delta = panel.score(&references)?;
+```
+
+The zero-based positions index the frozen manifest, independent of collection order. A vote pairs the local key with a rubric key. Obtain a vote for every changed display, including changes to or from a blank. Unchanged rows can serve as decoys. Score each judge separately. If a blank replaces a wrong visible activity on an active case, the wrong and swap counts decrease by one and the miss count increases by one. Equal displays cancel, including two suppressed winners. These differences do not identify either system's absolute accuracy. See [ADR 0033](adr/0033-paired-choice-panel.md).
+
 ## Refit calibration for a new prompt identity
 
 A calibration table binds to `model_sha256`, `runtime_sha256` and

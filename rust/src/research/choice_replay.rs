@@ -1,3 +1,6 @@
+mod panel;
+pub use panel::{ChoiceDelta, ChoicePanel, ChoiceRun};
+
 use crate::{
     Engine, GLIMMER_PROMPT_VERSION, PREPARED_VERSION, PreparedDecision,
     gate::{GateError, is_sha256_hex, probability_margin, stable_softmax},
