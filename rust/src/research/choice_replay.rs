@@ -126,6 +126,21 @@ impl ChoiceReadout {
         Ok(record)
     }
 
+    pub fn compare_trials(
+        &self,
+        baseline: &ChoiceTrial,
+        candidate: &ChoiceTrial,
+    ) -> Result<ChoiceComparison, GateError> {
+        self.validate()?;
+        if baseline.abstain_key != candidate.abstain_key {
+            return Err(GateError::invalid("prepared choice abstention mismatch"));
+        }
+        Ok(ChoiceComparison {
+            original: baseline.evaluate(self)?,
+            alternative: candidate.evaluate(self)?,
+        })
+    }
+
     fn validate(&self) -> Result<(), GateError> {
         self.source.validate()?;
         if self.logits.len() != self.source.keys.len() || !self.logits.iter().all(|x| x.is_finite())
@@ -139,6 +154,14 @@ impl ChoiceReadout {
 impl ChoiceTrial {
     pub fn compare(&self, readout: &ChoiceReadout) -> Result<ChoiceComparison, GateError> {
         readout.validate()?;
+        let alternative = self.evaluate(readout)?;
+        Ok(ChoiceComparison {
+            original: self.score(&readout.logits)?,
+            alternative,
+        })
+    }
+
+    fn evaluate(&self, readout: &ChoiceReadout) -> Result<ReplayScore, GateError> {
         if self.source != readout.source {
             return Err(GateError::invalid("prepared choice source mismatch"));
         }
@@ -158,10 +181,7 @@ impl ChoiceTrial {
             .zip(&self.offsets)
             .map(|(value, bias)| value * self.logit_scale + bias)
             .collect();
-        Ok(ChoiceComparison {
-            original: self.score(&readout.logits)?,
-            alternative: self.score(&shifted)?,
-        })
+        self.score(&shifted)
     }
 
     fn score(&self, logits: &[f64]) -> Result<ReplayScore, GateError> {

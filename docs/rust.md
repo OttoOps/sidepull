@@ -191,6 +191,10 @@ let scores = trial.compare(&readout)?;
 
 The trial must carry its own expected `source`. Pin the model, runtime, adapter, exact rubric, prepared prompt version and ordered keys when fitting the trial. Reject a different source. The alternative uses `softmax(logit_scale * logits + offsets)` in key order. Both comparisons use the same `minimum_probability` and `minimum_margin`, inclusive. Winning `abstain_key` or missing either threshold yields `displayed: None`. A caller can compare the two displayed choices to its references without a worker.
 
+When the display thresholds also change, use `readout.compare_trials(&baseline, &candidate)?`. Each trial applies its own scale, offsets, minimum probability and minimum margin. The two trials must refer to the same readout source and designate the same abstention key. The first score is the transformed baseline. For an unchanged baseline use scale one, zero offsets and the original display thresholds.
+
+For example, an Activity study charges two for a wrong displayed class and one for a blank on an active note. Under calibrated probabilities the expected cost of showing class `k` is `2 * (1 - p[k])`. Leaving it blank costs `1 - p[U]`. Adding `ln(2)` to the calibrated abstention logit and using a 0.50 threshold with zero minimum margin implements that comparison, with display eligible at equal cost. Keep the original 0.60 and 0.15 thresholds on the baseline. A probability after this cost adjustment is a decision score. Use the unadjusted probabilities to assess calibration.
+
 This research helper has no persistence, serving or routing side effects. [ADR 0032](adr/0032-offline-prepared-choice-replay.md) describes the limits of offline replay.
 
 ## Refit calibration for a new prompt identity

@@ -179,3 +179,57 @@ fn reject_mismatched_bindings_and_malformed_trials() {
     duplicate.source = row.source.clone();
     assert!(duplicate.compare(&row).is_err());
 }
+
+#[test]
+fn trials_keep_their_own_transform_and_display_gate() {
+    let (mut row, mut baseline) = fixture_scores();
+    baseline.logit_scale = 1.;
+    baseline.offsets.fill(0.);
+    let mut candidate = baseline.clone();
+    candidate.minimum_probability = 0.50;
+    candidate.minimum_margin = 0.;
+    candidate.offsets[5] = std::f64::consts::LN_2;
+
+    for (probabilities, before, after) in [
+        ([0.19, 0.13, 0.56, 0.04, 0.03, 0.05], None, Some("R")),
+        ([0.04, 0.03, 0.62, 0.01, 0.02, 0.28], Some("R"), None),
+        ([0.01, 0.01, 0.91, 0.02, 0.03, 0.02], Some("R"), Some("R")),
+    ] {
+        row.logits = probabilities.map(f64::ln).to_vec();
+        let pair = row.compare_trials(&baseline, &candidate).unwrap();
+        assert_eq!(pair.original.displayed.as_deref(), before);
+        assert_eq!(pair.alternative.displayed.as_deref(), after);
+        let cost_display = 2. * (1. - probabilities[2]);
+        let cost_blank = 1. - probabilities[5];
+        assert_eq!(
+            pair.alternative.displayed.is_some(),
+            cost_display < cost_blank
+        );
+        let reverse = row.compare_trials(&candidate, &baseline).unwrap();
+        assert_eq!(reverse.original, pair.alternative);
+        assert_eq!(reverse.alternative, pair.original);
+    }
+
+    let mut restrictive = candidate.clone();
+    restrictive.minimum_margin = 1.;
+    let pair = row.compare_trials(&restrictive, &candidate).unwrap();
+    assert!(pair.original.displayed.is_none());
+    assert!(pair.alternative.displayed.is_some());
+}
+
+#[test]
+fn reject_incomparable_or_invalid_baselines_and_alternatives() {
+    let (mut row, trial) = fixture_scores();
+    let mut wrong_source = trial.clone();
+    wrong_source.source.keys.swap(0, 1);
+    let mut wrong_abstention = trial.clone();
+    wrong_abstention.abstain_key = "R".into();
+    let mut invalid = trial.clone();
+    invalid.minimum_probability = f64::NAN;
+    for bad in [wrong_source, wrong_abstention, invalid] {
+        assert!(row.compare_trials(&bad, &trial).is_err());
+        assert!(row.compare_trials(&trial, &bad).is_err());
+    }
+    row.logits.pop();
+    assert!(row.compare_trials(&trial, &trial).is_err());
+}
