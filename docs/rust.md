@@ -268,6 +268,28 @@ Use `panel.revision_bounds(&votes, k, cost)` to ask what the paired difference c
 
 For each supplied vote on a changed display the method finds the smallest and largest possible paired effects over the rubric. The lower endpoint takes the `k` largest decreases from observed effects. The upper endpoint takes the `k` largest increases. Each endpoint is attainable because cases can be revised independently. For example, a cost interval strictly below zero after two revisions means any two corrections still leave the alternative cheaper on that panel. This sensitivity calculation assigns no likelihood to a mistake. A shared reference error affecting several cases consumes one revision per affected case.
 
+### Run the saved choice comparison
+
+The [choice-panel example](../rust/examples/choice_panel.rs) reads two independently frozen `ChoiceTrial` files and one JSON object on standard input. It uses no model, network, engine or service. Test it with `cargo +1.95.0 test --locked --example choice-panel`. Keep the real inputs and output on the machine holding the private readouts. Use a local copy of the compiled example there. A remote build runner should receive only source and synthetic fixtures.
+
+```sh
+choice-panel changes original.json alternative.json < blinded.json
+choice-panel score original.json alternative.json < voted.json
+```
+
+Supply the following fields together in the input object.
+
+| Field | Value |
+| --- | --- |
+| `manifest` | Array of unique, opaque row keys in the precommitted order |
+| `original` and `alternative` | Each is an array of `[row_key, choice_readout]` pairs covering exactly the manifest. Use the complete serialized `ChoiceReadout` with its captured source and raw logits. Collection orders can differ. |
+| `references` | Optional array of `[row_key, rubric_key]` pairs from one judge. Omit it when selecting changes. |
+| `max_revisions` | Optional nonnegative integer number of supplied references that could change, zero by default |
+
+Run `changes` before collecting labels. It returns only the case count and zero-based positions of changed displays. Keep the positions local. Shuffle the items with controls and remove identifying information before any separately authorized review. A trial must come from the original study. Copying provenance from an unrelated saved score invalidates the comparison.
+
+Run `score` separately for each judge. All differences are alternative minus original. `observed_delta` is null until each changed decision has a vote. `cost_delta` and `hit_delta` give exact total ranges for all missing votes and the specified revision budget. One wrong display costs two, a miss costs one and a correct decision costs zero. A swap is one wrong display. Bounds describe possible scores under other labels, without estimating the probability of those changes. The example returns only aggregates and static error messages.
+
 ## Refit calibration for a new prompt identity
 
 A calibration table binds to `model_sha256`, `runtime_sha256` and
