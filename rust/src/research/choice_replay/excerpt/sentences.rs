@@ -1,10 +1,11 @@
 use super::{ELLIPSIS, GateError, MAX_PARTS, RankedExcerpt, invalid};
 
+fn punctuation(prefix: &str) -> bool {
+    prefix.ends_with(['.', '!', '?', ';'])
+}
+
 fn boundary(prefix: &str) -> bool {
-    prefix
-        .strip_suffix(['"', '\'', ')', ']'])
-        .unwrap_or(prefix)
-        .ends_with(['.', '!', '?', ';'])
+    punctuation(prefix.strip_suffix(['"', '\'', ')', ']']).unwrap_or(prefix))
 }
 
 fn append(ends: &mut Vec<usize>, end: usize) -> Result<(), GateError> {
@@ -15,7 +16,7 @@ fn append(ends: &mut Vec<usize>, end: usize) -> Result<(), GateError> {
     Ok(())
 }
 
-fn boundaries(state: &str, limit: usize) -> Result<Vec<usize>, GateError> {
+fn boundaries(state: &str, limit: usize, split: fn(&str) -> bool) -> Result<Vec<usize>, GateError> {
     if state.chars().count() <= limit {
         return Ok(vec![state.len()]);
     }
@@ -28,7 +29,7 @@ fn boundaries(state: &str, limit: usize) -> Result<Vec<usize>, GateError> {
     for end in state
         .match_indices(' ')
         .map(|(i, _)| i)
-        .filter(|&i| boundary(&state[..i]))
+        .filter(|&i| split(&state[..i]))
         .chain(std::iter::once(state.len()))
     {
         let mut remaining = state[start..end].chars().count();
@@ -57,9 +58,28 @@ impl RankedExcerpt {
         state: &str,
         selector_sha256: &str,
         limit_chars: usize,
+        score: impl FnMut(&str) -> f64,
+    ) -> Result<Self, GateError> {
+        Self::rank(state, selector_sha256, limit_chars, boundary, score)
+    }
+
+    pub fn by_punctuation(
+        state: &str,
+        selector_sha256: &str,
+        limit_chars: usize,
+        score: impl FnMut(&str) -> f64,
+    ) -> Result<Self, GateError> {
+        Self::rank(state, selector_sha256, limit_chars, punctuation, score)
+    }
+
+    fn rank(
+        state: &str,
+        selector_sha256: &str,
+        limit_chars: usize,
+        split: fn(&str) -> bool,
         mut score: impl FnMut(&str) -> f64,
     ) -> Result<Self, GateError> {
-        let ends = boundaries(state, limit_chars)?;
+        let ends = boundaries(state, limit_chars, split)?;
         let mut plan = Self {
             selector_sha256: selector_sha256.to_owned(),
             limit_chars,

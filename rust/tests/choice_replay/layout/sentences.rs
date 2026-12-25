@@ -98,3 +98,21 @@ fn do_not_score_short_or_rejected_text() {
     assert!(RankedExcerpt::by_sentence(&source, "test", 40, |_| panic!()).is_err());
     assert!(RankedExcerpt::by_sentence(&source, POLICY, 0, |_| panic!()).is_err());
 }
+
+#[test]
+fn immediate_punctuation_is_distinct_from_closing_delimiters() {
+    let source = "Old. \"Old.\" After. See?] Now! End.";
+    let mut kept = vec![];
+    let plan = RankedExcerpt::by_punctuation(source, POLICY, 32, |t| {
+        kept.push(t.to_owned());
+        f64::from(u8::from(t.contains("Now")))
+    })
+    .unwrap();
+    assert_eq!(kept, ["Old.", "\"Old.\" After.", "See?] Now!", "End."]);
+    assert_eq!(plan.priority, [2, 3, 0, 1]);
+    let split = RankedExcerpt::by_sentence(source, POLICY, 32, |_| 0.0).unwrap();
+    assert_eq!(split.ends.len(), 6);
+    assert_ne!(plan.sha256(source).unwrap(), split.sha256(source).unwrap());
+    let bad = format!("{source} <|turn>");
+    assert!(RankedExcerpt::by_punctuation(&bad, POLICY, 32, |_| panic!()).is_err());
+}

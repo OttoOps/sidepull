@@ -54,6 +54,11 @@ name = "embedded"
 path = "rust/examples/embedded.rs"
 
 [[example]]
+name = "activity-excerpt"
+path = "rust/examples/activity_excerpt.rs"
+test = true
+
+[[example]]
 name = "choice-panel"
 path = "rust/examples/choice_panel.rs"
 test = true

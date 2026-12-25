@@ -231,6 +231,19 @@ let result = reader.capture_excerpt(&flat_note, &plan, &expected).await?;
 
 If the source fits, the result contains one piece and the scorer is never called. Otherwise the constructor recognizes a space after a period, exclamation point, question mark or semicolon, including one intervening closing ASCII quote, parenthesis or square bracket. For a 400-character limit, a piece over 390 characters splits at the last space in the first 240 characters, with at least 100 characters to its left. Other budgets scale the window and minimum to three fifths and one quarter, rounded down, reserving ten characters for omission markers and spaces. An unsplittable run, more than 128 pieces or a nonfinite score fails the request. Equal scores favor either endpoint, then the later position. Check `ends`, `priority` and the projection digest against the reference before collecting results.
 
+### Try a time-based Activity excerpt
+
+The [Activity example](adr/0038-offline-activity-excerpt.md) ranks sentences with English tense and progress cues. Pass **one already redacted, flat JSON string** before the application's clipping step. The example accepts up to 64 KiB of JSON including the final newline. The character budget is 400. This fixture needs no model, server or live board.
+
+```sh
+printf '%s\n' '"Earlier tests passed. I am reviewing the change now."' |
+  cargo +1.95.0 run --locked --example activity-excerpt
+```
+
+The result contains `plan`, `projection_sha256` and `selected_chars`. It omits source and excerpt text. Keep the recipe and digest private. Deserialize `plan` as a `RankedExcerpt` and use `render` with the same redacted source. Compare the projection against the independent manifest before supplying it to `capture_excerpt`. Computing an expectation from the same output would miss a change to the ranking policy. The example has no access to the board's configured redactor. Never feed it raw board data.
+
+`RankedExcerpt::by_punctuation` has the same arguments and validation as `by_sentence`. It places a boundary only at a space immediately after `.`, `!`, `?` or `;`. The existing constructor also looks past one closing delimiter. The example uses the narrower rule to reproduce the original time-cue comparison. Keep the two selector identities distinct. Short inputs retain their exact bytes. The example favors present or continuous work and discounts completed, future and quoted work. It does not infer ownership or understand negation.
+
 ### Compare a display rule on cached adapted choices
 
 Capture the compact readout with the engine and the live adapted handle that made the decision. Do this before invalidation. The engine checks the handle generation. Capture checks the model, runtime and exact token mapping against the engine profile. Pair the diagnostic with its actual request at collection time. Keep the readout private.
