@@ -217,6 +217,20 @@ Freeze `projection_sha256` from this compact JSON array using the encoding above
 
 The renderer tries each piece once in priority order. It keeps a piece if the total after insertion fits, with retained text in original order and one `...` for each consecutive gap. It rejects invalid boundaries, repeated or missing indices, hidden control tokens and budgets that admit no piece. A changed omitted word invalidates the projection even when the final state is identical. Use `plan.render(&flat_note)` for fixture checks. No text is redacted by this function.
 
+### Build the recipe locally
+
+[Sentence ranking](adr/0037-sentence-ranking.md) accepts a deterministic scorer supplied by the caller. This example favors a phrase on a flat, already redacted note. Use an independently prepared selector digest and expectation in a real comparison.
+
+```rust,ignore
+let plan = RankedExcerpt::by_sentence(&flat_note, &selector_sha256, 400, |sentence| {
+    if sentence.contains("in progress") { 1.0 } else { 0.0 }
+})?;
+let selected = plan.render(&flat_note)?;
+let result = reader.capture_excerpt(&flat_note, &plan, &expected).await?;
+```
+
+If the source fits, the result contains one piece and the scorer is never called. Otherwise the constructor recognizes a space after a period, exclamation point, question mark or semicolon, including one intervening closing ASCII quote, parenthesis or square bracket. For a 400-character limit, a piece over 390 characters splits at the last space in the first 240 characters, with at least 100 characters to its left. Other budgets scale the window and minimum to three fifths and one quarter, rounded down, reserving ten characters for omission markers and spaces. An unsplittable run, more than 128 pieces or a nonfinite score fails the request. Equal scores favor either endpoint, then the later position. Check `ends`, `priority` and the projection digest against the reference before collecting results.
+
 ### Compare a display rule on cached adapted choices
 
 Capture the compact readout with the engine and the live adapted handle that made the decision. Do this before invalidation. The engine checks the handle generation. Capture checks the model, runtime and exact token mapping against the engine profile. Pair the diagnostic with its actual request at collection time. Keep the readout private.

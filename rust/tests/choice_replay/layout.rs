@@ -1,4 +1,5 @@
 mod excerpt;
+mod sentences;
 use super::*;
 use sidepull::research::choice_replay::{ChoiceLayout, FrozenPrompt};
 

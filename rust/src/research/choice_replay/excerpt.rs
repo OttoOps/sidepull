@@ -1,3 +1,5 @@
+mod sentences;
+
 use super::{FrozenPrompt, GateError, is_sha256_hex, layout::valid_text};
 use crate::native::hash;
 use serde::{Deserialize, Serialize};
