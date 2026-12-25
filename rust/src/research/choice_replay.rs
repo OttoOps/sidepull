@@ -3,6 +3,8 @@ pub use excerpt::{FrozenExcerpt, RankedExcerpt};
 mod layout;
 pub use layout::{ChoiceLayout, FrozenPrompt, PreparedChoice, VerifiedChoice};
 mod panel;
+mod phrases;
+pub use phrases::{PhraseBinding, PhraseLayout, PhrasePrompt, PhraseReadout, PhraseScore};
 mod rate;
 pub use panel::{
     ChoiceBounds, ChoiceDelta, ChoiceEffect, ChoiceOutcome, ChoicePanel, ChoiceRanks, ChoiceRun,

@@ -244,6 +244,19 @@ The result contains `plan`, `projection_sha256` and `selected_chars`. It omits s
 
 `RankedExcerpt::by_punctuation` has the same arguments and validation as `by_sentence`. It places a boundary only at a space immediately after `.`, `!`, `?` or `;`. The existing constructor also looks past one closing delimiter. The example uses the narrower rule to reproduce the original time-cue comparison. Keep the two selector identities distinct. Short inputs retain their exact bytes. The example favors present or continuous work and discounts completed, future and quoted work. It does not infer ownership or understand negation.
 
+### Replay a variable phrase choice offline
+
+Use [PhraseLayout](adr/0039-phrase-replay.md) with an already screened one-line title, instructions, two to eight distinct literal phrases in original order and a description for `unclear`. The first phrase maps to `c1`. The final option always abstains. The following synthetic check compiles the stripped question and prints its content digest and width. It starts no worker.
+
+```sh
+printf '%s\n' '{"action":"inspect","layout":{"state":"Fix duplicate receipts after reconnect","instructions":"Choose the best name.","phrases":["duplicate receipts","reconnect"],"unclear":"Neither phrase."}}' |
+  cargo +1.95.0 run --locked --example phrase-replay
+```
+
+`PhraseLayout::compile()?.request()` provides a normal state-first request for the trusted host. Freeze the expected rendered prompt separately before scoring. For a saved record, use `action` set to `replay`, the identical `layout`, the question's `diagnostic` object and the independent `expected` fields from `PhraseBinding`. These are `content_sha256`, `model_sha256`, `runtime_sha256`, `prompt_sha256`, `prompt_tokens` and `label_token_ids` in A-first order. The first digest covers the user content only. The prompt digest covers the exact native template and answer prefix. Never derive the expected fields from the diagnostic under test.
+
+Pass one JSON object of at most 64 KiB on standard input to the compiled example. Keep private records on their original machine. Inspect returns only a digest and option count. Replay returns two digests, the `stripped` decision and the `stripped_shape` alternative. The latter combines centered scores, a blank intercept, Unicode character count divided by 32 and whitespace-delimited word count divided by six. Both keep the original order and display a nonblank winner at probability 0.60 or above with margin at least 0.15. Neither uses the numbered prompt's scores. See the [synthetic parity tests](../rust/examples/phrase_replay/tests.rs).
+
 ### Compare a display rule on cached adapted choices
 
 Capture the compact readout with the engine and the live adapted handle that made the decision. Do this before invalidation. The engine checks the handle generation. Capture checks the model, runtime and exact token mapping against the engine profile. Pair the diagnostic with its actual request at collection time. Keep the readout private.
