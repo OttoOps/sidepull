@@ -53,7 +53,7 @@ pub use harness::{
 };
 #[cfg(feature = "server")]
 pub use http::{router, snapshot_router};
-pub use native::NativeConfig;
+pub use native::{NativeConfig, PreparedAdapter};
 
 use calibration::Calibration;
 use compiler::*;
@@ -81,12 +81,21 @@ pub struct PreparedDecision {
     identity: String,
     question: Question,
     header: String,
+    adapter_sha256: Option<String>,
     valid: AtomicBool,
 }
 
 impl PreparedDecision {
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    pub fn rubric_sha256(&self) -> String {
+        hash(&self.header)
+    }
+
+    pub fn adapter_sha256(&self) -> Option<&str> {
+        self.adapter_sha256.as_deref()
     }
 }
 
@@ -122,16 +131,37 @@ pub struct Engine {
 
 impl Engine {
     pub async fn start(config: NativeConfig) -> Result<Self> {
+        Self::open(config, None).await
+    }
+
+    pub async fn start_with_adapter(
+        config: NativeConfig,
+        adapter: PreparedAdapter,
+    ) -> Result<Self> {
+        Self::open(config, Some(adapter)).await
+    }
+
+    async fn open(config: NativeConfig, adapter: Option<PreparedAdapter>) -> Result<Self> {
         let calibration = Calibration::load(&config)?;
-        let (worker, mut p) =
-            tokio::time::timeout(config.startup_timeout, Worker::start(&config, None, &[]))
-                .await
-                .map_err(|_| timeout())??;
+        let (worker, mut p) = tokio::time::timeout(
+            config.startup_timeout,
+            Worker::launch(&config, None, &[], adapter.as_ref()),
+        )
+        .await
+        .map_err(|_| timeout())??;
         strict(
             &p,
-            "type protocol_version model_id model_name model_sha256 runtime_sha256 labels label_token_ids context_size batch_size ubatch_size threads max_questions batched_mode batched_context generated_tokens callbacks_enabled execution_mode prepared_capability prompt_version first_true",
+            "type protocol_version model_id model_name model_sha256 runtime_sha256 labels label_token_ids context_size batch_size ubatch_size threads max_questions batched_mode batched_context generated_tokens callbacks_enabled execution_mode prepared_capability prompt_version first_true prepared_adapter",
         )?;
-        alphabet(&p)?;
+        let labels = alphabet(&p)?;
+        check(
+            p.get("prepared_adapter") == adapter.as_ref().map(PreparedAdapter::profile).as_ref()
+                && adapter.as_ref().is_none_or(|a| {
+                    p["prepared_capability"] == CAPABILITY
+                        && p["prompt_version"] == GLIMMER_PROMPT_VERSION
+                        && labels.len() >= a.label_count
+                }),
+        )?;
         check(
             p["type"] == "hello"
                 && p["protocol_version"] == 3
@@ -260,6 +290,19 @@ impl Engine {
     }
 
     pub fn prepare(&self, owner: &str, question: Value) -> Result<PreparedDecision> {
+        self.prepare_inner(owner, question, false)
+    }
+
+    pub fn prepare_adapted(&self, owner: &str, question: Value) -> Result<PreparedDecision> {
+        self.prepare_inner(owner, question, true)
+    }
+
+    fn prepare_inner(
+        &self,
+        owner: &str,
+        question: Value,
+        adapted: bool,
+    ) -> Result<PreparedDecision> {
         if owner.is_empty() {
             return Err(invalid("owner"));
         }
@@ -269,6 +312,15 @@ impl Engine {
         self.bounds(&question)?;
         let q = Question::parse("", &question, alphabet(&self.profile)?, "question")?;
         let header = q.rubric();
+        let adapter_sha256 = if adapted {
+            let a = &self.profile["prepared_adapter"];
+            if a["rubric_sha256"] != hash(&header) || a["label_count"] != q.labels.len() {
+                return Err(capability("no adapter for this prepared rubric"));
+            }
+            Some(a["sha256"].as_str().ok_or_else(internal)?.to_owned())
+        } else {
+            None
+        };
         let identity = hash(
             json!([
                 CAPABILITY,
@@ -279,6 +331,7 @@ impl Engine {
                 self.profile,
                 self.fingerprint,
                 question,
+                adapter_sha256,
                 header
             ])
             .to_string(),
@@ -288,6 +341,7 @@ impl Engine {
             generation: self.generation,
             question: q,
             header,
+            adapter_sha256,
             valid: AtomicBool::new(true),
         })
     }
@@ -473,16 +527,21 @@ impl Engine {
         let mut req =
             json!({"type": if first_true { "first_true" } else { "evaluate" }, "questions": rows});
         if let Some(handle) = h {
-            req["prepared_id"] = json!(handle.identity)
+            req["prepared_id"] = json!(handle.identity);
+            if let Some(pin) = handle.adapter_sha256() {
+                req["adapter_sha256"] = json!(pin);
+            }
         }
+        let req_adapter = req.get("adapter_sha256").cloned();
         let r = s.worker.call(req).await?;
         strict(
             &r,
-            "type id model_sha256 runtime_sha256 generated_tokens callbacks_enabled execution_mode batched_fallback questions prepared_id prefix_tokens",
+            "type id model_sha256 runtime_sha256 generated_tokens callbacks_enabled execution_mode batched_fallback questions prepared_id prefix_tokens adapter_sha256",
         )?;
         let p = &self.profile;
         check(
             r["type"] == "result"
+                && r.get("adapter_sha256") == req_adapter.as_ref()
                 && r["model_sha256"] == p["model_sha256"]
                 && r["runtime_sha256"] == p["runtime_sha256"]
                 && r["generated_tokens"] == 0
@@ -558,6 +617,9 @@ impl Engine {
                         self.prompt_version()
                     },
                 );
+                if let Some(pin) = &req_adapter {
+                    body["diagnostics"][&q.id]["adapter_sha256"] = pin.clone();
+                }
             }
         }
         body["usage"]["input_tokens"] = json!(tokens);

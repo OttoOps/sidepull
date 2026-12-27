@@ -23,6 +23,44 @@ pub const MAX_LINE: usize = 4 * 1024 * 1024;
 pub(crate) const REVISION: &str = "b29c606e28a01b1bc8c1351026a0fa6e616bf6c4";
 
 #[derive(Clone, Debug)]
+pub struct PreparedAdapter {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub model_sha256: String,
+    pub runtime_sha256: String,
+    pub rubric_sha256: String,
+    pub label_count: usize,
+}
+
+impl PreparedAdapter {
+    pub(crate) fn profile(&self) -> Value {
+        json!({
+            "sha256": self.sha256,
+            "rubric_sha256": self.rubric_sha256,
+            "label_count": self.label_count,
+        })
+    }
+
+    fn verify(&self, c: &NativeConfig, install: &Install) -> Result<()> {
+        if !install.prepared
+            || !c.share_prefix
+            || c.shard.is_some()
+            || c.calibration_table.is_some()
+            || c.gate_config.is_some()
+            || self.model_sha256 != install.model_hash
+            || self.runtime_sha256 != install.runtime_hash
+            || !(2..=26).contains(&self.label_count)
+            || !is_hash(&json!(self.rubric_sha256))
+            || !self.path.is_file()
+            || self.sha256 != digest(&self.path)?
+        {
+            return Err(config("incompatible prepared adapter"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct NativeConfig {
     pub manifest: PathBuf,
     pub worker: Option<PathBuf>,
@@ -291,11 +329,27 @@ impl Worker {
         snapshot: Option<&str>,
         extra: &[String],
     ) -> Result<(Self, Value)> {
+        Self::launch(c, snapshot, extra, None).await
+    }
+
+    pub async fn launch(
+        c: &NativeConfig,
+        snapshot: Option<&str>,
+        extra: &[String],
+        adapter: Option<&PreparedAdapter>,
+    ) -> Result<(Self, Value)> {
         let copy = c.clone();
         let profile = snapshot.map(str::to_owned);
-        let install = tokio::task::spawn_blocking(move || verify(&copy, profile.as_deref()))
-            .await
-            .map_err(|_| config("verification failed"))??;
+        let pins = adapter.cloned();
+        let install = tokio::task::spawn_blocking(move || {
+            let install = verify(&copy, profile.as_deref())?;
+            if let Some(pins) = pins {
+                pins.verify(&copy, &install)?;
+            }
+            Ok::<_, Error>(install)
+        })
+        .await
+        .map_err(|_| config("verification failed"))??;
         let mut cmd = Command::new(&install.worker);
         cmd.arg("--model")
             .arg(&c.model)
@@ -325,6 +379,16 @@ impl Worker {
             cmd.args(["--max-questions", &c.max_questions.to_string()]);
             if install.prepared {
                 cmd.arg("--prepared-rubric");
+            }
+            if let Some(a) = adapter {
+                cmd.arg("--prepared-adapter")
+                    .arg(&a.path)
+                    .arg("--adapter-sha256")
+                    .arg(&a.sha256)
+                    .arg("--adapter-rubric-sha256")
+                    .arg(&a.rubric_sha256)
+                    .arg("--adapter-labels")
+                    .arg(a.label_count.to_string());
             }
             if let Some(s) = &c.shard {
                 cmd.arg("--shard").arg(s);

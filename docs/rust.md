@@ -143,6 +143,228 @@ semantics, ordered rubric, rendered template inputs, model, runtime, worker
 and numeric settings in the cache policy. Avoid durable answer reuse when
 those inputs cannot be established.
 
+### Opt in to one local Glimmer adapter
+
+Use a worker rebuilt with support for loading LoRA from a file handle.
+Keep the model, runtime, adapter, rubric hashes and label count together
+in the trusted training record. Verify the rubric digest with
+`handle.rubric_sha256()` on a plain prepared handle. Reordering the
+options, changing whitespace or changing an instruction changes that hash.
+
+```rust
+let adapter = sidepull::PreparedAdapter {
+    path: adapter_path,
+    sha256: adapter_pin,
+    model_sha256: model_pin,
+    runtime_sha256: runtime_pin,
+    rubric_sha256: rubric_pin,
+    label_count: option_count,
+};
+let engine = sidepull::Engine::start_with_adapter(config, adapter).await?;
+let handle = engine.prepare_adapted(owner, question)?;
+let result = engine.decide_prepared(&handle, id, state, options).await?;
+engine.close().await;
+```
+
+Only an adapted handle opts in. Ordinary calls and plain `prepare` handles
+use the base model even when the rubric matches. A changed rubric fails
+at preparation. A receipt mismatch closes the worker. Include the digest
+from `handle.adapter_sha256()` or the per-question diagnostics in any
+stored decision key. Switching between base and adapted handles evicts the
+prefix. This embedded API requires sequential, shared-prefix Glimmer,
+without shards or calibration. The server, batch CLI and snapshot routes
+keep their existing behavior. See [ADR 0031](adr/0031-prepared-adapter.md).
+
+### Verify an adapted replay against frozen prompts
+
+Use [the frozen choice reader](adr/0035-frozen-choice-layout.md) when an adapter depends on formatting after the raw note. Prepare a trusted `ChoiceLayout` and one `FrozenPrompt` per case with an independent renderer before collection. Protect that manifest and the case-to-state mapping locally. A real worker run still requires [a plan and consent](adr/0029-inference-threads-and-benchmark-consent.md).
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoiceLayout, FrozenPrompt};
+
+let layout: ChoiceLayout = serde_json::from_slice(&layout_bytes)?;
+let expected: FrozenPrompt = serde_json::from_slice(&case_bytes)?;
+let reader = layout.prepare(&engine, "offline-study", question)?;
+let row = reader.capture(&raw_note, &expected).await?;
+let score = trial.compare(&row.readout)?;
+reader.invalidate().await?;
+```
+
+The layout carries `source`, ordered `label_token_ids` and `state_suffix`. For plain states use the empty string. A reminder starts with two newlines. Hash the exact compact UTF-8 JSON array below with SHA-256, using literal Unicode and no extra whitespace or final newline. `ChoiceLayout::sha256` implements that encoding. Freeze its result with each independently rendered case.
+
+```text
+["sidepull-frozen-choice-v1",model_sha256,runtime_sha256,adapter_sha256,rubric_sha256,prompt_version,renderer_version,keys,label_token_ids,"\n",state_suffix,"\n\nReply with one option label only.","Answer:\n"]
+```
+
+Set `layout_sha256` to that fingerprint. Hash the raw state bytes into `state_sha256`. Hash the full rendered prompt including the model template and answer prefix into `prompt_sha256`. Set `prompt_tokens` to the full input length including any beginning-of-sequence token. Keep leading and trailing whitespace. Pass the undecorated state to `capture`, which adds the suffix once and requests a single diagnostic. A mismatch returns an error. Keep `row.layout_sha256` with the readout when collecting multiple layouts. The returned record omits states and per-case hashes. Logits and keys may still be sensitive.
+
+### Replay a four-category issue report
+
+Use the offline [Report reader](adr/0036-report-reader-replay.md) when you already have a verified Glimmer prefill and a local reader head. Keep both artifacts on their original machine. This path does no inference, fitting, text rendering or network access.
+
+```rust,ignore
+use sidepull::research::choice_replay::{ReportBinding, ReportHead};
+
+let head = ReportHead::open(&head_bytes, &pinned_head_sha256)?;
+let expected: ReportBinding = serde_json::from_slice(&manifest_row)?;
+let prediction = head.replay(&record_bytes, &expected)?;
+```
+
+Pin exact bytes, including any trailing newline. Take the expected head digest and the independent record manifest from trusted storage. A manifest row has `record_sha256`, `prompt_sha256` and `prompt_tokens`. Validate it independently of the input record.
+
+* Both JSON documents have a `source` object with `model_sha256`, `runtime_bundle_sha256`, `capture_sha256`, `rubric_sha256`, `label_token_ids` and `keys`. This layout uses token IDs 45 through 48 in the order broken, experience, upkeep, unclear.
+* The head is at most 1 MiB and also contains `format` set to `glimmer-report-reader-v1`, `fit_sha256`, 6,656 values in `center`, a 6,657 by four matrix in `coefficients` with intercept first, and scalar `gamma`.
+* Each record is at most 256 KiB and also contains `prompt_sha256`, `prompt_tokens`, zero `generated_tokens`, zero `reused_tokens`, four raw `logits` and the final post-normalization state in `last`. Use the same prefill for both arrays.
+
+The maximum probability and its key always describe the winning category. An optional `display` indicates which active category cleared the research cost rule. Stored activations are sensitive. Avoid including them in logs or test fixtures.
+
+#### Validate a complete batch
+
+The [offline example](adr/0037-report-batch.md) takes one lowercase SHA-256 argument from a trusted manifest and reads LF-framed JSON from standard input on the capture machine. For this framing only, each digest covers the bytes before the LF. Converting an existing parameter file with a final newline requires pinning its line payload independently.
+
+1. Send the manifest with `format` set to `glimmer-report-batch-v1`, `head_sha256` and a nonempty array of `rows` in observation order. Each entry is a `ReportBinding`.
+2. Send the head once, then each bound observation, then EOF. Keep the input out of terminals and logs.
+3. Require a successful exit, one `glimmer-report-scores-v1` object, the original `manifest_sha256` and one entry in `scores` per row. On any error discard the result.
+
+Run `cargo +1.95.0 test --locked --example report-replay` for an entirely synthetic check. The fixture pins the same four-row stream as the Python exporter. No benchmark or server is involved.
+
+### Compare a display rule on cached adapted choices
+
+Capture the compact readout with the engine and the live adapted handle that made the decision. Do this before invalidation. The engine checks the handle generation. Capture checks the model, runtime and exact token mapping against the engine profile. Pair the diagnostic with its actual request at collection time. Keep the readout private.
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoiceReadout, ChoiceTrial};
+
+let saved = ChoiceReadout::capture(&engine, &handle, &response["diagnostics"][id])?;
+let private_record = serde_json::to_vec(&saved)?;
+let readout: ChoiceReadout = serde_json::from_slice(&private_record)?;
+let trial: ChoiceTrial = serde_json::from_slice(&trial_bytes)?;
+let scores = trial.compare(&readout)?;
+```
+
+The trial must carry its own expected `source`. Pin the model, runtime, adapter, exact rubric, prepared prompt version, renderer version and ordered keys when fitting the trial. Reject a different source. The alternative uses `softmax(logit_scale * logits + offsets)` in key order. Both comparisons use the same `minimum_probability` and `minimum_margin`, inclusive. Winning `abstain_key` or missing either threshold yields `displayed: None`. A caller can compare the two displayed choices to its references without a worker.
+
+The two version fields have separate meanings. `prompt_version` identifies the prepared layout (`unridden-rubric-first-v1`). `renderer_version` identifies the worker template (`sidepull-glimmer-choice-2026-12-21-v1`), which includes the fixed Glimmer date. A rule fitted under a different date can change decisions even with the same prepared layout. The offline reader rejects earlier research records without a renderer version. Recover provenance from the exact worker receipt or recapture the readout before fitting a new trial. Never fill a missing field from the current build.
+
+When the display thresholds also change, use `readout.compare_trials(&baseline, &candidate)?`. Each trial applies its own scale, offsets, minimum probability and minimum margin. The two trials must refer to the same readout source and designate the same abstention key. The first score is the transformed baseline. For an unchanged baseline use scale one, zero offsets and the original display thresholds.
+
+For example, an Activity study charges two for a wrong displayed class and one for a blank on an active note. Under calibrated probabilities the expected cost of showing class `k` is `2 * (1 - p[k])`. Leaving it blank costs `1 - p[U]`. Adding `ln(2)` to the calibrated abstention logit and using a 0.50 threshold with zero minimum margin implements that comparison, with display eligible at equal cost. Keep the original 0.60 and 0.15 thresholds on the baseline. A probability after this cost adjustment is a decision score. Use the unadjusted probabilities to assess calibration.
+
+This research helper has no persistence, serving or routing side effects. [ADR 0032](adr/0032-offline-prepared-choice-replay.md) describes the limits of offline replay.
+
+### Match the number of visible choices
+
+Use a separate calibration sample when one rule shows substantially fewer badges. Fix the target count with the baseline on those same cases. This fit uses no reference labels. Each readout supplied to the method must belong to one pinned source.
+
+```rust,ignore
+let fit = candidate.match_display_count(&calibration, baseline_displays)?;
+let trial = &fit.trial;
+let comparison = held_out.compare_trials(&candidate, trial)?;
+```
+
+Freeze the fitted trial before evaluating held-out cases. The target is a count on the calibration sample. It does not impose a quota on future requests. Record `requested`, `matched`, `available` and `samples`. The fitted `adjustment` adds to the existing abstention offset after logit scaling. The active ranking, probability floor and minimum margin stay fixed. This rule changes a display score and makes no probability calibration claim.
+
+A probability floor `p` strictly between 0.5 and 1 guarantees a gap of at least `2p - 1` to the runner-up. The method rejects a stricter gap. Let `w` be the best active key and `u` the abstention key. After applying the trial, the highest additional offset that can display `w` is
+
+```text
+z[w] - z[u] + ln((1 - p) / p - sum(exp(z[j] - z[w]) for j != w, u))
+```
+
+A nonpositive logarithm argument means another active choice already takes too much probability mass. Such cases do not contribute to `available`. Equal cutoffs stay together. Pick the nearest attainable count, preferring fewer on a tie. Keep zero adjustment if the trial already attains that count. Otherwise use a midpoint between the adjacent cutoffs, or one logit outside the range at an extreme. Replay the calibration sample and reject a count that cannot be reproduced.
+
+Use a new fit for each adapter and prompt identity. Keep any analysis combining held-out scores from separately trained folds in the experiment's own provenance ledger. The library rejects mixed adapters even if the label order is identical.
+
+### Compare two sets of saved decisions
+
+Freeze a manifest before collecting either run. Give each case an independent random 256-bit hex key and use it only for this comparison. Keep the keys local. Avoid hashes of text, user identifiers and other guessable inputs. Each row is a pair of that key and its own compact readout. Pin each trial separately, including the adapter expected for that run. Preserve the association between raw cases and any caller-side formatting in your own private collection record.
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoicePanel, ChoiceRun};
+
+let panel = ChoicePanel::compare(
+    &manifest,
+    ChoiceRun { trial: &direct, rows: &first },
+    ChoiceRun { trial: &refit, rows: &second },
+)?;
+let positions = panel.changed_rows().collect::<Vec<_>>();
+let delta = panel.score(&references)?;
+let effects = panel.effects(&references)?;
+```
+
+The zero-based positions index the frozen manifest, independent of collection order. A vote pairs the local key with a rubric key. Obtain a vote for every changed display, including changes to or from a blank. Unchanged rows can serve as decoys. Score each judge separately. If a blank replaces a wrong visible activity on an active case, the wrong and swap counts decrease by one and the miss count increases by one. Equal displays cancel, including two suppressed winners. These differences do not identify either system's absolute accuracy. See [ADR 0033](adr/0033-paired-choice-panel.md).
+
+Use `effects` when an aggregate gain might hide a regression. It returns one row per changed display in manifest order. Each row carries its zero-based index and two outcomes. `Hit` and `CorrectBlank` are correct. `Spurious` is a visible badge on an unclear case. `Swap` is the wrong badge on an active case and counts in both wrong and swap totals. `Missed` is a blank on an active case.
+
+For sender-level analysis, join these positions to private groups locally. Give unchanged rows zero paired effect and retain their groups and denominators. Run this for each judge independently before averaging. A hit becoming a swap under one judge can look like a swap becoming a hit under the other. Both matter even when the totals cancel. The types carry no text, class names, case keys or sender IDs. A row position can still link back to a private record through its manifest.
+
+### Compare rankings at the same display count
+
+Suppose one trial displays 24 badges and the other displays 20. Compare both at 24 and both at 20 before deciding how much of a quality change comes from selecting better rows. Keep the original comparison as well.
+
+```rust,ignore
+use sidepull::research::choice_replay::{ChoiceRanks, ChoiceRun};
+
+let ranks = ChoiceRanks::compare(
+    &manifest,
+    ChoiceRun { trial: &direct, rows: &first },
+    ChoiceRun { trial: &refit, rows: &second },
+)?;
+let positions = ranks.changed_rows();
+let observed = ranks.observed.score(&references)?;
+let at_first = ranks.at_original_count.score(&references)?;
+let at_second = ranks.at_alternative_count.score(&references)?;
+```
+
+Collect votes on the union returned by `changed_rows()`. A row can enter this set even when both gates originally agreed. For each trial, rank by the largest active probability after scale and offsets, keeping the abstention key in the denominator. At its own count the ranked selection must reproduce the trial's actual displays. A nonmonotone margin gate can fail this check. A tie across a cutoff or between a selected row's best active keys also fails. Ties completely inside or outside a selected group are fine when selected keys are unique.
+
+The example below also accepts `rank-changes` and `rank-score`. The first returns the union for blinded selection. The second returns three standard score objects under `observed`, `at_original_count` and `at_alternative_count`. Missing votes affect only comparisons where the row changed. Read the bounds separately. This diagnostic uses the entire batch to set counts. Use `match_display_count` on a separate calibration sample to fit a fixed intercept. See [ADR 0034](adr/0034-paired-display-counts.md).
+
+### Bound the impact of uncertain references
+
+Use `bounds` to see whether an unresolved case could reverse the comparison. Pass only the trusted votes and one integer value per outcome. This example reports the change in total cost, with lower values preferred.
+
+```rust,ignore
+use sidepull::research::choice_replay::ChoiceOutcome;
+
+let range = panel.bounds(&trusted, |outcome| match outcome {
+    ChoiceOutcome::Hit | ChoiceOutcome::CorrectBlank => 0,
+    ChoiceOutcome::Missed => 1,
+    ChoiceOutcome::Spurious | ChoiceOutcome::Swap => 2,
+})?;
+```
+
+For each changed display without a trusted vote the panel tries every allowed reference, including the blank. Both runs share that reference. It takes the smallest and largest alternative-minus-original difference on that case, then sums the endpoints. A badge becoming a blank contributes between -2 and +1. A blank becoming a badge contributes between -1 and +2. Different notes can have different references. The range is exact under those assumptions. It says nothing about sampling uncertainty or the reliability of the trusted votes.
+
+`unresolved` counts only changed cases without a trusted reference. Duplicate, unknown and out-of-rubric votes fail even on unchanged rows. `score` and `effects` still require every changed display to have a reference.
+
+### Check how many reference corrections matter
+
+Use `panel.revision_bounds(&votes, k, cost)` to ask what the paired difference could be if at most `k` of the supplied votes changed. Each missing vote is independently free and does not consume a correction. The output still reports how many changed displays have no vote. Revisions on unchanged displays never affect the result. Zero revisions gives the same bounds as `panel.bounds(&votes, cost)`.
+
+For each supplied vote on a changed display the method finds the smallest and largest possible paired effects over the rubric. The lower endpoint takes the `k` largest decreases from observed effects. The upper endpoint takes the `k` largest increases. Each endpoint is attainable because cases can be revised independently. For example, a cost interval strictly below zero after two revisions means any two corrections still leave the alternative cheaper on that panel. This sensitivity calculation assigns no likelihood to a mistake. A shared reference error affecting several cases consumes one revision per affected case.
+
+### Run the saved choice comparison
+
+The [choice-panel example](../rust/examples/choice_panel.rs) reads two independently frozen `ChoiceTrial` files and one JSON object on standard input. It uses no model, network, engine or service. Test it with `cargo +1.95.0 test --locked --example choice-panel`. Keep the real inputs and output on the machine holding the private readouts. Use a local copy of the compiled example there. A remote build runner should receive only source and synthetic fixtures.
+
+```sh
+choice-panel changes original.json alternative.json < blinded.json
+choice-panel score original.json alternative.json < voted.json
+```
+
+Supply the following fields together in the input object.
+
+| Field | Value |
+| --- | --- |
+| `manifest` | Array of unique, opaque row keys in the precommitted order |
+| `original` and `alternative` | Each is an array of `[row_key, choice_readout]` pairs covering exactly the manifest. Use the complete serialized `ChoiceReadout` with its captured source and raw logits. Collection orders can differ. |
+| `references` | Optional array of `[row_key, rubric_key]` pairs from one judge. Omit it when selecting changes. |
+| `max_revisions` | Optional nonnegative integer number of supplied references that could change, zero by default |
+
+Run `changes` before collecting labels. It returns only the case count and zero-based positions of changed displays. Keep the positions local. Shuffle the items with controls and remove identifying information before any separately authorized review. A trial must come from the original study. Copying provenance from an unrelated saved score invalidates the comparison.
+
+Run `score` separately for each judge. All differences are alternative minus original. `observed_delta` is null until each changed decision has a vote. `cost_delta` and `hit_delta` give exact total ranges for all missing votes and the specified revision budget. One wrong display costs two, a miss costs one and a correct decision costs zero. A swap is one wrong display. Bounds describe possible scores under other labels, without estimating the probability of those changes. The example returns only aggregates and static error messages.
+
 ## Refit calibration for a new prompt identity
 
 A calibration table binds to `model_sha256`, `runtime_sha256` and

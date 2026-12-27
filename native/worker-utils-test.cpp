@@ -15,6 +15,19 @@ static void check(bool condition) {
 
 int main() {
     {
+        const std::string header = "rubric: β\n\nSTATE:";
+        const std::string text = header + "\nnote\n\nReply with one option label only.";
+        check(sidepull::is_sha256(std::string(64, 'd')));
+        check(!sidepull::is_sha256(std::string(63, '0')));
+        check(!sidepull::is_sha256(std::string(64, 'Z')));
+        check(sidepull::matches_rubric_message(text, header.size()));
+        check(!sidepull::matches_rubric_message(text + ".", header.size()));
+        check(!sidepull::matches_rubric_message(text, header.size() - 1));
+        check(!sidepull::matches_rubric_message(text, std::numeric_limits<size_t>::max()));
+        check(!sidepull::matches_rubric_message(header + "\n", header.size()));
+        check(!sidepull::matches_rubric_message(text, 0));
+    }
+    {
         check(setenv("CUDA_VISIBLE_DEVICES", "fixture", 1) == 0);
         sidepull::configure_cuda_visibility(true);
         check(std::string(std::getenv("CUDA_VISIBLE_DEVICES")) == "fixture");
