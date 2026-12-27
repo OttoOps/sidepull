@@ -11,6 +11,12 @@ published measurements were taken on.
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/OttoOps/sidepull/compare/v0.11.1...v0.12.0) - 2026-12-27
+
+### Added
+
+- add opt-in Glimmer replay (ADRs 31-37)
+
 ## [0.11.1](https://github.com/OttoOps/sidepull/compare/v0.11.0...v0.11.1) - 2026-12-23
 
 ### Fixed
