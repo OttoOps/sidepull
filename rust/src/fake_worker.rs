@@ -330,6 +330,24 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
         hello.insert("prepared_capability".into(), json!(crate::CAPABILITY));
     }
 
+    let adapter = arg_opt(args, "--adapter-sha256");
+    if let Some(pin) = adapter {
+        let path = required_arg(args, "--prepared-adapter")?;
+        if sha256_hex(&fs::read(path).map_err(|e| e.to_string())?) != pin {
+            return Err("wrong fixture adapter digest".into());
+        }
+        if cfg.fail_mode.as_deref() != Some("ignore-adapter") {
+            hello.insert(
+                "prepared_adapter".into(),
+                json!({
+                    "sha256": pin,
+                    "rubric_sha256": required_arg(args, "--adapter-rubric-sha256")?,
+                    "label_count": required_usize(args, "--adapter-labels")?
+                }),
+            );
+        }
+    }
+
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let stdout = io::stdout();
@@ -599,6 +617,20 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                 return Err("question labels or answer_prefix mismatch".to_owned());
             }
 
+            let adapted = req.get("adapter_sha256").is_some();
+            if adapted {
+                if pid.is_none()
+                    || adapter.is_none()
+                    || req["adapter_sha256"].as_str() != adapter
+                    || required_arg(args, "--adapter-rubric-sha256")? != sha256_hex(prefix)
+                    || required_usize(args, "--adapter-labels")? != n
+                {
+                    return Err("unbound prepared adapter".into());
+                }
+                if fault != "omit-adapter" {
+                    result.insert("adapter_sha256".into(), req["adapter_sha256"].clone());
+                }
+            }
             let digest = sha256_hex(text);
             let (logits, prompt_tokens, reused, processed, cache_cleared, argmax_tok) =
                 if deterministic {
@@ -623,7 +655,7 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
                     let mut logits: Vec<f64> = (0..n)
                         .map(|j| f64::from(hex_nibble(digest.as_bytes()[j]) % 4))
                         .collect();
-                    logits[0] += cfg.logit_shift;
+                    logits[0] += cfg.logit_shift + if adapted { 1.0 } else { 0.0 };
                     (
                         logits,
                         text.len(),
@@ -670,6 +702,9 @@ fn run_v1_inner(args: &[String]) -> Result<i32, String> {
         }
 
         match fault {
+            "wrong-adapter" => {
+                result.insert("adapter_sha256".into(), json!("0".repeat(64)));
+            }
             "wrong-rubric" => {
                 result.insert("prepared_id".into(), json!("f".repeat(64)));
             }

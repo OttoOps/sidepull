@@ -14,6 +14,18 @@ namespace sidepull {
 
 constexpr int DEFAULT_THREADS = 2;
 
+inline bool is_sha256(const std::string & digest) {
+    return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+inline bool matches_rubric_message(const std::string & content, size_t bytes) {
+    const std::string marker = "\n\nSTATE:";
+    const std::string reply = "\n\nReply with one option label only.";
+    return bytes >= marker.size() && bytes < content.size() && content.size() - bytes > reply.size() &&
+        content.compare(bytes - marker.size(), marker.size(), marker) == 0 && content.at(bytes) == '\n' &&
+        content.compare(content.size() - reply.size(), reply.size(), reply) == 0;
+}
+
 inline void configure_cuda_visibility(bool gpu) {
     if (!gpu && setenv("CUDA_VISIBLE_DEVICES", "", 1) != 0) {
         throw std::runtime_error("Cannot disable CUDA for CPU inference");

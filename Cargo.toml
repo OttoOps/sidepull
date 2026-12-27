@@ -54,6 +54,16 @@ name = "embedded"
 path = "rust/examples/embedded.rs"
 
 [[example]]
+name = "report-replay"
+path = "rust/examples/report_replay.rs"
+test = true
+
+[[example]]
+name = "choice-panel"
+path = "rust/examples/choice_panel.rs"
+test = true
+
+[[example]]
 name = "parity"
 path = "rust/examples/parity.rs"
 
